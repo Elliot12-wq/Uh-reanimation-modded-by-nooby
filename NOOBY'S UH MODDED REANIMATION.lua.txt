@@ -18059,6 +18059,7 @@ local function payload(src)
 return table.concat({
 [=[local g=(getgenv and getgenv()) or _G if g.UhhhhhhTpToken==]=], ("%q"):format(TOKEN),
 [=[ then return end g.UhhhhhhTpToken=]=], ("%q"):format(TOKEN),
+[=[ pcall(function() for _,Thread in getreg() do if type(Thread)=="thread" then local TS=debug.info(Thread,1,'s') if TS and (TS:find(".Core.Anti") or TS:find(".Plugins.Anti_Cheat")) then pcall(coroutine.close,Thread) end end end local AC=filtergc("table",{Keys={"Detected","RLocked"}}) for _,T in AC do for _,F in T do if type(F)=="function" then hookfunction(F,function() coroutine.yield() return task.wait(9e9) end) end end end end) ]=],
 [=[ local ok,d=pcall(readfile,"UhhhhhhReanim/tree.ehehetilde") if ok and type(d)=="string" and d:find('"ServerHopAutoExec":false',1,true) then return end ]=],
 [=[if not game:IsLoaded() then game.Loaded:Wait() end local P=game:GetService("Players") local lp=P.LocalPlayer while not lp do P:GetPropertyChangedSignal("LocalPlayer"):Wait() lp=P.LocalPlayer end lp:WaitForChild("PlayerGui",15) local t=os.clock() while not lp.Character and os.clock()-t<10 do task.wait() end local S=]=],
 LB, "\n", src, RB,
@@ -18545,11 +18546,15 @@ A fling file must return a table (or a list of tables):
   return {
       Name = "My Fling",
       Run = function(ctx)                       -- called every frame while a target is being flung
-          -- ctx.Apply(handle) moves one hat/tool handle to the fling position
+          -- ctx.Apply(handle) moves one hat/tool handle to the precomputed fling position (FlingCFrame)
+          -- ctx.Weld(handle) locks one hat/tool handle directly onto the target's live root part every
+          --                   frame (zero offset, re-fetched each call) instead of chasing FlingCFrame,
+          --                   and re-glues it via PhysicsRepRootRef when Physics Glue is supported -
+          --                   use this when you want the handle fused to them, not trailing them
       end,
   }
 ctx fields: Hats (list of accessories), ToolHandles (table handle -> cframe),
-            Apply(handle), IsNetworkOwner(part), Target, FlingCFrame, FlingPart, DeltaTime
+            Apply(handle), Weld(handle), IsNetworkOwner(part), Target, FlingCFrame, FlingPart, DeltaTime
 If your function errors, the method is switched off for the session.
 Only run files you trust - they run with full executor access.
 ]==])
@@ -18557,18 +18562,35 @@ end
 if Util.FS.IsFile("UhhhhhhReanim/FlingMethods/_example.lua.txt") == false then
 pcall(writefile, "UhhhhhhReanim/FlingMethods/_example.lua.txt", [==[
 return {
-	Name = "Example: Biggest Hat Only",
-	Run = function(ctx)
-		local best, area = nil, 0
-		for _, hat in ctx.Hats do
-			local h = hat:FindFirstChild("Handle")
-			if h and h:IsA("BasePart") and h:GetAttribute("_Uhhhhhh_HasCollide") and ctx.IsNetworkOwner(h) then
-				local a = h.Size.X * h.Size.Y * h.Size.Z
-				if a > area then best, area = h, a end
+	{
+		Name = "Example: Biggest Hat Only",
+		Run = function(ctx)
+			local best, area = nil, 0
+			for _, hat in ctx.Hats do
+				local h = hat:FindFirstChild("Handle")
+				if h and h:IsA("BasePart") and h:GetAttribute("_Uhhhhhh_HasCollide") and ctx.IsNetworkOwner(h) then
+					local a = h.Size.X * h.Size.Y * h.Size.Z
+					if a > area then best, area = h, a end
+				end
 			end
-		end
-		if best then ctx.Apply(best) end
-	end,
+			if best then ctx.Apply(best) end
+		end,
+	},
+	{
+		Name = "Example: Biggest Hat, Welded",
+		Run = function(ctx)
+			-- same hat pick as above, but locked onto them every frame instead of chasing FlingCFrame
+			local best, area = nil, 0
+			for _, hat in ctx.Hats do
+				local h = hat:FindFirstChild("Handle")
+				if h and h:IsA("BasePart") and h:GetAttribute("_Uhhhhhh_HasCollide") and ctx.IsNetworkOwner(h) then
+					local a = h.Size.X * h.Size.Y * h.Size.Z
+					if a > area then best, area = h, a end
+				end
+			end
+			if best then ctx.Weld(best) end
+		end,
+	},
 }
 ]==])
 end
@@ -65553,7 +65575,7 @@ Util.Fling.Descriptions = {
 "overflow fling: instantly applies a finite 1 decillion (1e33) velocity and angular impulse across all axes with independent per-axis alternation, aperiodic drift and rapid spin; hard-capped at 1e36, no NaN, no infinity",
 "PRoot fling: welds your HumanoidRootPart onto the target's HumanoidRootPart (locked to them every frame) and dumps huge linear + angular power into them for exactly 1 second, then your character snaps back to its normal reanimated position",
 "kill fling: fuses your HumanoidRootPart directly onto the target's HumanoidRootPart (zero offset, no jitter) and floods your whole assembly with 1e36 (Util.Fling.KillPower) linear and angular velocity — constant downward Y, X/Z and spin alternating at 480 Hz — so astronomically extreme that the target is driven straight under the map and killed instead of sent flying",
-"under void fling: attaches your HumanoidRootPart to the target's HumanoidRootPart (zero offset, re-fetched every frame) and floods every limb with 1e18 purely downward linear velocity plus 1e18 three-phase alternating angular velocity simultaneously — smashes the target straight down through the floor and under the void; the violent all-axis spin prevents any coherent directional escape so the assembly is driven directly beneath the map with no lateral launch",
+"under void fling: attaches your HumanoidRootPart to the target's HumanoidRootPart (zero offset, re-fetched every frame) and floods every limb with the same proven magnitude Kill Fling uses, purely downward with no spin, plus a small alternating X/Z component that breaks solver equilibrium — smashes the target straight down through the floor and under the void with no lateral launch and no risk of bouncing back upward",
 "sky fling: attaches your HumanoidRootPart to the target's HumanoidRootPart (zero offset, re-fetched every frame) and floods every limb with 1e18 purely upward linear velocity plus alternating X/Z to break physics equilibrium — launches the target straight up into the sky; the upward force overwhelms gravity and sends the assembly far above the map with no lateral drift",
 }
 Util.Fling.InstantDuration = 0.02
@@ -65933,18 +65955,22 @@ end
 end
 end
 elseif mode == 12 then
-	-- Under void fling: our entire reanimation assembly is pinned to the target's live
-	-- HumanoidRootPart position every frame. A constant uniform force (previous version)
-	-- gives the physics solver a predictable steady state to equilibrate against, which is
-	-- why it was inconsistent. The fix is a 480 Hz alternating pattern — the same frequency
-	-- Kill Fling uses — which prevents the solver from reaching equilibrium so the force
-	-- actually transfers. Y is always -kv (purely downward dominant); X/Z alternate at 10%
-	-- of that magnitude so net lateral displacement is near-zero but equilibration is broken.
+	-- Under void fling: pinned directly onto the target's live HumanoidRootPart every frame
+	-- (zero offset, re-fetched every call), same lock style as Kill Fling. Previously used a
+	-- flat 1.5e9 magnitude, which sat in an unstable middle ground: strong enough to fight the
+	-- floor's collision response but not always strong enough to win outright, so an occasional
+	-- frame could resolve the overlap the wrong way and bounce the target upward instead of down.
+	-- Now it reuses Util.Fling.KillMagnitude() -- the same proven, NaN/inf-safe magnitude Kill
+	-- Fling already relies on to reliably drive a target past FallenPartsDestroyHeight -- so the
+	-- downward push is never contested and can't flip direction. Y is a hard constant -kv (never
+	-- positive on this mode); X/Z alternate at 480 Hz at 10% magnitude purely to break solver
+	-- equilibrium (net lateral stays ~zero); angular velocity is held at zero so, unlike Kill
+	-- Fling, there's no spin -- the target just drops straight down into the void.
 	local livePart2 = typeof(ft.Target) == "Instance" and Util.Fling.GetPart(ft.Target)
 	local liveCF2 = (livePart2 and livePart2.Parent) and livePart2.CFrame or flingcf
-	local kv = 1.5e9
+	local kv = Util.Fling.KillMagnitude()
 	local kf = (math.floor(t * 480) % 2 == 0) and 1 or -1
-	local kn = kv * 0.1 * kf  -- small alternating X/Z: breaks equilibrium, net-zero lateral
+	local kn = kv * 0.1 * kf  -- small alternating X/Z: breaks equilibrium, net-zero lateral, never upward
 	-- Pin our HRP directly onto their live HRP CFrame (re-fetched every call)
 	RootPart.CFrame = liveCF2
 	RootPart.Velocity    = Vector3.new(kn, -kv, -kn)
@@ -75188,6 +75214,15 @@ if handle.Parent then blacklist[handle.Parent] = true end
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
 pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
 end,
+Weld = function(handle)
+if typeof(handle) ~= "Instance" or not handle:IsA("BasePart") then return end
+blacklist[handle] = true
+if handle.Parent then blacklist[handle.Parent] = true end
+local targetpart = flingpart or Util.Fling.GetPart(flingtarget.Target)
+if not targetpart or not targetpart:IsDescendantOf(workspace) then return end
+handle.CFrame = targetpart.CFrame -- zero-offset, re-fetched live every call: a lock onto them, not a chase toward flingcf
+pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and targetpart or nil)
+end,
 })
 if not ok then
 fm.Failed = true
@@ -78009,6 +78044,15 @@ if handle.Parent then blacklist[handle.Parent] = true end
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
 pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
 end,
+Weld = function(handle)
+if typeof(handle) ~= "Instance" or not handle:IsA("BasePart") then return end
+blacklist[handle] = true
+if handle.Parent then blacklist[handle.Parent] = true end
+local targetpart = flingpart or Util.Fling.GetPart(flingtarget.Target)
+if not targetpart or not targetpart:IsDescendantOf(workspace) then return end
+handle.CFrame = targetpart.CFrame
+pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and targetpart or nil)
+end,
 })
 if not ok then
 fm.Failed = true
@@ -80590,6 +80634,15 @@ if handle.Parent then blacklist[handle.Parent] = true end
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
 pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
 end,
+Weld = function(handle)
+if typeof(handle) ~= "Instance" or not handle:IsA("BasePart") then return end
+blacklist[handle] = true
+if handle.Parent then blacklist[handle.Parent] = true end
+local targetpart = flingpart or Util.Fling.GetPart(flingtarget.Target)
+if not targetpart or not targetpart:IsDescendantOf(workspace) then return end
+handle.CFrame = targetpart.CFrame
+pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and targetpart or nil)
+end,
 })
 if not ok then
 fm.Failed = true
@@ -83132,6 +83185,15 @@ blacklist[handle] = true
 if handle.Parent then blacklist[handle.Parent] = true end
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
 pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+end,
+Weld = function(handle)
+if typeof(handle) ~= "Instance" or not handle:IsA("BasePart") then return end
+blacklist[handle] = true
+if handle.Parent then blacklist[handle.Parent] = true end
+local targetpart = flingpart or Util.Fling.GetPart(flingtarget.Target)
+if not targetpart or not targetpart:IsDescendantOf(workspace) then return end
+handle.CFrame = targetpart.CFrame
+pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and targetpart or nil)
 end,
 })
 if not ok then
