@@ -49088,7 +49088,6 @@ SaveData.Reanimator.LimbInitMode = SaveData.Reanimator.LimbInitMode or 2
 SaveData.Reanimator.LimbReplicateFPS10 = not not SaveData.Reanimator.LimbReplicateFPS10
 SaveData.Reanimator.LimbRoleplay = not not SaveData.Reanimator.LimbRoleplay
 LimbReanimator.Mode = SaveData.Reanimator.LimbMode
-if LimbReanimator.Mode >= 7 then LimbReanimator.Mode = 2 end
 LimbReanimator.Velocity = SaveData.Reanimator.LimbVelocity
 LimbReanimator.InitMode = SaveData.Reanimator.LimbInitMode
 LimbReanimator.ReplicateFPS10 = SaveData.Reanimator.LimbReplicateFPS10
@@ -49103,7 +49102,16 @@ do
 end
 LimbReanimator.FlingTargets = {}
 LimbReanimator._TempNotFling = {}
-LimbReanimator.BuiltinModeNames = {"RootPart in very void", "RootPart in void", "Keep RootPart Streamed", "CurrentAngle Style", "RootPart is Torso", "RootPart in sky", "RootPart in very sky"}
+LimbReanimator.BuiltinModeNames = {"RootPart in very void", "RootPart in void", "Keep RootPart Streamed", "CurrentAngle Style", "RootPart is Torso", "RootPart in sky", "RootPart in very sky", "RootPart in very very void"}
+-- built-in modes are Mode 0..7 in dropdown order; plugin number i is Mode PluginModeOffset + i. Appending the new mode keeps every saved built-in number valid.
+LimbReanimator.PluginModeOffset = #LimbReanimator.BuiltinModeNames - 1
+do
+	-- before "very very void" existed a saved Mode >= 7 always meant a plugin: keep it on mode 2 until ResolveSavedMode finds that plugin by name, unless 7 was saved under the new mode's own name
+	local m = LimbReanimator.Mode
+	if m >= 7 and not (m == 7 and SaveData.Reanimator.LimbModeName == LimbReanimator.BuiltinModeNames[8]) then
+		LimbReanimator.Mode = 2
+	end
+end
 LimbReanimator.PluginModes = {}
 function LimbReanimator.GetModeNames()
 local names = table.clone(LimbReanimator.BuiltinModeNames)
@@ -49128,7 +49136,7 @@ local saved = SaveData.Reanimator.LimbModeName
 if type(saved) ~= "string" then return end
 for i,pm in LimbReanimator.PluginModes do
 if pm.Name == saved then
-LimbReanimator.Mode = 6 + i
+LimbReanimator.Mode = LimbReanimator.PluginModeOffset + i
 SaveData.Reanimator.LimbMode = LimbReanimator.Mode
 return
 end
@@ -51719,7 +51727,7 @@ ReanimOkay = LimbReanimator.FlingTargets[1] == nil
 end
 end
 end
-local rootcf = CFrame.new(LimbReanimator.Mode == 5 and skyposition or LimbReanimator.Mode == 6 and veryskyposition or rootposition)
+local rootcf = CFrame.new(LimbReanimator.Mode == 5 and skyposition or LimbReanimator.Mode == 6 and veryskyposition or LimbReanimator.Mode == 7 and rootposition * 2 or rootposition)
 local rootvel = Vector3.zero
 local tcf, held = nil, false
 local ltm = Reanimate.LocalTransparencyModifier
@@ -51775,6 +51783,9 @@ end
 if LimbReanimator.Mode == 6 then
 rootcf = CFrame.new(veryskyposition)
 end
+if LimbReanimator.Mode == 7 then
+rootcf = CFrame.new(rootposition * 2)
+end
 if LimbReanimator.Mode == 2 or workspace.StreamingEnabled then
 rootcf = CFrame.new(RCRootPart.Position + Vector3.new(0, -16, 0))
 end
@@ -51791,8 +51802,8 @@ rootvel = Reanimate.ClampRootVelocity(RCRootPart.Velocity)
 elseif LimbReanimator.Velocity == 2 then
 rootvel = Vector3.new(0, 16384, 0)
 end
-if LimbReanimator.Mode >= 7 then
-local pm = LimbReanimator.PluginModes[LimbReanimator.Mode - 6]
+if LimbReanimator.Mode > LimbReanimator.PluginModeOffset then
+local pm = LimbReanimator.PluginModes[LimbReanimator.Mode - LimbReanimator.PluginModeOffset]
 local usedplugin = false
 if pm and not pm.Failed then
 local ok, pcf, pvel = pcall(pm.GetRootCFrame, {
@@ -71231,7 +71242,7 @@ NoobyKill.YaKids = val and true or false
 SaveData.YaKidsToolKill = NoobyKill.YaKids
 end)
 UI.CreateText(MainPage, '<font color="rgb(100,200,255)"><b>NOTE:</b> Toggle Kill needs <b>Target Fling</b> enabled and a damage tool (sword) <b>equipped</b>. Turn on <b>Click Fling</b> to pick targets by clicking them. While Toggle Kill is on, clicks only kill (they never fling).</font>', 10, Enum.TextXAlignment.Center)
-UI.CreateText(MainPage, '<font color="rgb(255,170,60)"><b>WARNING:</b> only use Toggle Kill with the <b>Keep RootPart Streamed</b>, <b>RootPart in void</b>, <b>RootPart in very void</b>, <b>RootPart in sky</b> or <b>RootPart in very sky</b> modes. With <b>RootPart is Torso</b> or <b>CurrentAngle Style</b> it will kill you too.</font>', 10, Enum.TextXAlignment.Center)
+UI.CreateText(MainPage, '<font color="rgb(255,170,60)"><b>WARNING:</b> only use Toggle Kill with the <b>Keep RootPart Streamed</b>, <b>RootPart in void</b>, <b>RootPart in very void</b>, <b>RootPart in very very void</b>, <b>RootPart in sky</b> or <b>RootPart in very sky</b> modes. With <b>RootPart is Torso</b> or <b>CurrentAngle Style</b> it will kill you too.</font>', 10, Enum.TextXAlignment.Center)
 UI.CreateButton(MainPage, "Kill All", 20).Activated:Connect(function()
 if not NoobyKill.Gate() then return end
 if NoobyKill.Run then
