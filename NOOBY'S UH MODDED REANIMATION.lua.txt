@@ -41983,7 +41983,7 @@ nextB.MouseButton1Click:Connect(function()
 MusicPlayer.UserPicked = true
 task.spawn(MusicPlayer.PlayMusic)
 end)
-local tabsBox = section("Tabs", 38, 8)
+local tabsBox = section("Tabs", 38, 9)
 local function tabBtn(txt, x, dim)
 return mk("TextButton", { Name = txt, BackgroundTransparency = 1, AutoButtonColor = false, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(x, 0, 0.5, -3), Size = UDim2.new(0.3, 0, 0, 28), Text = txt, TextColor3 = dim and DIMC or LIGHT, Font = Enum.Font.GothamMedium, TextSize = 14, Parent = tabsBox })
 end
@@ -41991,7 +41991,7 @@ local upB, lyB, reB = tabBtn("UP NEXT", 0.197), tabBtn("LIBRARY", 0.5), tabBtn("
 local ul = mk("Frame", { BackgroundColor3 = WHITE, BackgroundTransparency = 1, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.197, 0, 1, -2), Size = UDim2.new(0, 36, 0, 2), Parent = tabsBox }, { corner() })
 juice(upB, upB, nil, nil, 1.06)
 juice(reB, reB, nil, nil, 1.06)
-local drawer = mk("Frame", { Name = "Drawer", BackgroundTransparency = 1, ClipsDescendants = true, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 9, Parent = np })
+local drawer = mk("Frame", { Name = "Drawer", BackgroundTransparency = 1, ClipsDescendants = true, Size = UDim2.new(1, 0, 0, 0), LayoutOrder = 10, Parent = np })
 local list = mk("ScrollingFrame", { Name = "Tracks", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0), CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 3, ScrollBarImageColor3 = accent, ElasticBehavior = Enum.ElasticBehavior.Never, Parent = drawer }, {
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }),
 mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 10), PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 4) }),
@@ -42176,6 +42176,148 @@ end
 np.BackgroundTransparency = 1
 mk("UICorner", { CornerRadius = UDim.new(0, 4), Parent = artCv })
 mk("UIStroke", { Color = WHITE, Transparency = 0.84, Parent = artCv })
+local urlBox = section("Url", 62, 8, 0.04)
+do
+local urlRow = mk("Frame", { Name = "UrlRow", BackgroundColor3 = PILL, BackgroundTransparency = 0.3, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 36), Parent = urlBox }, { corner(), mk("UIStroke", { Color = WHITE, Transparency = 0.86 }) })
+local urlIn = mk("TextBox", { Name = "UrlInput", BackgroundTransparency = 1, ClearTextOnFocus = false, Text = "", PlaceholderText = "Paste mp3 URL", PlaceholderColor3 = DIMC, TextColor3 = WHITE, Font = Enum.Font.GothamMedium, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ClipsDescendants = true, Position = UDim2.new(0, 12, 0, 0), Size = UDim2.new(1, -108, 1, 0), Parent = urlRow })
+local urlGo = mk("TextButton", { Name = "UrlPlay", AutoButtonColor = false, BackgroundColor3 = PILLH, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -4, 0.5, 0), Size = UDim2.new(0, 88, 0, 28), Text = "Play URL", TextColor3 = accent, Font = Enum.Font.GothamBold, TextSize = 12, Parent = urlRow }, { corner() })
+juice(urlGo, urlGo, PILLH, RGB(78, 78, 78), 1.05)
+local urlNoteL = mk("TextLabel", { Name = "UrlNote", BackgroundTransparency = 1, Position = UDim2.new(0, 4, 0, 40), Size = UDim2.new(1, -8, 0, 16), Text = "", TextColor3 = GREY, Font = Enum.Font.Gotham, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = urlBox })
+local function urlNote(txt, col)
+urlNoteL.Text, urlNoteL.TextColor3 = txt or "", col or GREY
+end
+UITextColor.Changed:Connect(function(val) urlGo.TextColor3 = val end)
+local urlTok, urlBusy, urlDone = 0, false, {}
+local function urlSay(txt, col, revert)
+urlTok += 1
+local t = urlTok
+urlGo.Text, urlGo.TextColor3 = txt, col or accent
+if revert then
+task.delay(revert, function()
+if urlTok == t and urlGo.Parent then urlGo.Text, urlGo.TextColor3 = "Play URL", accent end
+end)
+end
+end
+local function urlIsMp3(b)
+if #b < 1024 then return false end
+if b:sub(1, 3) == "ID3" then return true end
+return b:sub(1, 4096):find("\255[\224-\255]") ~= nil
+end
+local function urlHead(b)
+local t = {}
+for i = 1, math.min(4, #b) do t[i] = string.format("%02X", b:byte(i)) end
+return table.concat(t, " ")
+end
+local function urlFetch(u)
+local why = {}
+local ok, body = pcall(game.HttpGet, game, u)
+if ok and type(body) == "string" and #body > 0 then
+if urlIsMp3(body) then return body end
+why[#why + 1] = "HttpGet: not an mp3 (" .. urlHead(body) .. ")"
+else
+why[#why + 1] = "HttpGet: " .. tostring(ok and "empty reply" or body):sub(1, 60)
+end
+local rq = request or http_request or (syn and syn.request)
+if type(rq) == "function" then
+local ok2, res = pcall(rq, { Url = u, Method = "GET", Headers = { ["User-Agent"] = "Mozilla/5.0" } })
+if ok2 and type(res) == "table" then
+local b = res.Body
+if type(b) == "string" and #b > 0 and urlIsMp3(b) then return b end
+why[#why + 1] = "request: HTTP " .. tostring(res.StatusCode) .. (type(b) == "string" and #b > 0 and (" not an mp3 (" .. urlHead(b) .. ")") or " no body")
+else
+why[#why + 1] = "request: " .. tostring(res):sub(1, 60)
+end
+end
+return nil, table.concat(why, " | ")
+end
+local function urlSave(path, body)
+pcall(function() if not isfolder("UhhhhhhReanim/Assets") then makefolder("UhhhhhhReanim/Assets") end end)
+local function good()
+local r, d = pcall(readfile, path)
+return r and type(d) == "string" and #d == #body
+end
+if pcall(writefile, path, body) and good() then return true end
+if type(appendfile) == "function" then
+local okP = pcall(function()
+for i = 1, #body, 262144 do
+local piece = body:sub(i, i + 262143)
+if i == 1 then writefile(path, piece) else appendfile(path, piece) end
+end
+end)
+if okP and good() then return true end
+end
+return false
+end
+local function urlTitle(u)
+local s = u:gsub("[?#].*$", ""):match("([^/]+)/*$") or ""
+s = s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end):gsub("%+", " "):gsub("%.[Mm][Pp]3$", "")
+if s == "" then s = u:match("^https?://([^/?#]+)") or "URL Track" end
+return s
+end
+local function urlPlay(raw)
+if urlBusy then return end
+local u = tostring(raw or ""):gsub("^%s+", ""):gsub("%s+$", "")
+if u:match("^www%.") then u = "https://" .. u end
+if not u:match("^https?://") then
+urlSay("Bad URL", RGB(255, 110, 110), 1.6)
+urlNote("Needs to start with http:// or https://", RGB(255, 110, 110))
+return
+end
+urlBusy = true
+task.spawn(function()
+local function fail(msg)
+urlBusy = false
+urlSay("Failed", RGB(255, 110, 110), 2)
+urlNote(msg, RGB(255, 110, 110))
+pcall(function() Util.UINotify("Music URL: " .. msg) end)
+end
+if type(writefile) ~= "function" or type(readfile) ~= "function" or type(isfile) ~= "function" or type(getcustomasset) ~= "function" then return fail("executor has no file / asset support") end
+urlSay("Loading...", GREY)
+urlNote("Downloading...")
+local h = 5381
+for i = 1, #u do h = (h * 33 + u:byte(i)) % 4294967296 end
+local path = urlDone[u]
+local okF, haveF = false, false
+if path then okF, haveF = pcall(isfile, path) end
+if not (path and okF and haveF) then
+local body, why = urlFetch(u)
+if not body then return fail(why or "download failed") end
+path = "UhhhhhhReanim/Assets/urltrack_" .. h .. "_" .. #body .. ".mp3"
+if not urlSave(path, body) then return fail("could not write " .. path) end
+urlDone[u] = path
+end
+local okA, asset = pcall(getcustomasset, path)
+if not okA or type(asset) ~= "string" or #asset == 0 then return fail("getcustomasset failed: " .. tostring(asset):sub(1, 60)) end
+local idx
+for i, e in ipairs(MusicPlayer.Database) do
+if e[1] == path then idx = i break end
+end
+if not idx then
+table.insert(MusicPlayer.Database, { path, urlTitle(u), Url = true })
+idx = #MusicPlayer.Database
+end
+urlNote("Starting playback...")
+local t0 = os.clock()
+while MusicPlayer.Switching and os.clock() - t0 < 10 do task.wait() end
+MusicPlayer.UserPicked = true
+MusicPlayer.PlayMusic(idx)
+urlBusy = false
+if snd.IsPlaying and MusicPlayer.LastMusic == idx then
+urlSay("Playing", RGB(120, 230, 150), 1.5)
+if SaveData.MuteUIMusic then
+urlNote("Playing, but UI Music is muted - tap the UI Music pill", RGB(255, 200, 90))
+else
+urlNote(urlTitle(u), RGB(120, 230, 150))
+end
+else
+urlSay("Can't play", RGB(255, 110, 110), 2)
+urlNote("Downloaded (" .. path .. ") but Roblox would not play it. IsLoaded=" .. tostring(snd.IsLoaded) .. " length=" .. tostring(snd.TimeLength), RGB(255, 110, 110))
+end
+end)
+end
+urlGo.MouseButton1Click:Connect(function() urlPlay(urlIn.Text) end)
+urlIn.FocusLost:Connect(function(enter) if enter then urlPlay(urlIn.Text) end end)
+end
 local tilesBox = section("Tiles", 104, 7, 0.04)
 local vol = mk("Frame", { Name = "Volume", BackgroundColor3 = PILL, BackgroundTransparency = 0.3, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 30), Parent = tilesBox }, { corner(), mk("UIStroke", { Color = WHITE, Transparency = 0.86 }) })
 mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(0, 14, 0, 0), Size = UDim2.new(0, 30, 1, 0), Text = "VOL", TextColor3 = GREY, Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, Parent = vol })
@@ -42241,6 +42383,77 @@ end
 buildMusicPage()
 end
 UI.CreateSeparator(MainPage)
+do
+local RG = {}
+Util.ReanimGuard = RG
+local RealInstance = Instance
+local tracked = setmetatable({}, { __mode = "k" })
+local group
+local nextPoll = 0
+local function getGroup()
+if group and group.Parent then return group end
+group = RealInstance.new("SoundGroup")
+group.Name = "UH_ReanimMute"
+group.Volume = 0
+group.Parent = game:GetService("SoundService")
+return group
+end
+local function hold(s, e)
+local g = getGroup()
+local ok, cur = pcall(function() return s.SoundGroup end)
+if not ok then return end
+if cur ~= g then
+if not e.held then e.prev = cur end
+pcall(function() s.SoundGroup = g end)
+end
+e.held = true
+end
+local function release(s, e)
+if not e.held then return end
+e.held = false
+pcall(function() if s.SoundGroup == group then s.SoundGroup = e.prev end end)
+e.prev = nil
+end
+local function apply(s, e)
+local len = s.TimeLength
+local song = s.Looped or len >= 15 or (len <= 0 and not s.IsLoaded)
+if SaveData.MuteReanimMusic and song then hold(s, e) else release(s, e) end
+end
+local function track(s)
+local e = { held = false, seen = false, born = os.clock() }
+tracked[s] = e
+pcall(apply, s, e)
+pcall(function() s.Loaded:Connect(function() if tracked[s] then pcall(apply, s, e) end end) end)
+end
+local function wrappedNew(...)
+local o = RealInstance.new(...)
+if (...) == "Sound" then pcall(track, o) end
+return o
+end
+local WrappedInstance = setmetatable({ new = wrappedNew }, { __index = RealInstance })
+function RG.Wrap(func)
+if type(setfenv) ~= "function" or type(getfenv) ~= "function" or type(func) ~= "function" then return false end
+local ok, base = pcall(getfenv, func)
+if not ok or type(base) ~= "table" or rawget(base, "__UHReanimGuard") then return false end
+local proxy = setmetatable({ __UHReanimGuard = true, Instance = WrappedInstance }, { __index = base, __newindex = base })
+return (pcall(setfenv, func, proxy))
+end
+function RG.Poll()
+local now = os.clock()
+if now < nextPoll then return end
+nextPoll = now + 0.2
+pcall(function()
+for s, e in pairs(tracked) do
+if s.Parent ~= nil then e.seen = true end
+if s.Parent == nil and (e.seen or now - e.born > 5) then
+tracked[s] = nil
+else
+apply(s, e)
+end
+end
+end)
+end
+end
 UISound.MovesetMusic = Util.Instance("Sound", UIMainFrame)
 UISound.MovesetMusic.Looped = true
 UISound.MovesetMusic.PlaybackRegionsEnabled = false
@@ -42321,6 +42534,7 @@ local lastMusicName
 AddToRenderStep(function()
 local musicname = UISound.Music.Name
 local mustmute = SaveData.MuteUIMusic
+if Util.ReanimGuard then Util.ReanimGuard.Poll() end
 if SaveData.MuteReanimMusic then
 UISound.MovesetMusic.Volume = 0
 UISound.DanceMusic.Volume = 0
@@ -47619,7 +47833,7 @@ Util.Fling.Names = {
 Util.Fling.Descriptions = {
 "default fling: spins into the target at crazy velocity and sends them flying",
 "weak fling: only trips people over, doesn't send them to the void",
-"nooby's method: clips inside their HumanoidRootPart, flings them to the nullzone and stays attached until they die",
+"nooby's method: locks fully onto their HumanoidRootPart (position + rotation, re-fetched every frame) and floods your whole assembly with Kill Fling-grade power alternating up/down, thrashing them in a held clip until they die or 90s pass",
 "Fling 1: adapted from Nameless Admin's classic high-velocity multi-position fling sequence",
 "Fling 2: adapted from the carpet-animation target-following fling sequence",
 "Fling 3: adapted from the hidden-fling target sweep + flight sequence",
@@ -47856,13 +48070,10 @@ elseif ft.Mode == 11 then
 flingcf = part.CFrame -- zero-offset lock: fused directly onto target's HumanoidRootPart
 elseif ft.Mode == 12 then
 flingcf = part.CFrame -- zero-offset lock: same as Kill Fling; ApplyRoot re-fetches live CFrame every call
-else
-local cv = part.AssemblyLinearVelocity
-if ft.Mode == 3 and cv.Magnitude < 80 then
-flingcf = part.CFrame + cv * 0.05
+elseif ft.Mode == 3 then
+flingcf = part.CFrame -- zero-offset fallback only; ApplyRoot re-fetches the target's live CFrame every call
 else
 flingcf = part.CFrame
-end
 end
 flinged = false
 else
@@ -47904,11 +48115,42 @@ RootPart.CFrame = CFrame.new(flingcf.Position + jitter) * CFrame.Angles(0, t * 1
 RootPart.Velocity = Vector3.new(math.sin(t * 25) * 26, -4, math.cos(t * 25) * 26)
 RootPart.RotVelocity = Vector3.new(0, 30, 0)
 elseif mode == 3 and typeof(ft.Target) == "Instance" then
-local nf = (math.floor(t * 120) % 2 == 0) and 1 or -1
+-- Nooby's Method, strengthened: locked onto the target's live HumanoidRootPart CFrame every
+-- call (full position + orientation, re-fetched every frame) instead of chasing a Position-only
+-- snapshot with a flat world-space Y offset -- same zero-offset lock style Kill/Void/Sky Fling
+-- rely on, so the attach no longer drifts off a rotated or moving target. Magnitude reuses
+-- Util.Fling.KillMagnitude() (the same NaN/inf-safe, proven value Kill Fling relies on) instead
+-- of the old flat 16384, which was far too weak to reliably win the solver. Y alternates sign at
+-- 480 Hz (kv up, kv down) instead of one direction, so the target is thrashed in place rather
+-- than driven straight down (Void) or up (Sky) -- that's what keeps this a clip + nullzone hold
+-- instead of a kill or a launch. Small alternating X/Z at 10% breaks solver equilibrium the same
+-- way Void/Sky's does. The whole reanimation assembly is flooded onto them, not just RootPart,
+-- for the same contact-surface reason Kill/Void/Sky flood theirs.
 local tp = Util.Fling.GetPart(ft.Target)
-local at = tp and tp.Position or flingcf.Position
-RootPart.CFrame = CFrame.new(at + jitter + Vector3.new(0, nf * 0.2, 0)) * CFrame.Angles(t * 31, t * 47, 0)
-RootPart.Velocity, RootPart.RotVelocity = Vector3.new(0, -16384 * nf, 0), Vector3.one * 16384
+local liveCF = (tp and tp.Parent) and tp.CFrame or flingcf
+local kv = Util.Fling.KillMagnitude()
+local nf = (math.floor(t * 480) % 2 == 0) and 1 or -1
+local kf = (math.floor(t * 480 * 1.618034) % 2 == 0) and 1 or -1
+local kg = (math.floor(t * 480 * 1.414214) % 2 == 0) and 1 or -1
+local klin = Vector3.new(kv * 0.1 * kf, kv * nf, kv * 0.1 * kg)
+local kang = Vector3.new(-kv * kg, kv * kf, kv * nf)
+RootPart.CFrame = liveCF * CFrame.new(jitter) * CFrame.Angles(t * 31, t * 47, 0)
+RootPart.Velocity, RootPart.RotVelocity = klin, kang
+pcall(function()
+RootPart.AssemblyLinearVelocity, RootPart.AssemblyAngularVelocity = klin, kang
+end)
+local ourCharN = RootPart.Parent
+if ourCharN then
+for _, bp in ourCharN:GetChildren() do
+if bp:IsA("BasePart") and bp ~= RootPart then
+pcall(function()
+bp.CFrame = liveCF
+bp.Velocity, bp.RotVelocity = klin, kang
+bp.AssemblyLinearVelocity, bp.AssemblyAngularVelocity = klin, kang
+end)
+end
+end
+end
 elseif mode == 4 then
 RootPart.CFrame = flingcf + jitter
 RootPart.Velocity = Vector3.new(9e7, 9e8, 9e7)
@@ -70287,7 +70529,7 @@ B.SetEnabled(val)
 else
 SaveData.BannerOff = (not val) or nil
 end
-pcall(Util.UINotify, "Banners " .. (val and "ON" or "OFF") .. " (only on your screen)")
+pcall(Util.UINotify, "Banners " .. (val and "ON" or "OFF"))
 end)
 UI.CreateText(MainPage, "Hides every banner on your screen only. Your own banner still shows for everyone else.", 10, Enum.TextXAlignment.Center)
 UI.CreateButton(MainPage, "Banner Style &gt;", 20).Activated:Connect(function()
@@ -73794,6 +74036,7 @@ end
 end
 local function AddModule(func)
 GiveFunctionsToFunction(func)
+if Util.ReanimGuard then pcall(Util.ReanimGuard.Wrap, func) end
 local m = func()
 if m and type(m) == "table" then
 if m.ModuleType == "MOVESET" then
@@ -84937,6 +85180,7 @@ local function attempt(src)
 if type(src) ~= "string" or src == "" then return false, "file is empty" end
 local func, comperr = loadstring(src, "Uhhhhhh :: VANILLA " .. x)
 if not func then return false, "COMPILE FAILED: " .. tostring(comperr) end
+if Util.ReanimGuard then pcall(Util.ReanimGuard.Wrap, func) end
 local okF, list = pcall(func)
 if not okF then return false, tostring(list) end
 if type(list) ~= "table" then return false, "file returned " .. typeof(list) .. " instead of a module list" end
@@ -85000,6 +85244,7 @@ end
 InitLogsText.Add("\n[LOG] Loadstringing USER " .. x .. "...")
 local func, comperr = loadstring(data, "Uhhhhhh :: " .. x)
 if func then
+if Util.ReanimGuard then pcall(Util.ReanimGuard.Wrap, func) end
 local list = func()
 if modular then
 Sched.Submit(list, function(names) UserModulesListor[x] = names end)
@@ -85037,6 +85282,7 @@ return
 end
 local func, comperr = loadstring(data, "Uhhhhhh :: " .. label .. " :: " .. x)
 if not func then error("COMPILE FAILED: " .. tostring(comperr)) end
+if Util.ReanimGuard then pcall(Util.ReanimGuard.Wrap, func) end
 register(func(), x)
 loaded += 1
 end, function(msg)
