@@ -35854,12 +35854,12 @@ local chevB = mk("TextButton", { Name = "Collapse", BackgroundTransparency = 1, 
 for _, s in { -1, 1 } do
 mk("Frame", { BackgroundColor3 = WHITE, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, s * 4.5, 0.5, -2), Size = UDim2.new(0, 14, 0, 3), Rotation = s * -45, ZIndex = 4, Parent = chevB }, { corner() })
 end
-local segs = mk("Frame", { Name = "SongVideo", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.new(0, 228, 0, 32), BackgroundColor3 = PILL, BorderSizePixel = 0, ZIndex = 2, Parent = top }, { corner() })
-local sel = mk("Frame", { Name = "Sel", BackgroundColor3 = PILLH, BorderSizePixel = 0, Position = UDim2.new(2 / 3, 2, 0, 2), Size = UDim2.new(1 / 3, -4, 1, -4), ZIndex = 3, Parent = segs }, { corner() })
-local function segBtn(txt, x)
-return mk("TextButton", { Name = txt, BackgroundTransparency = 1, AutoButtonColor = false, Text = txt, TextColor3 = WHITE, Font = Enum.Font.GothamMedium, TextSize = 14, Position = UDim2.new(x, 0, 0, 0), Size = UDim2.new(1 / 3, 0, 1, 0), ZIndex = 4, Parent = segs })
+local segs = mk("Frame", { Name = "SongVideo", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.new(0, 254, 0, 32), BackgroundColor3 = PILL, BorderSizePixel = 0, ZIndex = 2, Parent = top }, { corner() })
+local sel = mk("Frame", { Name = "Sel", BackgroundColor3 = PILLH, BorderSizePixel = 0, Position = UDim2.new(0, 188, 0, 2), Size = UDim2.new(0, 64, 1, -4), ZIndex = 3, Parent = segs }, { corner() })
+local function segBtn(txt, x, w)
+return mk("TextButton", { Name = txt, BackgroundTransparency = 1, AutoButtonColor = false, Text = txt, TextColor3 = WHITE, Font = Enum.Font.GothamMedium, TextSize = 14, Position = UDim2.new(0, x, 0, 0), Size = UDim2.new(0, w, 1, 0), ZIndex = 4, Parent = segs })
 end
-local songB, repoB, vidB = segBtn("Song", 0), segBtn("GitHub", 1 / 3), segBtn("Video", 2 / 3)
+local songB, repoB, vidB = segBtn("Song", 0, 68), segBtn("Music studio", 68, 118), segBtn("Video", 186, 68)
 local GH = { shown = false } -- state of the middle "GitHub" tab (lists every song of the GitHub song repo)
 local art, artCv = section("Art", 0, 2)
 mk("UIAspectRatioConstraint", { AspectRatio = 1.8, DominantAxis = Enum.DominantAxis.Width, Parent = artCv })
@@ -35895,7 +35895,13 @@ mk("Frame", { BackgroundColor3 = RGB(0, 0, 0), BorderSizePixel = 0, AnchorPoint 
 })
 local mode = "Video"
 GH.sync = function()
-tw(sel, 0.32, { Position = UDim2.new(GH.shown and 1 / 3 or (mode == "Video" and 2 / 3 or 0), 2, 0, 2) }, Enum.EasingStyle.Back)
+local x, w = 186, 68
+if GH.shown then
+x, w = 68, 118
+elseif mode ~= "Video" then
+x, w = 0, 68
+end
+tw(sel, 0.32, { Position = UDim2.new(0, x + 2, 0, 2), Size = UDim2.new(0, w - 4, 1, -4) }, Enum.EasingStyle.Back)
 end
 local function setMode(m)
 mode = m
