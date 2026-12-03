@@ -1870,6 +1870,7 @@ RbxIconTheme = true, RbxBarTheme = true, ChatStyle = true, ChatTextSize = 14, Ch
 LowEnd = false, PerfProfile = 1, UICache = true, FastExec = true,
 DeltaLogo = true, DeltaMotion = true, DeltaBlur = true, DeltaIntro = true, DeltaSpeed = 1, DeltaSource = "", DeltaEnabled = true, DeltaExecHelpers = true, DeltaFastExec = true,
 MusicDance = true, MusicColor = true,
+PremiumMotion = true,
 }
 FX.Cfg = setmetatable({}, {
 __index = function(_, k)
@@ -9450,7 +9451,390 @@ b:SetAttribute("FXH", true)
 orig(b)
 end
 end
+-- [PREMIUM v657] motion detail layer. Wraps the existing Enhance* entry points; every effect is transient or lazily attached and is gated by
+-- Transitions / Low End UI Mode / performance profile / the "PremiumMotion" setting. Point-of-contact ink, cursor specular band, switch halo,
+-- knob afterimage trail, field underline, dropdown stagger, cascade focus-in, top bar glint.
+do
+local GuiSvc
+do
+local okG, g = pcall(function() return cloneref(game:GetService("GuiService")) end)
+GuiSvc = okG and g or game:GetService("GuiService")
+end
+local function on()
+return FX.Settings.Transitions and not FX.IsLowEnd() and FX.Cfg.PremiumMotion ~= false
+end
+local function plevel()
+local p = FX.Perf
+return p and tonumber(p.Level) or 1
+end
+local function silver()
+return FX.Matte.Silver
+end
+-- screen point -> fraction of gui (nil when the pointer is not over it). GetMouseLocation includes the top inset; ScreenGui space only does when IgnoreGuiInset is on.
+local function frac_point(gui, input)
+local ap, as = gui.AbsolutePosition, gui.AbsoluteSize
+if as.X < 1 or as.Y < 1 then return nil end
+local inset = 0
+local sg = gui:FindFirstAncestorWhichIsA("ScreenGui")
+if sg and not sg.IgnoreGuiInset then
+local ok, v = pcall(GuiSvc.GetGuiInset, GuiSvc)
+if ok then inset = v.Y end
+end
+local px, py
+if input.UserInputType == Enum.UserInputType.Touch then
+px, py = input.Position.X, input.Position.Y
+else
+local m = UserInputService:GetMouseLocation()
+px, py = m.X, m.Y
+end
+local cand = {py - inset, py}
+for _, y in ipairs(cand) do
+local fx, fy = (px - ap.X) / as.X, (y - ap.Y) / as.Y
+if fx >= -0.02 and fx <= 1.02 and fy >= -0.02 and fy <= 1.02 then
+return math.clamp(fx, 0, 1), math.clamp(fy, 0, 1)
+end
+end
+return nil
+end
+-- clipped, non-interactive overlay that copies the button's corner radius (always transient)
+local function ink_host(b)
+local h = Util.Instance("Frame", b)
+h.BackgroundTransparency = 1
+h.BorderSizePixel = 0
+h.AnchorPoint = Vector2.zero
+h.Position = UDim2.fromScale(0, 0)
+h.Size = UDim2.fromScale(1, 1)
+h.ClipsDescendants = true
+h.Interactable = false
+h.ZIndex = b.ZIndex + 1
+local cr = b:FindFirstChildOfClass("UICorner")
+if cr then Util.Instance("UICorner", h).CornerRadius = cr.CornerRadius end
+return h
+end
+-- ink: a disc that opens from the exact press point and is followed by a thinner echo ring
+local function ripple(b, fx, fy)
+local W, H = b.AbsoluteSize.X, b.AbsoluteSize.Y
+local reach = math.sqrt((math.max(fx, 1 - fx) * W) ^ 2 + (math.max(fy, 1 - fy) * H) ^ 2) * 2 + 8
+local h = ink_host(b)
+local d = Util.Instance("Frame", h)
+d.AnchorPoint = Vector2.new(0.5, 0.5)
+d.Position = UDim2.fromScale(fx, fy)
+d.Size = UDim2.fromOffset(6, 6)
+d.BackgroundColor3 = silver()
+d.BackgroundTransparency = 0.8
+d.BorderSizePixel = 0
+d.Interactable = false
+Util.Instance("UICorner", d).CornerRadius = UDim.new(1, 0)
+tween(d, 0.62, Quint, EOut, {Size = UDim2.fromOffset(reach, reach)})
+tween(d, 0.7, Quad, EOut, {BackgroundTransparency = 1})
+if plevel() <= 2 then
+task.delay(0.07, function()
+if not h.Parent then return end
+local r = Util.Instance("Frame", h)
+r.AnchorPoint = Vector2.new(0.5, 0.5)
+r.Position = UDim2.fromScale(fx, fy)
+r.Size = UDim2.fromOffset(6, 6)
+r.BackgroundTransparency = 1
+r.BorderSizePixel = 0
+r.Interactable = false
+Util.Instance("UICorner", r).CornerRadius = UDim.new(1, 0)
+local st = Util.Instance("UIStroke", r)
+st.Color = silver()
+st.Thickness = 1
+st.Transparency = 0.55
+tween(r, 0.6, Quint, EOut, {Size = UDim2.fromOffset(reach * 0.8, reach * 0.8)})
+tween(st, 0.6, Quad, EOut, {Transparency = 1})
+end)
+end
+Debris:AddItem(h, 0.9)
+end
+-- buttons: ink on press, specular band that follows the cursor on hover (wide buttons, Ultra / High only). Events attach lazily.
+local function premium_button(b)
+if not b:IsA("GuiButton") then return end
+if b:FindFirstChildOfClass("UIListLayout") or b:FindFirstChildOfClass("UIGridLayout") then return end
+local host, band, hooked
+local lastMove = 0
+local function drop()
+local h, bd = host, band
+host, band = nil, nil
+if not h then return end
+if bd then tween(bd, 0.2, Quad, EOut, {BackgroundTransparency = 1}) end
+Debris:AddItem(h, 0.3)
+end
+local function raise(fx)
+if host or plevel() > 2 or b.AbsoluteSize.X < 96 then return end
+host = ink_host(b)
+band = Util.Instance("Frame", host)
+band.AnchorPoint = Vector2.new(0.5, 0.5)
+band.Position = UDim2.fromScale(fx, 0.5)
+band.Size = UDim2.new(0, math.clamp(b.AbsoluteSize.X * 0.55, 70, 190), 1, 0)
+band.BackgroundColor3 = silver()
+band.BackgroundTransparency = 1
+band.BorderSizePixel = 0
+band.Interactable = false
+local g = Util.Instance("UIGradient", band)
+g.Transparency = NumberSequence.new({
+NumberSequenceKeypoint.new(0, 1),
+NumberSequenceKeypoint.new(0.5, 0.86),
+NumberSequenceKeypoint.new(1, 1),
+})
+tween(band, 0.22, Quad, EOut, {BackgroundTransparency = 0})
+end
+local function hook_more()
+if hooked then return end
+hooked = true
+b.InputChanged:Connect(function(input)
+if input.UserInputType ~= Enum.UserInputType.MouseMovement or not band or not band.Parent then return end
+local now = os.clock()
+if now - lastMove < 0.03 then return end
+lastMove = now
+local fx = frac_point(b, input)
+if fx then tween(band, 0.14, Quad, EOut, {Position = UDim2.fromScale(fx, 0.5)}) end
+end)
+b.InputEnded:Connect(function(input)
+if input.UserInputType == Enum.UserInputType.MouseMovement then drop() end
+end)
+end
+b.InputBegan:Connect(function(input)
+if not on() then return end
+local ut = input.UserInputType
+if ut == Enum.UserInputType.MouseMovement then
+hook_more()
+local fx = frac_point(b, input)
+if fx then raise(fx) end
+elseif ut == Enum.UserInputType.MouseButton1 or ut == Enum.UserInputType.Touch then
+if plevel() > 3 then return end
+local fx, fy = frac_point(b, input)
+if fx then pcall(ripple, b, fx, fy) end
+end
+end)
+end
+-- switch: ring halo that leaves the knob on every state change (parented to the knob, so it follows the spring)
+local function switch_halo(dot, state)
+if not dot.Parent then return end
+local h = Util.Instance("Frame", dot)
+h.AnchorPoint = Vector2.new(0.5, 0.5)
+h.Position = UDim2.fromScale(0.5, 0.5)
+h.Size = UDim2.fromScale(1, 1)
+h.BackgroundTransparency = 1
+h.BorderSizePixel = 0
+h.Interactable = false
+h.ZIndex = dot.ZIndex + 1
+Util.Instance("UICorner", h).CornerRadius = UDim.new(0, 6)
+local st = Util.Instance("UIStroke", h)
+st.Color = state and silver() or FX.Matte.BorderHover
+st.Thickness = 1.5
+st.Transparency = state and 0.3 or 0.55
+tween(h, 0.55, Quint, EOut, {Size = UDim2.fromScale(2.6, 2.6)})
+tween(st, 0.55, Quad, EOut, {Transparency = 1, Thickness = 0.5})
+Debris:AddItem(h, 0.7)
+end
+local function premium_switch(sw, dot, lever)
+lever.Changed:Connect(function()
+if not on() then return end
+pcall(switch_halo, dot, lever.Value)
+end)
+end
+-- slider knob: shrinking afterimages while the knob is held and moving (Ultra / High)
+local function premium_knob(track, knob)
+local held, lastT = false, 0
+local function ghost()
+local par = knob.Parent
+if not par or plevel() > 2 or not on() then return end
+local now = os.clock()
+if now - lastT < 0.04 then return end
+lastT = now
+local g = Util.Instance("Frame", par)
+g.AnchorPoint = knob.AnchorPoint
+g.Position = knob.Position
+g.Size = knob.Size
+g.BackgroundColor3 = knob.BackgroundColor3
+g.BackgroundTransparency = 0.7
+g.BorderSizePixel = 0
+g.Interactable = false
+g.ZIndex = math.max(knob.ZIndex - 1, 0)
+local cr = knob:FindFirstChildOfClass("UICorner")
+if cr then Util.Instance("UICorner", g).CornerRadius = cr.CornerRadius end
+tween(g, 0.34, Quad, EOut, {
+BackgroundTransparency = 1,
+Size = UDim2.fromOffset(math.max(knob.Size.X.Offset * 0.55, 4), math.max(knob.Size.Y.Offset * 0.55, 4)),
+})
+Debris:AddItem(g, 0.45)
+end
+knob:GetPropertyChangedSignal("Position"):Connect(function()
+if held then pcall(ghost) end
+end)
+local function down(input)
+if isPress(input) then held = true end
+end
+track.InputBegan:Connect(down)
+knob.InputBegan:Connect(down)
+local conn = UserInputService.InputEnded:Connect(function(input)
+if held and isPress(input) then held = false end
+end)
+knob.Destroying:Once(function()
+conn:Disconnect()
+end)
+end
+-- text field: accent underline that opens from the centre on focus and closes on blur
+local function premium_field(box, tb)
+local ul
+local function make()
+if ul and ul.Parent then return ul end
+ul = Util.Instance("Frame", box)
+ul.AnchorPoint = Vector2.new(0.5, 1)
+ul.Position = UDim2.new(0.5, 0, 1, -1)
+ul.Size = UDim2.new(0, 0, 0, 2)
+ul.BackgroundColor3 = silver()
+ul.BackgroundTransparency = 0
+ul.BorderSizePixel = 0
+ul.Interactable = false
+ul.ZIndex = box.ZIndex + 3
+Util.Instance("UICorner", ul).CornerRadius = UDim.new(1, 0)
+return ul
+end
+tb.Focused:Connect(function()
+if not on() then return end
+local u = make()
+tween(u, 0.45, FX.Expo, EOut, {Size = UDim2.new(1, -16, 0, 2)})
+end)
+tb.FocusLost:Connect(function()
+local u = ul
+ul = nil
+if not u or not u.Parent then return end
+tween(u, 0.28, Quint, EIn, {Size = UDim2.new(0, 0, 0, 2)})
+Debris:AddItem(u, 0.4)
+end)
+end
+-- dropdown row: text focuses in with a short stagger whenever the list opens (first rows only)
+local function premium_item(item)
+local list = item.Parent
+if not list or not (item:IsA("TextButton") or item:IsA("TextLabel")) then return end
+local idx = #list:GetChildren()
+if idx > 14 then return end
+local rest = item.TextTransparency
+if rest >= 0.5 then return end
+list:GetPropertyChangedSignal("Visible"):Connect(function()
+if not list.Visible or not on() or plevel() > 3 or not item.Parent then return end
+local dim = rest + (1 - rest) * 0.65
+item.TextTransparency = dim
+task.delay(0.02 + idx * 0.024, function()
+if item.Parent and item.TextTransparency >= dim - 0.02 then
+tween(item, 0.32, Quint, EOut, {TextTransparency = rest})
+end
+end)
+end)
+end
+-- page / window reveal: button labels come into focus on the same stagger the bubble-pop cascade uses
+local function focus_in(page, onlyVisible)
+if not on() or plevel() > 3 then return end
+local n = 0
+local function walk(parent)
+for _, d in ipairs(parent:GetChildren()) do
+if d:IsA("TextButton") and d:GetAttribute("FXB") and (not onlyVisible or Util.IsGuiVisible(d)) then
+n = n + 1
+if n > 26 then return true end
+local rest = d.TextTransparency
+if rest < 0.5 and d.Text ~= "" then
+local dim = rest + (1 - rest) * 0.6
+d.TextTransparency = dim
+task.delay(0.07 + 0.14 * (1 - 0.9 ^ n), function()
+if d.Parent and d.TextTransparency >= dim - 0.02 then
+tween(d, 0.42, Quint, EOut, {TextTransparency = rest})
+end
+end)
+end
+end
+if not (d:IsA("ScrollingFrame") and d:GetAttribute("NoCascade")) and walk(d) then return true end
+end
+return false
+end
+walk(page)
+end
+do
+local base = FX.EnhanceButton
+function FX.EnhanceButton(b)
+if b:GetAttribute("FXP") then return end
+b:SetAttribute("FXP", true)
+base(b)
+pcall(premium_button, b)
+end
+end
+do
+local base = FX.EnhanceSwitch
+function FX.EnhanceSwitch(hit, sw, dot, lever)
+local fresh = not sw:GetAttribute("FXS")
+base(hit, sw, dot, lever)
+if fresh then pcall(premium_switch, sw, dot, lever) end
+end
+end
+do
+local base = FX.EnhanceKnob
+function FX.EnhanceKnob(track, knob)
+local fresh = not knob:GetAttribute("FXK")
+base(track, knob)
+if fresh then pcall(premium_knob, track, knob) end
+end
+end
+do
+local base = FX.EnhanceField
+function FX.EnhanceField(box, tb)
+local fresh = not box:GetAttribute("FXF")
+base(box, tb)
+if fresh then pcall(premium_field, box, tb) end
+end
+end
+do
+local base = FX.EnhanceItem
+function FX.EnhanceItem(item)
+local fresh = not item:GetAttribute("FXI")
+base(item)
+if fresh then pcall(premium_item, item) end
+end
+end
+do
+local base = FX.Cascade
+function FX.Cascade(page, onlyVisible)
+base(page, onlyVisible)
+pcall(focus_in, page, onlyVisible)
+end
+end
+do
+local base = FX.SetCfg
+function FX.SetCfg(key, value)
+base(key, value)
+if key == "PremiumMotion" and FX.TopGlint and FX.TopGlint.Parent then
+FX.TopGlint.Visible = value ~= false
+end
+end
+end
+end
+-- [PREMIUM v657] top bar glint: a 1px highlight that travels along the title bar edge, then rests off-screen (one looping engine-side tween, no per-frame code)
 function FX.Polish(env, win, content, topBar)
+if not topBar or not topBar.Parent then return end
+local lv = FX.Perf and tonumber(FX.Perf.Level) or 1
+if not FX.Settings.Ambient or lv > 2 or FX.IsLowEnd() then return end
+local line = Util.Instance("Frame", topBar)
+line.AnchorPoint = Vector2.new(0, 1)
+line.Position = UDim2.new(0, 0, 1, 0)
+line.Size = UDim2.new(1, 0, 0, 1)
+line.BackgroundColor3 = FX.Matte.Silver
+line.BackgroundTransparency = 0
+line.BorderSizePixel = 0
+line.ZIndex = topBar.ZIndex + 3
+line.Interactable = false
+line.Visible = FX.Cfg.PremiumMotion ~= false
+local g = Util.Instance("UIGradient", line)
+g.Transparency = NumberSequence.new({
+NumberSequenceKeypoint.new(0, 1),
+NumberSequenceKeypoint.new(0.4, 1),
+NumberSequenceKeypoint.new(0.5, 0.25),
+NumberSequenceKeypoint.new(0.6, 1),
+NumberSequenceKeypoint.new(1, 1),
+})
+g.Offset = Vector2.new(-1, 0)
+RealTweenService:Create(g, TweenInfo.new(7, Linear, EIn, -1), {Offset = Vector2.new(1, 0)}):Play()
+FX.TopGlint = line
 end
 function FX.Chrome(env)
 local win, content = env.UIMainWindow, env.WindowContent
@@ -35510,6 +35894,7 @@ FX.SetCfg("UIFont", val)
 pcall(Util.UIPlus.ApplyFont)
 end)
 sl("Animation speed (effects, transitions)", "UIAnimSpeed", 0.4, 3, 0.1)
+sw("Premium motion details (ink ripples, glints, trails)", "PremiumMotion")
 dd("Page transition", "PageTrans", {"Liquid (default)", "Push", "Sheet Rise", "Zoom Through", "Depth Dive", "Fan Card", "Island Morph", "Pull Down", "Stack Shuffle", "Elastic Pop", "Swipe Away", "Cycle all", "Liquid Morph", "Glass Slide", "Depth Shift", "Prismatic Reveal", "Perspective Fold", "Soft Dissolve", "Depth Cascade", "Glass Curtain", "Morphing Panels", "Spatial Orbit", "Liquid Refraction", "Magnetic Snap", "Layered Iris", "Floating Depth", "Light Sweep Reveal"})
 do
 local btnMap = {1, 2, 3, 4, 5, 7, 8, 10}
@@ -42202,7 +42587,7 @@ Util.Fling.Descriptions = {
 "under void fling: attaches your HumanoidRootPart to the target's HumanoidRootPart (zero offset, re-fetched every frame) and floods every limb with the same proven magnitude Kill Fling uses, purely downward with no spin, plus a small alternating X/Z component that breaks solver equilibrium — smashes the target straight down through the floor and under the void with no lateral launch and no risk of bouncing back upward",
 "sky fling: attaches your HumanoidRootPart to the target's HumanoidRootPart (zero offset, re-fetched every frame) and floods every limb with the same proven magnitude Kill Fling uses, purely upward with no spin and no lateral component at all — launches the target straight up, overwhelming gravity entirely and sending them flying far above the map with zero sideways drift",
 }
-Util.Fling.InstantDuration = 0.02
+Util.Fling.InstantDuration = 0.89 -- ApplyRoot's mode==8 branch reverts your own CFrame via PostSimulation:Once EVERY frame it runs, so this doesn't hold you glued to the target like a continuous-lock mode does -- it repeats the snap+9e8-velocity+revert pulse ~53 times (60fps) across the window, each one an independent shot at the ownership-handoff/replication race.
 Util.Fling.PRootDuration = 1.0
 Util.Fling.PRootPower = 9e8
 Util.Fling.KillDuration = 1.5 -- ends early the moment the target dies (Step checks TargetAlive)
@@ -51315,10 +51700,8 @@ if flingtarget then
 flingtarget, flingcf = Util.Fling.Step(HatReanimator.FlingTargets, t, Util.Fling.UseGlue() and 1 or 2)
 end
 if flingtarget then
-if not RootPart:IsGrounded() then
 Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
 pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue() and Util.PredictionFlingPart(flingtarget.Target) or nil)
-end
 HatReanimator.PDRequest(Humanoid, Enum.HumanoidStateType.Freefall)
 elseif #HatReanimator.FlingTargets == 0 then
 break
@@ -54169,10 +54552,8 @@ if flingtarget then
 flingtarget, flingcf = Util.Fling.Step(HairReanimator.FlingTargets, t, Util.Fling.UseGlue() and 1 or 2)
 end
 if flingtarget then
-if not RootPart:IsGrounded() then
 Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
 pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue() and Util.PredictionFlingPart(flingtarget.Target) or nil)
-end
 HatReanimator.PDRequest(Humanoid, Enum.HumanoidStateType.Freefall)
 elseif #HairReanimator.FlingTargets == 0 then
 break
@@ -56759,10 +57140,8 @@ if flingtarget then
 flingtarget, flingcf = Util.Fling.Step(HatHairReanimator.FlingTargets, t, Util.Fling.UseGlue() and 1 or 2)
 end
 if flingtarget then
-if not RootPart:IsGrounded() then
 Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
 pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue() and Util.PredictionFlingPart(flingtarget.Target) or nil)
-end
 HatReanimator.PDRequest(Humanoid, Enum.HumanoidStateType.Freefall)
 elseif #HatHairReanimator.FlingTargets == 0 then
 break
@@ -59302,10 +59681,8 @@ if flingtarget then
 flingtarget, flingcf = Util.Fling.Step(AccessoriesReanimator.FlingTargets, t, Util.Fling.UseGlue() and 1 or 2)
 end
 if flingtarget then
-if not RootPart:IsGrounded() then
 Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
 pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue() and Util.PredictionFlingPart(flingtarget.Target) or nil)
-end
 HatReanimator.PDRequest(Humanoid, Enum.HumanoidStateType.Freefall)
 elseif #AccessoriesReanimator.FlingTargets == 0 then
 break
@@ -64200,7 +64577,7 @@ end
 local lastRoot = {}
 local refDirty, refAt = true, 0
 local function update(rig, root, rootcf, rootvel, ft, fcf)
-if not root:IsGrounded() then
+if ft or not root:IsGrounded() then
 if ft then
 Util.Fling.ApplyRoot(root, ft, fcf)
 pcall(sethiddenproperty, root, "PhysicsRepRootRef", Util.Fling.UseGlue() and Util.PredictionFlingPart(ft.Target) or nil)
