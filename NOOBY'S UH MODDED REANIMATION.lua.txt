@@ -24466,8 +24466,10 @@ do
 			end
 			local currentTheme = "Default"
 			local applying = false
-			local function applyTheme(themeName, persist)
+			local pendingTheme -- [PERFSTAB] newest theme requested while a sliced apply is still running
+			local function applyTheme(themeName, persist, slice)
 				if applying or not themeRuntime.alive then
+					if applying and slice and themeRuntime.alive then pendingTheme = { themeName, persist } end
 					return
 				end
 				themeName = themeName == "Light" and "Light" or themeName == "Amoled" and "Amoled" or "Default"
@@ -24475,8 +24477,32 @@ do
 				currentTheme = themeName
 				themeRuntime.current = themeName
 				applyObject(mainGui, themeName)
-				for _, object in mainGui:GetDescendants() do
-					applyObject(object, themeName)
+				local objects = mainGui:GetDescendants()
+				if slice then
+					-- [PERFSTAB] user-triggered theme change: ~4 ms of work per frame instead of one whole-UI frame spike
+					local t0 = os.clock()
+					for i = 1, #objects do
+						applyObject(objects[i], themeName)
+						if i % 16 == 0 and os.clock() - t0 > 0.004 then
+							task.wait()
+							if not themeRuntime.alive then
+								-- stop() ran while this yielded (its own applyTheme("Default") was skipped by the applying guard): restore Default now
+								themeName, persist, slice = "Default", false, false
+								currentTheme = themeName
+								themeRuntime.current = themeName
+								applyObject(mainGui, themeName)
+								for _, object in mainGui:GetDescendants() do
+									applyObject(object, themeName)
+								end
+								break
+							end
+							t0 = os.clock()
+						end
+					end
+				else
+					for _, object in objects do
+						applyObject(object, themeName)
+					end
 				end
 				syncChecks(themeName)
 				if persist then
@@ -24488,11 +24514,16 @@ do
 				end
 				local iui = rawget(__dcm_env, "__DeltaImmersiveUIRuntime")
 				if type(iui) == "table" and type(iui.onThemeChanged) == "function" then
-					pcall(iui.onThemeChanged, themeName)
+					pcall(iui.onThemeChanged, themeName, slice)
 				end
 				local sync = rawget(__dcm_env, "__DeltaSyncTabColors")
 				if type(sync) == "function" then
 					pcall(sync)
+				end
+				local queued = pendingTheme
+				pendingTheme = nil
+				if queued and themeRuntime.alive and queued[1] ~= currentTheme then
+					applyTheme(queued[1], queued[2], true)
 				end
 			end
 			themeRuntime.applyTheme = applyTheme
@@ -24526,7 +24557,7 @@ do
 						return
 					end
 					locked = true
-					task.defer(applyTheme, themeName, true)
+					task.defer(applyTheme, themeName, true, true)
 					task.delay(0.12, function()
 						locked = false
 					end)
@@ -29070,10 +29101,27 @@ do
         return targets
     end
 
-    local function applyStyle()
+    local styleRun = 0
+    local function applyStyle(slice)
         style = __iui.themedStyle(styles[styleNames[styleIndex]])
-        for _, object in collectStyleTargets() do
-            pcall(styleObject, object)
+        styleRun += 1
+        local run = styleRun
+        local targets = collectStyleTargets()
+        if slice then
+            -- [PERFSTAB] user-triggered restyle: sliced; a newer pass supersedes this one (it re-collects everything)
+            local t0 = os.clock()
+            for i = 1, #targets do
+                pcall(styleObject, targets[i])
+                if i % 8 == 0 and os.clock() - t0 > 0.004 then
+                    task.wait()
+                    if run ~= styleRun or not __iui.alive then return end
+                    t0 = os.clock()
+                end
+            end
+        else
+            for _, object in targets do
+                pcall(styleObject, object)
+            end
         end
         local rootStroke = ensureStroke(__iuiParent, style.stroke, 1)
         if rootStroke then
@@ -29138,7 +29186,7 @@ do
         end
         local entry = perTarget[key]
         local now = os.clock()
-        if not entry or now - entry.at > 1.5 then
+        if not entry then
             local list = {}
             for _, d in target:GetDescendants() do
                 if predicate(d) then
@@ -29147,6 +29195,24 @@ do
             end
             entry = { at = now, list = list }
             perTarget[key] = entry
+        elseif now - entry.at > 1.5 and not entry.busy then
+            -- [PERFSTAB] the previous list keeps serving this frame; the rescan runs time-sliced in the background
+            entry.busy = true
+            task.spawn(function()
+                pcall(function()
+                    local list = {}
+                    local all = target:GetDescendants()
+                    local t0 = os.clock()
+                    for i = 1, #all do
+                        local d = all[i]
+                        if predicate(d) then list[#list + 1] = d end
+                        if i % 64 == 0 and os.clock() - t0 > 0.003 then task.wait() t0 = os.clock() end
+                    end
+                    entry.list = list
+                    entry.at = os.clock()
+                end)
+                entry.busy = false
+            end)
         end
         return entry.list
     end
@@ -30734,7 +30800,7 @@ do
 
         local styleButton = makeButton("Style", "STYLE: " .. styleNames[styleIndex], 3, function()
             styleIndex = (styleIndex % #styleNames) + 1
-            applyStyle()
+            applyStyle(true)
             pcall(__iui.motion.themeWave)
             if __iui.refreshPanel then
                 __iui.refreshPanel()
@@ -30922,11 +30988,11 @@ do
         __dcm_shared.__DeltaImmersiveUIRuntime = nil
     end
 
-    __iui.onThemeChanged = function()
+    __iui.onThemeChanged = function(_, slice)
         if not __iui.alive then
             return
         end
-        applyStyle()
+        applyStyle(slice)
         if transitionOverlay and transitionOverlay.Parent then
             transitionOverlay.BackgroundColor3 = style.bg
             ensureGradient(transitionOverlay, style.panel, style.accent2)
@@ -35500,12 +35566,28 @@ local f = FONTS[cfg().UIFont or 1] or FONTS[1]
 if o.Font ~= f then o.Font = f end
 end
 end
-function P.ApplyFont()
-for _, d in ipairs(UIMainWindow:GetDescendants()) do pcall(fontFor, d) end
+function P.ApplyFont(slice)
 if not P.fontConn then
 P.fontConn = UIMainWindow.DescendantAdded:Connect(function(d)
 if (cfg().UIFont or 1) ~= 1 then task.defer(function() pcall(fontFor, d) end) end
 end)
+end
+P.fontRun = (P.fontRun or 0) + 1
+local run = P.fontRun
+local list = UIMainWindow:GetDescendants()
+if slice then
+-- [PERFSTAB] user-triggered font change: sliced, a newer request supersedes an older one
+local t0 = os.clock()
+for i = 1, #list do
+pcall(fontFor, list[i])
+if i % 24 == 0 and os.clock() - t0 > 0.004 then
+task.wait()
+if P.fontRun ~= run then return end
+t0 = os.clock()
+end
+end
+else
+for _, d in ipairs(list) do pcall(fontFor, d) end
 end
 end
 function P.ApplyScale()
@@ -35891,7 +35973,7 @@ pcall(Util.UIPlus.ApplyScale)
 end)
 UI.CreateDropdown(Canvas, "UI Font", Util.UIPlus.FontNames, FX.Cfg.UIFont).Changed:Connect(function(val)
 FX.SetCfg("UIFont", val)
-pcall(Util.UIPlus.ApplyFont)
+pcall(Util.UIPlus.ApplyFont, true)
 end)
 sl("Animation speed (effects, transitions)", "UIAnimSpeed", 0.4, 3, 0.1)
 sw("Premium motion details (ink ripples, glints, trails)", "PremiumMotion")
