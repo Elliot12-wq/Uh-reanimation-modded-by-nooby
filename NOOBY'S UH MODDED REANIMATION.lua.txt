@@ -47997,6 +47997,777 @@ return function(Env)
 	return A
 end
 ]==],
+CrossClientVfx = [==[
+-- CrossClientVfx.lua | Luau, Roblox executor, pulled like VerifiedPlayerFeatures: pull("CrossClientVfx")(Env, Receiver)
+-- Env needs: Player, Players, RunService, HttpService, Request, Room, VfxBackend (base URL of vfx-worker/index.js)  (optional: TweenService)
+-- Backend: vfx-worker/ (Cloudflare Worker + Durable Object): POST /vfx/login, POST /vfx, GET /vfx?room=&since=
+return function(Env, R)
+	local Players, RS, HS = Env.Players, Env.RunService, Env.HttpService
+	local TS = Env.TweenService or game:GetService("TweenService")
+	local InsertService, Debris = game:GetService("InsertService"), game:GetService("Debris")
+	local genv = (getgenv and getgenv()) or _G
+	local X = {Enabled = genv.UhVfxEnabled ~= false, Running = false, Assets = {}, Content = {}, KeyByContent = {}, Live = {}, Stats = {sent = 0, recv = 0, dropped = 0, unresolved = 0, hookAll = 0, hookModule = 0, tracked = 0, skippedRig = 0, published = 0, polls = 0, pollEvents = 0}, Why = {}, Last = {}}
+	local function why(k) X.Why[k] = (X.Why[k] or 0) + 1 end
+	local lastWarn = 0
+	local function warnOnce(msg) if os.clock() - lastWarn > 20 then lastWarn = os.clock(); warn("[CrossClientVfx] " .. msg) end end
+	local CFG = {Flush = 0.25, MaxBatch = 16, MaxBody = 120000, PollActive = 0.35, PollIdle = 1.5, MaxAge = 6, MaxNodes = 300, MaxTotal = 1500, MaxDepth = 32,
+		Page = 128, MaxLive = 120, SeenTtl = 30, Settle = 0.1, Sample = 0.1, MaxMoving = 400, DefaultLife = 30, MaxLife = 120, MaxFile = 8 * 1024 * 1024, MaxEvent = 38000}
+	local me = Env.Player.UserId
+	local salt = HS:GenerateGUID(false):sub(1, 6)
+	local counter, outbox, seen, pending, conns = 0, {}, {}, {}, {}
+	local Index = setmetatable({}, {__mode = "k"}) -- Instance -> {id, i}
+	local Moving = {} -- Instance -> last sampled state
+	local folder
+	local queues, liveSeq = {}, 0
+	local Emits = setmetatable({}, {__mode = "k"}) -- ParticleEmitter -> burst count not yet published
+
+	-- ===== permissions (same gate as VerifiedPlayerFeatures: OWNER / CO-OWNER / VERIFIED, enforced again by the backend) =====
+	local function can(uid) if not uid then return false end local ok, r = pcall(R.RoleOf, uid); return ok and r ~= nil end
+	function X.CanSend() return X.Enabled and Env.Request ~= nil and can(me) end -- SENDER gate: OWNER / CO-OWNER / VERIFIED only (the Worker enforces it again on every POST)
+	function X.CanReceive() return X.Enabled and Env.Request ~= nil end -- RECEIVER gate: every client; the original sender's role is still checked per event in receive()
+
+	-- ===== class / property whitelist (cosmetic only; no scripts, no constraints, no welds) =====
+	local function cat(...) local o = {} for _, t in ipairs({...}) do for _, v in ipairs(t) do o[#o + 1] = v end end return o end
+	local BP = {"Size", "Color", "Material", "Transparency", "Reflectance", "CastShadow", "CFrame"}
+	local LIGHT = {"Brightness", "Color", "Range", "Shadows", "Enabled"}
+	local CLS = {
+		Part = cat({"Shape"}, BP), MeshPart = cat(BP, {"MeshId", "TextureID"}), WedgePart = BP, CornerWedgePart = BP,
+		SpecialMesh = {"MeshType", "MeshId", "TextureId", "Scale", "Offset", "VertexColor"},
+		BlockMesh = {"Scale", "Offset", "VertexColor"}, CylinderMesh = {"Scale", "Offset", "VertexColor"}, Sparkles = {"SparkleColor", "Enabled", "TimeScale"},
+		Decal = {"Texture", "Face", "Transparency", "Color3"}, Texture = {"Texture", "Face", "Transparency", "Color3", "StudsPerTileU", "StudsPerTileV"},
+		ParticleEmitter = {"Texture", "Color", "Size", "Transparency", "Lifetime", "Rate", "Speed", "SpreadAngle", "Rotation", "RotSpeed", "Acceleration", "Drag",
+			"LightEmission", "LightInfluence", "Enabled", "EmissionDirection", "Orientation", "ZOffset", "Squash", "LockedToPart", "TimeScale", "VelocityInheritance",
+			"Brightness", "Shape", "ShapeStyle", "ShapeInOut", "ShapePartial", "FlipbookLayout", "FlipbookMode", "FlipbookFramerate", "FlipbookStartRandom", "WindAffectsDrag"},
+		Beam = {"Attachment0", "Attachment1", "Color", "Transparency", "Width0", "Width1", "LightEmission", "Texture", "TextureSpeed", "TextureLength", "Segments", "CurveSize0", "CurveSize1", "FaceCamera", "Enabled", "ZOffset", "TextureMode", "Brightness", "LightInfluence"},
+		Trail = {"Attachment0", "Attachment1", "Color", "Transparency", "Lifetime", "MinLength", "WidthScale", "LightEmission", "Texture", "TextureLength", "FaceCamera", "Enabled", "Brightness", "LightInfluence", "MaxLength", "TextureMode"},
+		Attachment = {"CFrame"}, PointLight = LIGHT, SpotLight = cat(LIGHT, {"Angle", "Face"}), SurfaceLight = cat(LIGHT, {"Angle", "Face"}),
+		Fire = {"Color", "SecondaryColor", "Size", "Heat", "Enabled", "TimeScale"}, Smoke = {"Color", "Size", "Opacity", "RiseVelocity", "Enabled", "TimeScale"},
+		Sound = {"SoundId", "Volume", "PlaybackSpeed", "Looped", "RollOffMode", "RollOffMinDistance", "RollOffMaxDistance"},
+		Folder = {}, Model = {},
+	}
+	local ANIM = {PointLight = {"Brightness", "Range", "Color", "Enabled"}, SpotLight = {"Brightness", "Range", "Color", "Enabled"}, SurfaceLight = {"Brightness", "Range", "Color", "Enabled"},
+		Decal = {"Transparency", "Color3"}, Texture = {"Transparency", "Color3"}, Beam = {"Width0", "Width1", "Enabled", "Transparency", "Color", "TextureSpeed", "CurveSize0", "CurveSize1"}, Trail = {"Enabled", "Transparency", "Color"}, ParticleEmitter = {"Enabled", "Rate", "Color", "Size", "Transparency"},
+		Fire = {"Enabled", "Size"}, Smoke = {"Enabled", "Size"}, Sound = {"Volume", "PlaybackSpeed"}, SpecialMesh = {"Scale", "Offset"}, Attachment = {"CFrame"},
+		Part = {"Color"}, MeshPart = {"Color"}, WedgePart = {"Color"}, CornerWedgePart = {"Color"}, Sparkles = {"Enabled"}}
+	local ALLOW = {} for c, l in pairs(CLS) do local s = {} for _, p in ipairs(l) do s[p] = true end ALLOW[c] = s end
+	local ASSET = {SoundId = true, MeshId = true, TextureID = true, TextureId = true, Texture = true}
+	local REFP = {Attachment0 = true, Attachment1 = true}
+	local defaults = {}
+	local function default_of(cls) local d = defaults[cls]; if d == nil then local ok, i = pcall(Instance.new, cls); d = ok and i or false; defaults[cls] = d end return d end
+
+	-- ===== value codec (tagged arrays; the receiver learns the target type from the freshly created instance) =====
+	local function r3(n) return math.floor(n * 1000 + 0.5) / 1000 end
+	local function finite(n) return n == n and n ~= math.huge and n ~= -math.huge end
+	local function enc(v)
+		local t = typeof(v)
+		if t == "number" then if finite(v) then return r3(v) end return nil
+		elseif t == "boolean" or t == "string" then return v
+		elseif t == "Color3" then return {"c", math.floor(v.R * 255 + 0.5), math.floor(v.G * 255 + 0.5), math.floor(v.B * 255 + 0.5)}
+		elseif t == "Vector3" then return {"v3", r3(v.X), r3(v.Y), r3(v.Z)}
+		elseif t == "Vector2" then return {"v2", r3(v.X), r3(v.Y)}
+		elseif t == "UDim2" then return {"u2", r3(v.X.Scale), v.X.Offset, r3(v.Y.Scale), v.Y.Offset}
+		elseif t == "CFrame" then local c = {v:GetComponents()} for i = 1, 12 do c[i] = r3(c[i]) end return {"cf", c}
+		elseif t == "NumberRange" then return {"nr", r3(v.Min), r3(v.Max)}
+		elseif t == "EnumItem" then return {"e", v.Name}
+		elseif t == "NumberSequence" then local k = {} for i, p in ipairs(v.Keypoints) do k[i] = {r3(p.Time), r3(p.Value), r3(p.Envelope)} end return {"ns", k}
+		elseif t == "ColorSequence" then local k = {} for i, p in ipairs(v.Keypoints) do k[i] = {r3(p.Time), math.floor(p.Value.R * 255 + 0.5), math.floor(p.Value.G * 255 + 0.5), math.floor(p.Value.B * 255 + 0.5)} end return {"cs", k}
+		end
+		return nil
+	end
+	local function same(a, b) return HS:JSONEncode({a}) == HS:JSONEncode({b}) end
+	local function dec(e, cur)
+		if type(e) ~= "table" then return e end
+		local g = e[1]
+		if g == "c" then return Color3.fromRGB(e[2], e[3], e[4])
+		elseif g == "v3" then return Vector3.new(e[2], e[3], e[4])
+		elseif g == "v2" then return Vector2.new(e[2], e[3])
+		elseif g == "u2" then return UDim2.new(e[2], e[3], e[4], e[5])
+		elseif g == "cf" and #e[2] == 12 then return CFrame.new(table.unpack(e[2]))
+		elseif g == "nr" then return NumberRange.new(e[2], e[3])
+		elseif g == "e" and typeof(cur) == "EnumItem" then return cur.EnumType:FromName(e[2])
+		elseif g == "ns" then local k = {} for i, p in ipairs(e[2]) do k[i] = NumberSequenceKeypoint.new(p[1], p[2], p[3]) end return NumberSequence.new(k)
+		elseif g == "cs" then local k = {} for i, p in ipairs(e[2]) do k[i] = ColorSequenceKeypoint.new(p[1], Color3.fromRGB(p[2], p[3], p[4])) end return ColorSequence.new(k)
+		end
+		error("bad value")
+	end
+
+	-- ===== asset references: ids and registered keys only, never binaries and never a URL from the wire =====
+	-- X.RegisterAsset(key, {id = "rbxassetid://N"})  or  {file = "name.mp3", url = "<https url from the repo's own asset list>"}
+	function X.RegisterAsset(key, spec) if type(key) == "string" and type(spec) == "table" then X.Assets[key] = spec end end
+	function X.BindContent(content, key) if type(content) == "string" and content ~= "" and type(key) == "string" then X.KeyByContent[content] = key end end
+	local function enc_asset(s)
+		if type(s) ~= "string" or s == "" then return nil end
+		local key = X.KeyByContent[s] -- first: getcustomasset content is local to this client
+		if key then return {"k", key} end
+		local head = s:sub(1, 11)
+		if head == "rbxthumb://" and #s <= 200 then return {"b", s} end
+		local id = s:match("^rbxassetid://(%d+)$") or s:match("[?&][iI][dD]=(%d+)")
+		if id and #id <= 16 then return {"a", id} end
+		if head == "rbxasset://" and #s <= 120 and not s:find("..", 1, true) then return {"b", s} end
+		X.Stats.unresolved += 1
+		return nil
+	end
+	local inflight = {}
+	local function file_asset(key, spec)
+		if X.Content[key] then return X.Content[key] end
+		if not (writefile and isfile and getcustomasset and Env.Request) or type(spec.file) ~= "string" or type(spec.url) ~= "string" or spec.url:sub(1, 8) ~= "https://" then return nil end
+		while inflight[key] do task.wait(0.1) end
+		if X.Content[key] then return X.Content[key] end
+		inflight[key] = true
+		local dir, path = "CrossClientVfx", "CrossClientVfx/" .. (spec.file:gsub("[^%w_%-%.]", "_"))
+		local ok = pcall(function()
+			if isfolder and makefolder and not isfolder(dir) then makefolder(dir) end
+			if not isfile(path) then
+				local res = Env.Request({Url = spec.url, Method = "GET"})
+				if type(res) ~= "table" or res.StatusCode ~= 200 or #res.Body == 0 or #res.Body > CFG.MaxFile then error("download failed") end
+				writefile(path, res.Body)
+			end
+			X.Content[key] = getcustomasset(path)
+		end)
+		inflight[key] = nil
+		return ok and X.Content[key] or nil
+	end
+	local function dec_asset(e)
+		if type(e) ~= "table" then return nil end
+		if e[1] == "a" and tostring(e[2]):match("^%d+$") then return "rbxassetid://" .. e[2] end
+		if e[1] == "b" and type(e[2]) == "string" and (e[2]:sub(1, 11) == "rbxasset://" or e[2]:sub(1, 11) == "rbxthumb://") and not e[2]:find("..", 1, true) then return e[2] end
+		if e[1] == "k" then
+			local spec = X.Assets[e[2]]
+			if not spec then X.Stats.unresolved += 1; return nil end
+			return spec.id or file_asset(e[2], spec)
+		end
+		return nil
+	end
+
+	-- ===== transport (own Worker: Env.VfxBackend = its base URL, no trailing path; login by userId -> bearer token, roles checked by the Worker) =====
+	local BASE = type(Env.VfxBackend) == "string" and (Env.VfxBackend:gsub("/+$", "")) or nil
+	local session = {token = nil, exp = 0, busy = false, fails = 0, retryAt = 0}
+	local function raw(method, path, body, auth)
+		local req = {Url = BASE .. path, Method = method, Headers = {["Content-Type"] = "application/json"}}
+		if auth then req.Headers.Authorization = "Bearer " .. auth end
+		if body then req.Body = HS:JSONEncode(body) end
+		local ok, res = pcall(Env.Request, req)
+		if ok and type(res) == "table" then X.Last.rawErr = nil; return res end
+		local why = ok and ("request returned " .. typeof(res)) or tostring(res):sub(1, 120) -- the executor's own error text: tells blocked / bad URL / refused apart
+		X.Last.rawErr = why
+		return nil, why
+	end
+	local function login()
+		if session.busy then while session.busy do task.wait(0.05) end return session.token ~= nil end -- one login at a time: Start, publish loop and poll loop used to race each other here
+		if os.clock() < session.retryAt then return false end -- failed recently: back off instead of hammering the Worker (and the role list behind it)
+		session.busy = true
+		local good = false
+		pcall(function()
+			local res = raw("POST", "/vfx/login", {userId = me, username = game:GetService("Players").LocalPlayer.Name})
+			X.Last.login = res and (tostring(res.StatusCode) .. " " .. tostring(res.Body):sub(1, 140)) or ("no response: " .. tostring(X.Last.rawErr) .. (BASE:sub(1, 8) == "https://" and "" or " | Env.VfxBackend must start with https://"))
+			if res and res.StatusCode == 200 then
+				local ok, d = pcall(HS.JSONDecode, HS, res.Body)
+				if ok and type(d) == "table" and type(d.token) == "string" then session.token, session.exp, session.scope = d.token, os.time() + math.max(60, (tonumber(d.ttl) or 3600) - 300), d.scope == "w" and "w" or "r"; good = true end
+			end
+		end)
+		session.busy = false
+		if good then session.fails, session.retryAt = 0, 0 else session.fails += 1; session.retryAt = os.clock() + math.min(2 ^ session.fails, 30) end
+		return good
+	end
+	local function request(method, path, body)
+		if not BASE then return nil end
+		local key = method .. " " .. path:match("^[^?]+")
+		if not session.token or os.time() >= session.exp then
+			if not login() then X.Last[key] = "no session: " .. tostring(X.Last.login); return nil end
+		end
+		local res, err = raw(method, path, body, session.token)
+		if res and res.StatusCode == 401 then session.token = nil; if login() then res, err = raw(method, path, body, session.token) end end
+		X.Last[key] = res and (tostring(res.StatusCode) .. " " .. tostring(res.Body):sub(1, 140)) or ("no response: " .. tostring(err))
+		return res
+	end
+	local function post(batch)
+		local body = {room = tostring(Env.Room), events = batch}
+		if #HS:JSONEncode(body) > CFG.MaxBody then
+			if #batch == 1 then X.Stats.dropped += 1; return end
+			local h = math.floor(#batch / 2)
+			post({table.unpack(batch, 1, h)}); post({table.unpack(batch, h + 1)})
+			return
+		end
+		local res
+		for try = 1, 5 do -- same batch until accepted, so later events never overtake it; duplicates are dropped by the receiver (seen[id])
+			res = request("POST", "/vfx", body)
+			if res and res.StatusCode ~= 429 and res.StatusCode < 500 then break end
+			if try < 5 then task.wait(res and res.StatusCode == 429 and 1 or 0.5) end
+		end
+		if res and res.StatusCode == 200 then X.Stats.sent += #batch else X.Stats.dropped += #batch; if res and res.StatusCode == 403 then session.token = nil end; warnOnce("publish failed: " .. tostring(X.Last["POST /vfx"] or X.Last.login)) end
+	end
+	local function emit(ev)
+		if not X.CanSend() then return end
+		counter += 1
+		ev.id = ev.id or (me .. "-" .. salt .. "-" .. counter)
+		ev.t = workspace:GetServerTimeNow()
+		if ev.k == "fx" and #HS:JSONEncode(ev) > CFG.MaxEvent then X.Stats.dropped += 1; why("fx_too_large_for_worker"); return end
+		outbox[#outbox + 1] = ev
+		return ev.id
+	end
+	local function chunks(list, send) -- split by count and encoded size; send(part, offset)
+		local part, size, off = {}, 0, 0
+		for _, v in ipairs(list) do
+			local s = #HS:JSONEncode(v) + 1
+			if #part > 0 and (#part >= CFG.MaxNodes or size + s > CFG.MaxEvent - 300) then send(part, off); off += #part; part, size = {}, 0 end
+			part[#part + 1] = v; size += s
+		end
+		if #part > 0 then send(part, off) end
+	end
+
+	-- ===== sender: snapshot of tracked effects =====
+	local RIG_PART = {} for _, nm in ipairs({"Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg", "HumanoidRootPart", "UpperTorso", "LowerTorso", "LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot"}) do RIG_PART[nm] = true end
+	local function rig_of(inst) -- nearest ancestor Model that has a Humanoid (a character / rig), nil when the instance is not under one
+		local a = inst.Parent
+		while a and a ~= workspace and a ~= game do
+			if a:IsA("Model") and a:FindFirstChildOfClass("Humanoid") then return a end
+			a = a.Parent
+		end
+		return nil
+	end
+	local function cls_of(inst) -- unsupported BaseParts become invisible Part proxies so their effects keep a parent
+		local c = inst.ClassName
+		if CLS[c] then return c, false end
+		if inst:IsA("BasePart") and not inst:IsA("Terrain") then return "Part", true end
+		return nil
+	end
+	local function snapshot(roots, id)
+		local nodes, map, count, refs = {}, {}, 0, {}
+		local function add(inst, parent, depth)
+			if depth > CFG.MaxDepth or Index[inst] then return end
+			if inst:IsA("Accoutrement") or inst:IsA("Tool") or inst:IsA("LuaSourceContainer") or inst:IsA("GuiBase") then return end
+			local cls, proxy = cls_of(inst)
+			if not cls then -- unsupported container: keep its supported descendants
+				for _, ch in ipairs(inst:GetChildren()) do add(ch, parent, depth + 1) end
+				return
+			end
+			if count >= CFG.MaxTotal then why("node_cap"); return end
+			count += 1
+			local i = count
+			map[inst] = i
+			local pr, def = {}, default_of(cls)
+			for _, name in ipairs(CLS[cls]) do
+				local ok, v = pcall(function() return inst[name] end)
+				if ok then
+					local e
+					if REFP[name] then if v then refs[#refs + 1] = {pr, name, v} end -- the attachment can come later in the walk than the beam / trail: resolved after the walk
+					elseif ASSET[name] then e = enc_asset(v)
+					else e = enc(v) end
+					if e ~= nil then
+						local dv = def and select(2, pcall(function() return def[name] end))
+						local de = dv ~= nil and not REFP[name] and not ASSET[name] and enc(dv)
+						if name == "CFrame" or REFP[name] or ASSET[name] or not de or not same(e, de) then pr[name] = e end
+					end
+				end
+			end
+			if proxy then pr.Transparency = 1 end
+			local n = {c = cls, p = parent, pr = pr}
+			if parent == 0 then local pm = inst.Parent and Index[inst.Parent]; if pm then n.p, n.pe = pm.i, pm.id end end -- child added later under an already published parent
+			if parent == 0 and not n.pe and inst.Parent and inst.Parent:IsA("BasePart") and rig_of(inst) then n.ap = inst.Parent.Name:sub(1, 40) end -- effect attached to a character part: the receiver re-attaches it to that sender's own character part (the rig itself is never synced)
+			if cls == "Sound" and inst.IsPlaying then n.pl = 1; n.tp = r3(inst.TimePosition) end
+			nodes[i] = n
+			Index[inst] = {id = id, i = i, proxy = proxy}
+			for _, ch in ipairs(inst:GetChildren()) do add(ch, i, depth + 1) end
+		end
+		for _, r in ipairs(roots) do add(r, 0, 1) end
+		for _, rf in ipairs(refs) do
+			local ai, m = map[rf[3]], Index[rf[3]]
+			if ai then rf[1][rf[2]] = {"r", ai} elseif m then rf[1][rf[2]] = {"r", m.i, m.id} end -- 3rd field: attachment published by an earlier effect
+		end
+		return nodes
+	end
+	local mcount = 0
+	local function unmove(inst) if Moving[inst] then Moving[inst] = nil; mcount -= 1 end end
+	local function watch(inst, id, i)
+		local cls = inst.ClassName
+		if (inst:IsA("BasePart") or ANIM[cls]) and not Moving[inst] and mcount < CFG.MaxMoving then
+			local st = {}
+			if inst:IsA("BasePart") then st.cf, st.s, st.t = inst.CFrame, inst.Size, inst.Transparency end
+			if cls == "Sound" then st.pl = inst.IsPlaying end
+			if ANIM[cls] then st.pp = {}; for _, name in ipairs(ANIM[cls]) do local ok, v = pcall(function() return inst[name] end); st.pp[name] = ok and HS:JSONEncode({enc(v)}) or "" end end
+			Moving[inst] = st; mcount += 1
+		end
+		if inst.Parent and (inst.Parent == workspace or not Index[inst.Parent]) then -- tracked root: report its end of life
+			conns[#conns + 1] = inst.AncestryChanged:Connect(function(_, p)
+				if p == nil then emit({k = "op", ref = id, i = i, o = "x"}); unmove(inst) end
+			end)
+		end
+	end
+	-- never sync rigs / characters / hats / tools: the rig itself, its own body parts, anything under an Accessory or a Tool.
+	-- Effect instances a module attaches to a character (emitters, lights, beams, trails, sounds, effect parts) ARE allowed: they are re-attached to the sender's own character on the receiver (node field ap).
+	local function eligible(inst)
+		if inst:FindFirstAncestorWhichIsA("Accessory") or inst:FindFirstAncestorWhichIsA("Tool") then return false end
+		if inst:IsA("Model") and (inst:FindFirstChildOfClass("Humanoid") or inst:FindFirstChild("HumanoidRootPart")) then return false end -- a rig
+		local rig = rig_of(inst)
+		if not rig then return true end
+		if inst.Parent == rig and (RIG_PART[inst.Name] or inst:IsA("Model")) then return false end -- the character's own body part / nested model
+		return true
+	end
+	local SoundService = game:GetService("SoundService")
+	local function placed(inst) return inst:IsDescendantOf(workspace) or (inst:IsA("Sound") and inst:IsDescendantOf(SoundService)) end
+	local scheduled = false
+	local function flush_pending()
+		scheduled = false
+		local batch, retry = {}, false
+		for inst, tries in pairs(pending) do batch[inst] = tries; pending[inst] = nil end
+		local set, roots = {}, {}
+		for inst, tries in pairs(batch) do
+			if Index[inst] then -- already published
+			elseif not inst.Parent or not placed(inst) then
+				if tries < 6 then pending[inst] = tries + 1; retry = true else why("never_placed") end -- created now, parented later than the settle delay (the hook fires while Parent is still nil): look again for ~0.6 s
+			elseif eligible(inst) then set[inst] = true else X.Stats.skippedRig += 1 end
+		end
+		for inst in pairs(set) do -- a child whose ancestor is in the same batch is captured through that ancestor
+			local top, a = true, inst.Parent
+			while a and a ~= workspace and a ~= game do if set[a] then top = false; break end a = a.Parent end
+			if top then roots[#roots + 1] = inst end
+		end
+		if retry and not scheduled then scheduled = true; task.delay(CFG.Settle, flush_pending) end
+		if #roots == 0 then return end
+		counter += 1
+		local id = me .. "-" .. salt .. "-" .. counter
+		local nodes = snapshot(roots, id)
+		if #nodes == 0 then return end
+		X.Stats.published += 1
+		local c = 0
+		chunks(nodes, function(part, off) -- ref = effect id, i = node offset (both already passed through by the Worker)
+			c += 1
+			emit({id = c == 1 and id or (id .. "-" .. c), k = "fx", ref = id, i = off, n = part})
+		end)
+		for inst, m in pairs(Index) do if m.id == id then watch(inst, id, m.i) end end
+	end
+	-- Track(inst): effect roots from adapters or from auto-capture (Part/MeshPart/Model/Sound/emitter/...; descendants are captured automatically)
+	function X.Track(inst)
+		if not X.CanSend() or typeof(inst) ~= "Instance" or not cls_of(inst) then return inst end
+		X.Stats.tracked += 1
+		if pending[inst] == nil then pending[inst] = 0 end
+		if not scheduled then scheduled = true; task.delay(CFG.Settle, flush_pending) end
+		return inst
+	end
+	-- Watch(container): every cosmetic instance added under container is tracked (for modules that build into one folder)
+	function X.Watch(container)
+		conns[#conns + 1] = container.DescendantAdded:Connect(function(d) X.Track(d) end)
+		for _, d in ipairs(container:GetDescendants()) do X.Track(d) end
+	end
+	-- Tween(inst, info, goal): plays the tween locally and publishes it (BaseParts are covered by the motion sampler instead)
+	function X.Tween(inst, info, goal)
+		local ok, tw = pcall(function() local t = TS:Create(inst, info, goal); t:Play(); return t end)
+		local m = Index[inst]
+		if ok and m and X.CanSend() and not inst:IsA("BasePart") and typeof(info) == "TweenInfo" then
+			local g = {}
+			for k, v in pairs(goal) do if ALLOW[inst.ClassName] and ALLOW[inst.ClassName][k] and not ASSET[k] then g[k] = enc(v) end end
+			if next(g) then emit({k = "op", ref = m.id, i = m.i, o = "tw", d = r3(info.Time), es = info.EasingStyle.Name, dr = info.EasingDirection.Name, dl = r3(info.DelayTime), g = g}) end
+		end
+		return ok and tw or nil
+	end
+	-- sampler: motion / size / transparency of tracked parts, play-stop edges of tracked sounds (10 Hz, one event per tick)
+	local function sample()
+		local mv, ops, pp = {}, {}, {}
+		for inst, st in pairs(Moving) do
+			local m = Index[inst]
+			if not inst.Parent or not m then unmove(inst)
+			else
+				if inst:IsA("BasePart") then
+					local cf, sz, t = inst.CFrame, inst.Size, inst.Transparency
+					local dc = (cf.Position - st.cf.Position).Magnitude > 0.02 or (cf.LookVector - st.cf.LookVector).Magnitude > 0.005 or (cf.UpVector - st.cf.UpVector).Magnitude > 0.005
+					local ds, dt = (sz - st.s).Magnitude > 0.02, not m.proxy and math.abs(t - st.t) > 0.01
+					if dc or ds or dt then
+						mv[#mv + 1] = {m.id, m.i, dc and enc(cf)[2] or false, ds and {r3(sz.X), r3(sz.Y), r3(sz.Z)} or false, dt and r3(t) or false}
+						st.cf, st.s, st.t = cf, sz, t
+					end
+				end
+				if st.pl ~= nil and inst:IsA("Sound") and inst.IsPlaying ~= st.pl then
+					st.pl = inst.IsPlaying
+					ops[#ops + 1] = {k = "op", ref = m.id, i = m.i, o = st.pl and "play" or "stop", tp = r3(inst.TimePosition)}
+				end
+				if st.pp then
+					local changed
+					for _, name in ipairs(ANIM[inst.ClassName]) do
+						local ok, v = pcall(function() return inst[name] end)
+						local e = ok and enc(v)
+						if e ~= nil and e ~= false or e == false then
+							local key = HS:JSONEncode({e})
+							if key ~= st.pp[name] then st.pp[name] = key; changed = changed or {}; changed[name] = e end
+						end
+					end
+					if changed then pp[#pp + 1] = {m.id, m.i, changed} end
+				end
+			end
+		end
+		for inst, count in pairs(Emits) do
+			local m = Index[inst]
+			if m then pp[#pp + 1] = {m.id, m.i, {Emit = count}}; Emits[inst] = nil end
+		end
+		chunks(mv, function(part) emit({k = "mv", m = part}) end)
+		chunks(pp, function(part) emit({k = "pp", m = part}) end)
+		for _, o in ipairs(ops) do emit(o) end
+	end
+
+	-- ===== receiver: local reconstruction (cosmetic only) =====
+	local function get_folder()
+		if folder and folder.Parent then return folder end
+		folder = Instance.new("Folder"); folder.Name = "CrossClientVfx"; folder.Parent = workspace
+		return folder
+	end
+	local function create(cls, pr, asset_done)
+		if cls == "MeshPart" and pr and pr.MeshId then
+			local id = dec_asset(pr.MeshId)
+			if id then
+				local ok, mp = pcall(function() return InsertService:CreateMeshPartAsync(id, Enum.CollisionFidelity.Box, Enum.RenderFidelity.Automatic) end)
+				if not (ok and mp) then ok, mp = pcall(function() return game:GetService("AssetService"):CreateMeshPartAsync(Content.fromUri(id), {CollisionFidelity = Enum.CollisionFidelity.Box}) end) end
+				if ok and mp then asset_done.MeshId = true; return mp end
+			end
+		end
+		local ok, i = pcall(Instance.new, cls)
+		return ok and i or nil
+	end
+	local function build(ev, latency, u)
+		local nodes = ev.n
+		if type(nodes) ~= "table" or #nodes == 0 or #nodes > CFG.MaxNodes then return end
+		local base = type(ev.ref) == "string" and ev.ref or ev.id
+		local off = math.floor(tonumber(ev.i) or 0)
+		if not (off >= 0 and off + #nodes <= CFG.MaxTotal) then return end
+		local live = X.Live[base]
+		if not live then
+			liveSeq += 1
+			live = {insts = {}, refs = {}, u = u, seq = liveSeq}
+			X.Live[base] = live
+			local count, oldest = 0, nil
+			for id, l in pairs(X.Live) do count += 1; if not oldest or l.seq < X.Live[oldest].seq then oldest = id end end
+			if count > CFG.MaxLive then X.Live[oldest] = nil end
+		elseif live.u ~= u then return end
+		local insts = live.insts
+		local life = math.clamp(tonumber(ev.l) or CFG.DefaultLife, 0.1, CFG.MaxLife)
+		for k, n in ipairs(nodes) do
+			if type(n) == "table" and CLS[n.c] and type(n.pr) == "table" then
+				local done = {}
+				local inst = create(n.c, n.pr, done)
+				if inst then
+					insts[off + k] = inst
+					for _, name in ipairs(CLS[n.c]) do -- list order, not pairs: Shape / MeshType before size and scale
+						local e = n.pr[name]
+						if e ~= nil and not REFP[name] and not done[name] then
+							pcall(function()
+								if ASSET[name] then local c = dec_asset(e); if c then inst[name] = c end
+								else inst[name] = dec(e, inst[name]) end
+							end)
+						end
+					end
+					if inst:IsA("BasePart") then inst.Anchored, inst.CanCollide, inst.CanTouch, inst.CanQuery, inst.Massless = true, false, false, false, true end
+				end
+			end
+		end
+		for k, n in ipairs(nodes) do -- second pass: attachment refs, parenting, playback
+			local g = off + k
+			local inst = insts[g]
+			if inst then
+				for name in pairs(REFP) do
+					local e = n.pr[name]
+					if ALLOW[n.c][name] and type(e) == "table" and e[1] == "r" then live.refs[#live.refs + 1] = {inst, name, e[2], e[3]} end
+				end
+				local p = tonumber(n.p) or 0
+				local parent
+				if type(n.pe) == "string" then
+					local pl = X.Live[n.pe]
+					parent = pl and pl.insts[p]
+				elseif p > 0 and p < g then parent = insts[p] end
+				local anchor
+				if type(n.ap) == "string" and #n.ap <= 40 and u then -- effect that was attached to one of the sender's character parts: re-attach it to the sender's own replicated character
+					local sp = Players:GetPlayerByUserId(u)
+					local ch = sp and sp.Character
+					local ap = ch and ch:FindFirstChild(n.ap, true)
+					if ap and ap:IsA("BasePart") then anchor = ap end
+				end
+				inst.Parent = parent or anchor or get_folder()
+				if not parent then Debris:AddItem(inst, life) end
+				if n.c == "Sound" and n.pl then
+					pcall(function() if not inst.Looped and inst.TimeLength > 0 then inst.TimePosition = math.min((n.tp or 0) + latency, inst.TimeLength) end inst:Play() end)
+				end
+			end
+		end
+		for idx = #live.refs, 1, -1 do -- targets may arrive in a later chunk
+			local r = live.refs[idx]
+			local src = live
+			if type(r[4]) == "string" then src = X.Live[r[4]] end
+			local target = src and src.insts[r[3]]
+			if target then pcall(function() r[1][r[2]] = target end); table.remove(live.refs, idx) end
+		end
+	end
+	local LIN = TweenInfo.new(CFG.Sample, Enum.EasingStyle.Linear)
+	local function apply(ev, latency, u)
+		local k = ev.k
+		if k == "fx" then return build(ev, latency, u) end
+		if k == "mv" then
+			for _, m in ipairs(type(ev.m) == "table" and ev.m or {}) do
+				local live = type(m) == "table" and X.Live[m[1]]
+				local inst = live and live.insts[m[2]]
+				if inst and inst:IsA("BasePart") then
+					local g = {}
+					if type(m[3]) == "table" and #m[3] == 12 then g.CFrame = CFrame.new(table.unpack(m[3])) end
+					if type(m[4]) == "table" then g.Size = Vector3.new(m[4][1], m[4][2], m[4][3]) end
+					if type(m[5]) == "number" then g.Transparency = m[5] end
+					if next(g) then pcall(function() TS:Create(inst, LIN, g):Play() end) end
+				end
+			end
+			return
+		end
+		if k == "pp" then
+			for _, m in ipairs(type(ev.m) == "table" and ev.m or {}) do
+				local live = type(m) == "table" and X.Live[m[1]]
+				local inst = live and live.insts[m[2]]
+				if inst and type(m[3]) == "table" and ANIM[inst.ClassName] then
+					local okN = {} for _, nm in ipairs(ANIM[inst.ClassName]) do okN[nm] = true end
+					for name, e in pairs(m[3]) do
+						if name == "Emit" and inst:IsA("ParticleEmitter") then
+							pcall(function() inst:Emit(math.clamp(tonumber(e) or 0, 0, 500)) end)
+						elseif okN[name] then
+							pcall(function()
+								local v = dec(e, inst[name])
+								local t = typeof(v)
+								if t == "number" or t == "Color3" or t == "Vector3" or t == "CFrame" then TS:Create(inst, LIN, {[name] = v}):Play() else inst[name] = v end
+							end)
+						end
+					end
+				end
+			end
+			return
+		end
+		local live = X.Live[ev.ref]
+		local inst = live and live.insts[tonumber(ev.i) or 0]
+		if not inst then return end
+		if ev.o == "x" then inst:Destroy()
+		elseif ev.o == "play" and inst:IsA("Sound") then pcall(function() inst.TimePosition = math.min((tonumber(ev.tp) or 0) + latency, math.max(inst.TimeLength, 0)); inst:Play() end)
+		elseif ev.o == "stop" and inst:IsA("Sound") then pcall(function() inst:Stop() end)
+		elseif ev.o == "tw" and type(ev.g) == "table" and ALLOW[inst.ClassName] then
+			local okI, es = pcall(function() return Enum.EasingStyle[ev.es] end)
+			local okD, dr = pcall(function() return Enum.EasingDirection[ev.dr] end)
+			local d, dl = tonumber(ev.d) or 0, tonumber(ev.dl) or 0
+			if not (okI and okD and d >= 0 and d <= 60) then return end
+			local goal = {}
+			for name, e in pairs(ev.g) do
+				if ALLOW[inst.ClassName][name] and not ASSET[name] and not REFP[name] then pcall(function() goal[name] = dec(e, inst[name]) end) end
+			end
+			if not next(goal) then return end
+			local wait_left, elapsed = math.max(0, dl - latency), math.max(0, latency - dl)
+			if elapsed >= d then for n2, v in pairs(goal) do pcall(function() inst[n2] = v end) end return end
+			pcall(function() TS:Create(inst, TweenInfo.new(d - elapsed, es, dr, 0, false, wait_left), goal):Play() end)
+		end
+	end
+	local function receive(item)
+		local u, e = tonumber(item.u), item.e
+		if not u or u == me or type(e) ~= "table" or type(e.id) ~= "string" or seen[e.id] then return end
+		if not Players:GetPlayerByUserId(u) then why("sender_not_in_this_server"); return end
+		if not can(u) then why("sender_has_no_role_here"); return end -- same server + sender must be OWNER / CO-OWNER / VERIFIED
+		seen[e.id] = os.clock()
+		local latency = item.age
+		if latency > CFG.MaxAge then X.Stats.dropped += 1; why("too_old_" .. (latency > 60 and "clock_mismatch" or "slow_poll")); return end
+		X.Stats.recv += 1
+		local ok, err = pcall(apply, e, math.max(latency + os.clock() - item.at, 0), u)
+		if not ok then warn("[CrossClientVfx] apply failed: " .. tostring(err)) end
+	end
+
+	local function enqueue(item) -- one consumer per sender: a build (which may yield) finishes before that sender's next event
+		local u = tonumber(item.u)
+		if not u or type(item.e) ~= "table" then return end
+		item.at, item.age = os.clock(), workspace:GetServerTimeNow() - (tonumber(item.e.t) or 0)
+		local q = queues[u]
+		if q then q[#q + 1] = item; return end
+		q = {item}
+		queues[u] = q
+		task.spawn(function()
+			while X.Running and queues[u] == q and q[1] do
+				local ok, err = pcall(receive, q[1])
+				if not ok then warn("[CrossClientVfx] receive failed: " .. tostring(err)) end
+				table.remove(q, 1)
+			end
+			if queues[u] == q then queues[u] = nil end
+		end)
+	end
+
+	-- ===== lifecycle =====
+	-- ===== automatic capture: everything the loaded movesets / dances create =====
+	-- Instance.new and Instance:Clone are hooked (hookfunction); a call counts only when the calling chunk is one of the script's own module chunks
+	-- (chunk names "Uhhhhhh :: ..." set by the loaders: VANILLA / USER / CUSTOM modules). Instances outside the cosmetic whitelist, outside workspace
+	-- or belonging to a rig / character / accessory / tool are dropped by Track. The hooks stay installed after Stop (inert) because they cannot be proven unreachable.
+	local hooked = false
+	local function from_module()
+		for lvl = 2, 6 do
+			local src = debug.info(lvl, "s")
+			if src == nil then return false end
+			if src:find("Uhhhhhh :: ", 1, true) then return true end
+		end
+		return false
+	end
+	function X.AutoCapture()
+		if hooked or genv.UhVfxAutoCapture == false then return hooked end
+		if not (hookfunction and newcclosure and debug and debug.info) then return false end
+		local okT = pcall(debug.info, 1, "s")
+		if not okT then return false end
+		local origNew, origClone
+		local okN = pcall(function()
+			origNew = hookfunction(Instance.new, newcclosure(function(cls, ...)
+				local inst = origNew(cls, ...)
+				if X.Running and CLS[cls] then X.Stats.hookAll += 1; if from_module() then X.Stats.hookModule += 1; X.Track(inst) end end
+				return inst
+			end))
+		end)
+		if not okN or not origNew then return false end
+		pcall(function()
+			local cl = Instance.new("Folder").Clone
+			origClone = hookfunction(cl, newcclosure(function(self, ...)
+				local r = origClone(self, ...)
+				if X.Running and typeof(r) == "Instance" and from_module() then X.Track(r) end
+				return r
+			end))
+		end)
+		if hookmetamethod and getnamecallmethod then -- method-syntax calls (x:Clone(), emitter:Emit(n)) go through __namecall
+			pcall(function()
+				local old
+				old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+					local method = getnamecallmethod()
+					if not X.Running or (method ~= "Clone" and method ~= "Emit") or typeof(self) ~= "Instance" then return old(self, ...) end
+					local r = old(self, ...)
+					if from_module() then
+						if method == "Clone" then
+							if typeof(r) == "Instance" then X.Track(r) end
+						elseif self.ClassName == "ParticleEmitter" and X.CanSend() then
+							local count = math.floor(tonumber((...)) or 16)
+							Emits[self] = math.clamp((Emits[self] or 0) + count, 0, 500)
+						end
+					end
+					return r
+				end))
+			end)
+		end
+		hooked = true
+		return true
+	end
+
+	function X.Start()
+		if X.Running or not Env.Request then return end
+		if not BASE then return warn("[CrossClientVfx] Env.VfxBackend is not set; sync disabled") end
+		X.Running = true
+		task.spawn(function() -- one-line startup status: every client logs in (the Worker decides publish vs receive-only), local roles are not awaited
+			local ok = login()
+			if not X.Running then return end
+			warn("[CrossClientVfx] Worker login " .. (ok and ("OK, token scope: " .. (session.scope == "w" and "publish + receive" or "receive only")) or ("FAILED: " .. tostring(X.Last.login) .. " (retrying in the background)")))
+			if not ok then -- the Worker answers 503 while it cannot read the role list; login() paces itself, this loop only waits and reports the outcome
+				local t1 = os.clock()
+				while X.Running and not session.token and os.clock() - t1 < 90 do task.wait(2); login() end
+				if session.token then warn("[CrossClientVfx] Worker login recovered") elseif X.Running then warn("[CrossClientVfx] Worker login still failing after 90 s: " .. tostring(X.Last.login)) end
+			end
+		end)
+		if not X.AutoCapture() then warn("[CrossClientVfx] automatic capture unavailable (needs hookfunction + debug.info); only adapter calls are synced") end
+		task.spawn(function() -- publish loop
+			while X.Running do
+				task.wait(CFG.Flush)
+				while X.Running and #outbox > 0 do
+					local n = math.min(#outbox, CFG.MaxBatch)
+					local b = table.move(outbox, 1, n, 1, {})
+					outbox = table.move(outbox, n + 1, #outbox, 1, {})
+					post(b)
+				end
+			end
+		end)
+		local acc = 0
+		conns[#conns + 1] = RS.Heartbeat:Connect(function(dt) acc += dt; if acc >= CFG.Sample then acc = 0; if X.CanSend() then sample() end end end)
+		task.spawn(function() -- receive loop
+			local since, fails, idle = 0, 0, 0
+			while X.Running do
+				local wait = CFG.PollIdle
+				if X.CanReceive() then
+					local res = request("GET", "/vfx?room=" .. HS:UrlEncode(tostring(Env.Room)) .. "&since=" .. since)
+					if res and res.StatusCode == 200 then
+						fails = 0
+						local ok, data = pcall(HS.JSONDecode, HS, res.Body)
+						if ok and type(data) == "table" then
+							X.Stats.polls += 1
+							local list = type(data.events) == "table" and data.events or {}
+							X.Stats.pollEvents += #list
+							for _, item in ipairs(list) do if type(item) == "table" then enqueue(item) end end
+							since = tonumber(data.seq) or since -- cursor moves only after the whole page is queued
+							idle = #list > 0 and 0 or math.min(idle + 1, 4)
+							wait = idle < 4 and CFG.PollActive or CFG.PollIdle
+							if #list >= CFG.Page then wait = 0 end
+						end
+					else
+						fails += 1
+						wait = math.min(2 * 2 ^ fails, 30)
+						if res and res.StatusCode == 429 then wait = math.max(wait, 20) end
+					end
+				end
+				local now = os.clock()
+				for id, t in pairs(seen) do if now - t > CFG.SeenTtl then seen[id] = nil end end
+				task.wait(wait + math.random() * 0.1)
+			end
+		end)
+	end
+	function X.Stop()
+		X.Running = false
+		for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+		conns, outbox, pending, Moving, X.Live, mcount = {}, {}, {}, {}, {}, 0
+		queues = {}
+		table.clear(Emits)
+		if folder then pcall(function() folder:Destroy() end); folder = nil end
+	end
+	function X.Diag()
+		local L = {"[CrossClientVfx] diagnostics", "backend set: " .. tostring(BASE ~= nil) .. "  running: " .. tostring(X.Running) .. "  enabled: " .. tostring(X.Enabled),
+			"local role ok (may send): " .. tostring(can(me)) .. "  token scope: " .. tostring(session.scope) .. "  room: " .. tostring(Env.Room), "login: " .. tostring(X.Last.login), "token: " .. tostring(session.token ~= nil) .. "  last transport error: " .. tostring(X.Last.rawErr), "publish: " .. tostring(X.Last["POST /vfx"]), "poll: " .. tostring(X.Last["GET /vfx"]),
+			"hook installed: " .. tostring(hooked) .. "  Instance.new seen: " .. X.Stats.hookAll .. "  from module chunks: " .. X.Stats.hookModule,
+			"tracked: " .. X.Stats.tracked .. "  skipped as rig: " .. X.Stats.skippedRig .. "  fx events built: " .. X.Stats.published .. "  moving: " .. mcount,
+			"sent: " .. X.Stats.sent .. "  publish-dropped: " .. X.Stats.dropped .. "  polls ok: " .. X.Stats.polls .. "  events polled: " .. X.Stats.pollEvents .. "  applied: " .. X.Stats.recv .. "  unresolved assets: " .. X.Stats.unresolved}
+		for k, v in pairs(X.Why) do L[#L + 1] = "rejected " .. k .. ": " .. v end
+		local text = table.concat(L, "\n")
+		print(text)
+		if setclipboard then pcall(setclipboard, text) end
+		return text
+	end
+	-- Probe(): walks every hop once and prints the exact answer of each (health -> login -> publish a harmless event -> poll). Run it on client A, then Diag() on client B:
+	-- "events polled" and "applied" going up on B proves Worker + relay + receiver end to end, without any moveset.
+	function X.Probe()
+		task.spawn(function()
+			local L = {"[CrossClientVfx] probe", "backend: " .. tostring(BASE), "role ok locally: " .. tostring(can(me)) .. "  room: " .. tostring(Env.Room)}
+			local function show(res, err) return res and (tostring(res.StatusCode) .. " " .. tostring(res.Body):sub(1, 200)) or ("NO RESPONSE: " .. tostring(err)) end
+			if not BASE then L[#L + 1] = "Env.VfxBackend is not set"
+			else
+				local h, he = raw("GET", "/vfx/health")
+				L[#L + 1] = "health : " .. show(h, he)
+				local lg, le = raw("POST", "/vfx/login", {userId = me, username = game:GetService("Players").LocalPlayer.Name})
+				L[#L + 1] = "login  : " .. show(lg, le)
+				local tok
+				if lg and lg.StatusCode == 200 then local ok, d = pcall(HS.JSONDecode, HS, lg.Body); tok = ok and type(d) == "table" and d.token or nil end
+				if tok then
+					local ev = {id = me .. "-probe-" .. salt .. "-" .. os.time(), k = "op", t = workspace:GetServerTimeNow(), ref = "probe", i = 0, o = "x"}
+					local pr, pe = raw("POST", "/vfx", {room = tostring(Env.Room), events = {ev}}, tok)
+					L[#L + 1] = "publish: " .. show(pr, pe)
+					local gr, ge = raw("GET", "/vfx?room=" .. HS:UrlEncode(tostring(Env.Room)) .. "&since=0", nil, tok)
+					L[#L + 1] = "poll   : " .. show(gr, ge)
+				else L[#L + 1] = "publish / poll skipped: no token" end
+			end
+			local text = table.concat(L, "\n")
+			print(text)
+			if setclipboard then pcall(setclipboard, text) end
+		end)
+	end
+	-- Test(): spawns one pulsing neon part 8 studs in front of you and publishes it exactly like a moveset effect would (no moveset needed)
+	function X.Test()
+		local ch = Env.Player.Character
+		local root = ch and ch:FindFirstChild("HumanoidRootPart")
+		if not root then return warn("[CrossClientVfx] no character to place the test part") end
+		local part = Instance.new("Part")
+		part.Name, part.Size, part.Color, part.Material, part.Anchored, part.CanCollide = "CCVfxTest", Vector3.new(3, 3, 3), Color3.fromRGB(255, 40, 40), Enum.Material.Neon, true, false
+		part.CFrame = root.CFrame * CFrame.new(0, 2, -8)
+		part.Parent = workspace
+		X.Track(part)
+		task.spawn(function() for i = 1, 40 do if not part.Parent then return end part.Transparency = (i % 2) * 0.6; part.CFrame = part.CFrame * CFrame.Angles(0, 0.2, 0); task.wait(0.2) end part:Destroy() end)
+		warn("[CrossClientVfx] test part spawned; the other player should see a red pulsing cube for ~8 s")
+	end
+	function X.SetEnabled(b) X.Enabled = b == true; genv.UhVfxEnabled = X.Enabled end
+
+	genv.CCVfx = X -- adapters in Sukuna / sans / any module reach the layer through this (module files have no Env)
+	return X
+end
+]==],
 }
 local function pull(n)
 local src = EMBED[n]
@@ -48020,8 +48791,9 @@ Env.IsOwner = function() local r = Receiver.RoleOf(Player.UserId); return r ~= n
 do local okM, eM = pcall(function() Env.Mod = pull("ModTools")(Env, Receiver) end); if not okM then warn("[UhBanner] ModTools module failed: " .. tostring(eM)) end end
 do local okF, eF = pcall(function() Env.Fx = pull("VerifiedPlayerFeatures")(Env, Receiver) end); if not okF then warn("[UhBanner] VerifiedPlayerFeatures module failed: " .. tostring(eF)) end end
 Util.ModFx = Env.Fx -- Live Player Log command channel (backend-authorised Hallucinate / Dizzy)
+do local okV, eV = pcall(function() Env.VfxBackend = Cfg.VfxBackend or genv.UhVfxBackend or "https://cross-client-vfx-system.elliotalsderson674.workers.dev"; Env.VfxSync = pull("CrossClientVfx")(Env, Receiver); Env.VfxSync.Start() end); if not okV then warn("[UhBanner] CrossClientVfx module failed: " .. tostring(eV)) end end
 do local okA, eA = pcall(function() Env.Alt = pull("AltFling")(Env) end); if not okA then warn("[UhBanner] AltFling module failed: " .. tostring(eA)) end end
-local api = {Stop = function() if not LocalOnly then Sender.Clear(); Sender.Stop() end; Receiver.Stop(); UI.Cleanup(); pcall(function() Env.Blacklist.Stop() end); pcall(function() Env.Mod.Stop() end); pcall(function() Env.Alt.Stop() end) end}
+local api = {Stop = function() if not LocalOnly then Sender.Clear(); Sender.Stop() end; Receiver.Stop(); UI.Cleanup(); pcall(function() Env.Blacklist.Stop() end); pcall(function() Env.Mod.Stop() end); pcall(function() Env.Alt.Stop() end); pcall(function() Env.VfxSync.Stop() end) end}
 local cur, styleTok = {}, 0
 function api.Set(title, image, sub)
 cur = {title, image, sub}
