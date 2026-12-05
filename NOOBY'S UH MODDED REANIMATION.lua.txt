@@ -47999,8 +47999,9 @@ end
 ]==],
 CrossClientVfx = [==[
 -- CrossClientVfx.lua | Luau, Roblox executor, pulled like VerifiedPlayerFeatures: pull("CrossClientVfx")(Env, Receiver)
+-- Binary assets: meshes / images are transferred as real files (Worker /vfx/blob, content ids, receivers register them locally; the original ids stay as the fallback), see the "binary assets" block
 -- Env needs: Player, Players, RunService, HttpService, Request, Room, VfxBackend (base URL of vfx-worker/index.js)  (optional: TweenService, VfxModelBase = https base that hosts the .rbxm / asset files by name)
--- Backend: vfx-worker/ (Cloudflare Worker + Durable Object): POST /vfx/login, POST /vfx, GET /vfx?room=&since=, POST|GET /vfx/blob (content-addressed model files: the sender uploads the exact .rbxm it used, receivers that cannot resolve it from their own cache / the shared repo download it by content id)
+-- Backend: vfx-worker/ (Cloudflare Worker + Durable Object): POST /vfx/login, POST /vfx, GET /vfx?room=&since=, POST|GET /vfx/blob (content-addressed model files: the sender uploads the exact .rbxm it used, receivers that cannot resolve it from their own cache / the shared repo download it by content id), GET /vfx/manifest?mi= (stored RBXM asset manifest, see the manifest block below)
 return function(Env, R)
 	local Players, RS, HS = Env.Players, Env.RunService, Env.HttpService
 	local TS = Env.TweenService or game:GetService("TweenService")
@@ -48009,12 +48010,14 @@ return function(Env, R)
 	local X = {Enabled = genv.UhVfxEnabled ~= false, Running = false, Assets = {}, Content = {}, KeyByContent = {}, Live = {}, Stats = {sent = 0, recv = 0, dropped = 0, unresolved = 0, hookAll = 0, hookModule = 0, tracked = 0, skippedRig = 0, published = 0, polls = 0, pollEvents = 0, modelsSent = 0, modelsBuilt = 0, chunksIn = 0, chunksDone = 0, truncated = 0, rejected = 0, unionProxy = 0, flattened = 0, animSkipped = 0}, Why = {}, Last = {}}
 	local function why(k) X.Why[k] = (X.Why[k] or 0) + 1 end
 	local lastWarn = 0
-	local function warnOnce(msg) if os.clock() - lastWarn > 20 then lastWarn = os.clock(); warn("[CrossClientVfx] " .. msg) end end
+	local function warnOnce(msg) if not X.Quiet and os.clock() - lastWarn > 20 then lastWarn = os.clock(); warn("[CrossClientVfx] " .. msg) end end
 	local CFG = {Flush = 0.25, MaxBatch = 12, MaxBody = 120000, PollActive = 0.35, PollIdle = 1.5, MaxAge = 6, MaxNodes = 300, MaxTotal = 4000, MaxChunks = 128, MaxDepth = 48,
 		Page = 128, MaxLive = 120, SeenTtl = 30, Settle = 0.1, Sample = 0.1, MaxMoving = 900, DefaultLife = 30, MaxLife = 120, MaxFile = 8 * 1024 * 1024, MaxEvent = 38000, MaxModelFile = 8 * 1024 * 1024, MaxModelNodes = 3000, Budget = 0.004, AssembleTimeout = 4, MaxDiff = 1200, MaxMissing = 200}
 	local me = Env.Player.UserId
-	CFG.BlobWait, CFG.MaxBlobFiles, CFG.MaxVariants, CFG.BlobChunk = 10, 24, 12, 65536 -- BlobChunk must equal the Worker's BLOB_CHUNK
-	for _, k in ipairs({"blobUp", "blobDown", "blobBytes", "modelsExact"}) do X.Stats[k] = X.Stats[k] or 0 end
+	CFG.BlobWait, CFG.MaxBlobFiles, CFG.MaxVariants, CFG.BlobChunk = 20, 24, 12, 65536 -- BlobChunk must equal the Worker's BLOB_CHUNK
+	CFG.MaxBinFile, CFG.BinWait, CFG.BinPrepWait, CFG.MaxBinSend, CFG.MaxBinCache, CFG.MaxBinPerMan = 8 * 1024 * 1024, 30, 2, 200, 96, 24 -- binary assets: file cap (= Worker MAX_BLOB), download wait for a sender still uploading, manifest wait for the sender's files, files prepared per session, cached files kept, files per manifest
+	for _, k in ipairs({"blobUp", "blobDown", "blobBytes", "modelsExact", "manifestsOut", "manifestParts", "assetsOut", "manifestsDup", "manifestsIn", "assetsPreloaded", "assetsRejected", "binUp", "binDown", "binBytes", "binApplied", "binFail", "binUnavail"}) do X.Stats[k] = X.Stats[k] or 0 end
+	CFG.MaxScan, CFG.MaxManifestEntries, CFG.ManSettle, CFG.ManWatch, CFG.MaxPreload = 20000, 6000, 12, 6, 400 -- nodes per scan, entries per manifest, settle polls (0.1 s each), late-descendant watch seconds, ids preloaded per manifest
 	local salt = HS:GenerateGUID(false):sub(1, 6)
 	local counter, outbox, seen, pending, conns = 0, {}, {}, {}, {}
 	local Index = setmetatable({}, {__mode = "k"}) -- Instance -> {id, i}
@@ -48023,7 +48026,8 @@ return function(Env, R)
 	local queues, liveSeq = {}, 0
 	local Emits = setmetatable({}, {__mode = "k"}) -- ParticleEmitter -> burst count not yet published
 	local Tpl, Sigs, ModelRoots, Following, followConn = {}, {}, setmetatable({}, {__mode = "k"}), {}, nil -- RBXM layer: templates by key, template signatures, sender-side model roots, receiver-side followers
-	local model_key, publish_model, model_sample, model_apply -- defined in the RBXM block below the receiver
+	local model_key, publish_model, model_sample, model_apply, man_apply, man_loose, man_prewarm, discover_model -- defined in the RBXM block below the receiver
+	local BIN = {Out = {}, Up = {}, Rec = {}, Dl = {}, Cont = {}, AssetBin = {}, ModBin = {}, modN = 0, active = 0, sent = 0} -- binary asset layer (functions in its own block below the model distribution block): Out = sender reference -> record, Up = uploads, Rec = receiver content id -> file record, Dl = downloads, Cont = custom asset contents made from transferred files, AssetBin = kind|id -> content id, ModBin = model source -> manifest uses
 
 	-- ===== permissions (same gate as VerifiedPlayerFeatures: OWNER / CO-OWNER / VERIFIED, enforced again by the backend) =====
 	local function can(uid) if not uid then return false end local ok, r = pcall(R.RoleOf, uid); return ok and r ~= nil end
@@ -48039,7 +48043,7 @@ return function(Env, R)
 	local CONSTR = {"Attachment0", "Attachment1", "Enabled", "Visible", "Color", "Thickness"}
 	local CLS = {
 		Part = cat({"Shape"}, BP), MeshPart = cat(BP, {"MeshId", "TextureID", "DoubleSided"}), WedgePart = BP, CornerWedgePart = BP, TrussPart = cat(BP, {"Style"}),
-		SurfaceAppearance = {"ColorMap", "MetalnessMap", "NormalMap", "RoughnessMap", "AlphaMode", "Color"},
+		SurfaceAppearance = {"ColorMap", "MetalnessMap", "NormalMap", "RoughnessMap", "TexturePack", "AlphaMode", "Color"},
 		SpecialMesh = {"MeshType", "MeshId", "TextureId", "Scale", "Offset", "VertexColor"},
 		BlockMesh = {"Scale", "Offset", "VertexColor"}, CylinderMesh = {"Scale", "Offset", "VertexColor"}, Sparkles = {"SparkleColor", "Enabled", "TimeScale"},
 		Decal = {"Texture", "Face", "Transparency", "Color3", "ZIndex"}, Texture = {"Texture", "Face", "Transparency", "Color3", "StudsPerTileU", "StudsPerTileV", "ZIndex"},
@@ -48050,7 +48054,6 @@ return function(Env, R)
 		Trail = {"Attachment0", "Attachment1", "Color", "Transparency", "Lifetime", "MinLength", "WidthScale", "LightEmission", "Texture", "TextureLength", "FaceCamera", "Enabled", "Brightness", "LightInfluence", "MaxLength", "TextureMode"},
 		Attachment = {"CFrame", "Visible"}, Bone = {"CFrame"}, PointLight = LIGHT, SpotLight = cat(LIGHT, {"Angle", "Face"}), SurfaceLight = cat(LIGHT, {"Angle", "Face"}),
 		Fire = {"Color", "SecondaryColor", "Size", "Heat", "Enabled", "TimeScale"}, Smoke = {"Color", "Size", "Opacity", "RiseVelocity", "Enabled", "TimeScale"},
-		Sound = {"SoundId", "Volume", "PlaybackSpeed", "Looped", "RollOffMode", "RollOffMinDistance", "RollOffMaxDistance"},
 		Highlight = {"Adornee", "DepthMode", "Enabled", "FillColor", "FillTransparency", "OutlineColor", "OutlineTransparency"},
 		Weld = JOINT, ManualWeld = JOINT, Motor6D = JOINT, Snap = JOINT, WeldConstraint = {"Part0", "Part1", "Enabled"},
 		RopeConstraint = CONSTR, RodConstraint = CONSTR, SpringConstraint = CONSTR, BallSocketConstraint = {"Attachment0", "Attachment1", "Enabled", "Visible"}, HingeConstraint = {"Attachment0", "Attachment1", "Enabled", "Visible"},
@@ -48058,11 +48061,11 @@ return function(Env, R)
 	}
 	local ANIM = {PointLight = {"Brightness", "Range", "Color", "Enabled"}, SpotLight = {"Brightness", "Range", "Color", "Enabled"}, SurfaceLight = {"Brightness", "Range", "Color", "Enabled"},
 		Decal = {"Transparency", "Color3"}, Texture = {"Transparency", "Color3"}, Beam = {"Width0", "Width1", "Enabled", "Transparency", "Color", "TextureSpeed", "CurveSize0", "CurveSize1"}, Trail = {"Enabled", "Transparency", "Color"}, ParticleEmitter = {"Enabled", "Rate", "Color", "Size", "Transparency"},
-		Fire = {"Enabled", "Size"}, Smoke = {"Enabled", "Size"}, Sound = {"Volume", "PlaybackSpeed"}, SpecialMesh = {"Scale", "Offset"}, Attachment = {"CFrame"},
+		Fire = {"Enabled", "Size"}, Smoke = {"Enabled", "Size"}, SpecialMesh = {"Scale", "Offset"}, Attachment = {"CFrame"},
 		Highlight = {"Enabled", "FillColor", "FillTransparency", "OutlineColor", "OutlineTransparency"}, SurfaceAppearance = {"Color"},
 		Part = {"Color"}, MeshPart = {"Color"}, WedgePart = {"Color"}, CornerWedgePart = {"Color"}, TrussPart = {"Color"}, UnionOperation = {"Color"}, Sparkles = {"Enabled"}}
 	local ALLOW = {} for c, l in pairs(CLS) do local s = {} for _, p in ipairs(l) do s[p] = true end ALLOW[c] = s end
-	local ASSET = {SoundId = true, MeshId = true, TextureID = true, TextureId = true, Texture = true, ColorMap = true, MetalnessMap = true, NormalMap = true, RoughnessMap = true}
+	local ASSET = {MeshId = true, TextureID = true, TextureId = true, Texture = true, ColorMap = true, MetalnessMap = true, NormalMap = true, RoughnessMap = true, TexturePack = true}
 	local REFP = {Attachment0 = true, Attachment1 = true, Part0 = true, Part1 = true, PrimaryPart = true, Adornee = true}
 	local defaults = {}
 	local function default_of(cls) local d = defaults[cls]; if d == nil then local ok, i = pcall(Instance.new, cls); d = ok and i or false; defaults[cls] = d end return d end
@@ -48073,7 +48076,7 @@ return function(Env, R)
 		local c = inst.ClassName
 		if inst:IsA("LuaSourceContainer") then return "drop" end -- scripts / modules never run: models are rebuilt from data only
 		if CLS[c] or c == "UnionOperation" then return "keep" end
-		if inst:IsA("BasePart") or inst:IsA("DataModelMesh") or inst:IsA("JointInstance") or inst:IsA("Constraint") or inst:IsA("Light") or inst:IsA("Attachment") or inst:IsA("SoundEffect") or inst:IsA("FaceInstance") then return "keep" end
+		if inst:IsA("BasePart") or inst:IsA("DataModelMesh") or inst:IsA("JointInstance") or inst:IsA("Constraint") or inst:IsA("Light") or inst:IsA("Attachment") or inst:IsA("FaceInstance") then return "keep" end
 		if FLAT[c] or inst:IsA("Accoutrement") or inst:IsA("Tool") or inst:IsA("Model") then return "flatten" end
 		return "drop"
 	end
@@ -48115,7 +48118,7 @@ return function(Env, R)
 	end
 
 	-- ===== asset references: ids and registered keys only, never binaries and never a URL from the wire =====
-	-- X.RegisterAsset(key, {id = "rbxassetid://N"})  or  {file = "name.mp3", url = "<https url from the repo's own asset list>"}
+	-- X.RegisterAsset(key, {id = "rbxassetid://N"})  or  {file = "name.png", url = "<https url from the repo's own asset list>"}
 	-- A key this client never registered still resolves: file = key, looked up in the main script's own cache first, then under Env.VfxModelBase (a local https base, the wire never supplies a URL)
 	local MB = type(Env.VfxModelBase) == "string" and Env.VfxModelBase:sub(1, 8) == "https://" and (Env.VfxModelBase:gsub("/*$", "/")) or nil
 	local function KEY_OK(k) return type(k) == "string" and #k >= 1 and #k <= 64 and k:match("^[%w_.-]+$") ~= nil and not k:find("..", 1, true) end
@@ -48161,7 +48164,7 @@ return function(Env, R)
 	local function url_enc(s) return (s:gsub("[^%w%-%._~]", function(c) return string.format("%%%02X", c:byte()) end)) end
 	local function content_path(file) -- same folder layout as the main script's AssetGetPathFromFilename
 		local e = file:lower():match("%.(%w+)$")
-		local d = (e == "mp3" and "Sounds") or (e == "png" and "Images") or ((e == "rbxm" or e == "rbxms") and "Models") or ((e == "anim" or e == "anims") and "Anims") or "Unknown"
+		local d = (e == "png" and "Images") or ((e == "rbxm" or e == "rbxms") and "Models") or ((e == "anim" or e == "anims") and "Anims") or "Unknown"
 		return "UhhhhhhReanim/Content/" .. d .. "/" .. file
 	end
 	local Auto, autoN = {}, 0
@@ -48181,16 +48184,24 @@ return function(Env, R)
 	function X.RegisterAsset(key, spec) if type(key) == "string" and type(spec) == "table" then X.Assets[key] = spec end end
 	function X.BindContent(content, key) if type(content) == "string" and content ~= "" and type(key) == "string" then X.KeyByContent[content] = key end end
 	-- BindFile(file, content): the main script calls this for every local file it turns into a custom asset; the content id then travels as the file's name, which every client resolves the same way
-	function X.BindFile(file, content) if KEY_OK(file) and file:lower():sub(-5) ~= ".rbxm" then X.BindContent(content, file) end end
+	function X.BindFile(file, content) if KEY_OK(file) and file:lower():sub(-5) ~= ".rbxm" and file:lower():sub(-4) ~= ".mp3" and file:lower():sub(-4) ~= ".ogg" then X.BindContent(content, file) end end
+	local BUILTIN_RBX = {textures = true, fonts = true, models = true, meshes = true, terrain = true, particles = true, shaders = true, luapackages = true, content = true}
+	local function builtin_rbx(s) -- rbxasset:// reference into the Roblox client's own content folder; anything else under rbxasset:// (executor custom assets / temp files) exists on one machine only
+		local seg = type(s) == "string" and s:match("^rbxasset://([%w_%-]+)/")
+		if not seg then return false end
+		return BUILTIN_RBX[seg:lower()] == true
+	end
 	local function enc_asset(s)
 		if type(s) ~= "string" or s == "" then return nil end
 		local key = X.KeyByContent[s] -- first: getcustomasset content is local to this client
-		if key then return {"k", key} end
+		if key then return {"k", key, BIN.out and BIN.out("k", key) or nil} end
 		local head = s:sub(1, 11)
 		if head == "rbxthumb://" and #s <= 200 then return {"b", s} end
 		local id = s:match("^rbxassetid://(%d+)$") or s:match("[?&][iI][dD]=(%d+)")
-		if id and #id <= 16 then return {"a", id} end
-		if head == "rbxasset://" and #s <= 120 and not s:find("..", 1, true) then return {"b", s} end
+		if id and #id <= 16 then return {"a", id, BIN.out and BIN.out("a", id) or nil} end
+		if head == "rbxasset://" and #s <= 120 and not s:find("..", 1, true) then
+			if builtin_rbx(s) then return {"b", s} end
+		end
 		X.Stats.unresolved += 1
 		return nil
 	end
@@ -48256,10 +48267,18 @@ return function(Env, R)
 		inflight[key] = nil
 		return ok and X.Content[key] or nil
 	end
-	local function dec_asset(e)
+	local function dec_asset(e, nobin) -- nobin: the original reference even when a transferred file exists (fallback after the file did not load)
 		if type(e) ~= "table" then return nil end
+		if not nobin and BIN.have and (e[1] == "a" or e[1] == "k") then -- a transferred file wins over the Roblox id / the repo copy: no asset delivery needed
+			local h = MH_OK(e[3]) and e[3] or BIN.AssetBin[BIN.key(e[1], e[2])]
+			if h then
+				local r = BIN.have(h)
+				if r then return r.c end
+				if MH_OK(e[3]) then BIN.want(h, e[1], e[2]) end -- not here yet: this use takes the id / key, the file is fetched for the next one
+			end
+		end
 		if e[1] == "a" and tostring(e[2]):match("^%d+$") then return "rbxassetid://" .. e[2] end
-		if e[1] == "b" and type(e[2]) == "string" and (e[2]:sub(1, 11) == "rbxasset://" or e[2]:sub(1, 11) == "rbxthumb://") and not e[2]:find("..", 1, true) then return e[2] end
+		if e[1] == "b" and type(e[2]) == "string" and (e[2]:sub(1, 11) == "rbxthumb://" or builtin_rbx(e[2])) and not e[2]:find("..", 1, true) then return e[2] end
 		if e[1] == "k" then
 			local spec = spec_of(e[2], false)
 			if not spec then X.Stats.unresolved += 1; return nil end
@@ -48289,11 +48308,11 @@ return function(Env, R)
 		session.busy = true
 		local good = false
 		pcall(function()
-			local res = raw("POST", "/vfx/login", {userId = me})
+			local res = raw("POST", "/vfx/login", {userId = me, userName = Env.Player.Name})
 			X.Last.login = res and (tostring(res.StatusCode) .. " " .. tostring(res.Body):sub(1, 140)) or ("no response: " .. tostring(X.Last.rawErr) .. (BASE:sub(1, 8) == "https://" and "" or " | Env.VfxBackend must start with https://"))
 			if res and res.StatusCode == 200 then
 				local ok, d = pcall(HS.JSONDecode, HS, res.Body)
-				if ok and type(d) == "table" and type(d.token) == "string" then session.token, session.exp, session.scope = d.token, os.time() + math.max(60, (tonumber(d.ttl) or 3600) - 300), d.scope == "w" and "w" or "r"; good = true end
+				if ok and type(d) == "table" and type(d.token) == "string" then session.token, session.exp, session.scope = d.token, os.time() + math.max(60, (tonumber(d.ttl) or 3600) - 300), d.scope == "w" and "w" or "r"; good = true; if d.scope ~= "w" and type(d.msg) == "string" then warnOnce(d.msg:sub(1, 120)) end end
 			end
 		end)
 		session.busy = false
@@ -48325,7 +48344,7 @@ return function(Env, R)
 			if res and res.StatusCode ~= 429 and res.StatusCode < 500 then break end
 			if try < 5 then task.wait(res and res.StatusCode == 429 and 1 or 0.5) end
 		end
-		if res and res.StatusCode == 200 then X.Stats.sent += #batch; local okD, dd = pcall(HS.JSONDecode, HS, res.Body); if okD and type(dd) == "table" and tonumber(dd.accepted) and dd.accepted < #batch then X.Stats.rejected += #batch - dd.accepted; why("worker_rejected"); X.Last.rejected = HS:JSONEncode(dd.rejected or {}); warnOnce("Worker rejected " .. (#batch - dd.accepted) .. " event(s) of a batch (Diag shows the indexes)") end else X.Stats.dropped += #batch; if res and res.StatusCode == 403 then session.token = nil end; warnOnce("publish failed: " .. tostring(X.Last["POST /vfx"] or X.Last.login)) end
+		if res and res.StatusCode == 200 then X.Stats.sent += #batch; local okD, dd = pcall(HS.JSONDecode, HS, res.Body); if okD and type(dd) == "table" and X.ManAck then pcall(X.ManAck, dd) end; if okD and type(dd) == "table" and tonumber(dd.accepted) and dd.accepted < #batch then X.Stats.rejected += #batch - dd.accepted; why("worker_rejected"); local rs = {}; for _, w in ipairs(type(dd.why) == "table" and dd.why or {}) do if type(w) == "table" then rs[#rs + 1] = "#" .. tostring(w.i) .. " " .. tostring(w.k) .. ": " .. tostring(w.r); why("rej_" .. tostring(w.k) .. "_" .. tostring(w.r):sub(1, 32)) end end; X.Last.rejected = HS:JSONEncode(dd.rejected or {}) .. (#rs > 0 and (" | " .. table.concat(rs, "; "):sub(1, 400)) or ""); warnOnce("Worker rejected " .. (#batch - dd.accepted) .. " event(s) of a batch" .. (#rs > 0 and (": " .. rs[1]:sub(1, 120)) or " (Diag shows the indexes)")) end else X.Stats.dropped += #batch; if res and res.StatusCode == 403 then session.token = nil end; warnOnce("publish failed: " .. tostring(X.Last["POST /vfx"] or X.Last.login)) end
 	end
 	local function emit(ev)
 		if not X.CanSend() then return end
@@ -48368,7 +48387,12 @@ return function(Env, R)
 		local nodes, map, count, refs = {}, {}, 0, {}
 		local function add(inst, parent, depth)
 			if depth > CFG.MaxDepth or Index[inst] then return end
-			if inst:IsA("Accoutrement") or inst:IsA("Tool") or inst:IsA("LuaSourceContainer") or inst:IsA("GuiBase") then return end
+			if inst:IsA("Tool") or inst:IsA("LuaSourceContainer") or inst:IsA("GuiBase") then return end
+			if inst:IsA("Accoutrement") then -- an accessory of a character stays the character's own; one inside a plain Workspace model is part of that model: its parts / meshes / SurfaceAppearance move up
+				if rig_of(inst) then return end
+				for _, ch in ipairs(inst:GetChildren()) do add(ch, parent, depth + 1) end
+				return
+			end
 			local cls, proxy = cls_of(inst)
 			if not cls then -- unsupported container: keep its supported descendants
 				for _, ch in ipairs(inst:GetChildren()) do add(ch, parent, depth + 1) end
@@ -48381,6 +48405,7 @@ return function(Env, R)
 			local pr, def = {}, default_of(cls)
 			for _, name in ipairs(CLS[cls]) do
 				local ok, v = pcall(function() return inst[name] end)
+				if not ok and name == "TexturePack" and gethiddenproperty then ok, v = pcall(gethiddenproperty, inst, name) end
 				if ok then
 					local e
 					if REFP[name] then if v then refs[#refs + 1] = {pr, name, v} end -- the attachment can come later in the walk than the beam / trail: resolved after the walk
@@ -48394,10 +48419,10 @@ return function(Env, R)
 				end
 			end
 			if proxy then pr.Transparency = 1 end
+			if next(pr) == nil then pr._e = 1 end -- an empty table is encoded as [] (an array): the marker keeps it an object on any Worker version; the receiver only reads the class's own property names
 			local n = {c = cls, p = parent, pr = pr}
 			if parent == 0 then local pm = inst.Parent and Index[inst.Parent]; if pm then n.p, n.pe = pm.i, pm.id end end -- child added later under an already published parent
 			if parent == 0 and not n.pe and inst.Parent and inst.Parent:IsA("BasePart") and rig_of(inst) then n.ap = inst.Parent.Name:sub(1, 40) end -- effect attached to a character part: the receiver re-attaches it to that sender's own character part (the rig itself is never synced)
-			if cls == "Sound" and inst.IsPlaying then n.pl = 1; n.tp = r3(inst.TimePosition) end
 			nodes[i] = n
 			Index[inst] = {id = id, i = i, proxy = proxy}
 			for _, ch in ipairs(inst:GetChildren()) do add(ch, i, depth + 1) end
@@ -48416,7 +48441,6 @@ return function(Env, R)
 		if (inst:IsA("BasePart") or ANIM[cls]) and not Moving[inst] and mcount < CFG.MaxMoving then
 			local st = {}
 			if inst:IsA("BasePart") then st.cf, st.s, st.t = inst.CFrame, inst.Size, inst.Transparency; if rm then st.rm = rm; st.cf = rm.root:GetPivot():ToObjectSpace(st.cf) end end
-			if cls == "Sound" then st.pl = inst.IsPlaying end
 			if ANIM[cls] then st.pp = {}; for _, name in ipairs(ANIM[cls]) do local ok, v = pcall(function() return inst[name] end); st.pp[name] = ok and HS:JSONEncode({enc(v)}) or "" end end
 			Moving[inst] = st; mcount += 1
 		end
@@ -48427,8 +48451,9 @@ return function(Env, R)
 		end
 	end
 	-- never sync rigs / characters / hats / tools: the rig itself, its own body parts, anything under an Accessory or a Tool.
-	-- Effect instances a module attaches to a character (emitters, lights, beams, trails, sounds, effect parts) ARE allowed: they are re-attached to the sender's own character on the receiver (node field ap).
+	-- Effect instances a module attaches to a character (emitters, lights, beams, trails, effect parts) ARE allowed: they are re-attached to the sender's own character on the receiver (node field ap).
 	local function eligible(inst)
+		if inst:IsA("Sound") then return false end -- audio is never replicated
 		if inst:FindFirstAncestorWhichIsA("Accessory") or inst:FindFirstAncestorWhichIsA("Tool") then return false end
 		if inst:IsA("Model") and (inst:FindFirstChildOfClass("Humanoid") or inst:FindFirstChild("HumanoidRootPart")) then return false end -- a rig
 		local rig = rig_of(inst)
@@ -48436,8 +48461,7 @@ return function(Env, R)
 		if inst.Parent == rig and (RIG_PART[inst.Name] or inst:IsA("Model")) then return false end -- the character's own body part / nested model
 		return true
 	end
-	local SoundService = game:GetService("SoundService")
-	local function placed(inst) return inst:IsDescendantOf(workspace) or (inst:IsA("Sound") and inst:IsDescendantOf(SoundService)) end
+	local function placed(inst) return inst:IsDescendantOf(workspace) end
 	local scheduled = false
 	local function flush_pending()
 		scheduled = false
@@ -48461,6 +48485,7 @@ return function(Env, R)
 		local plain = {}
 		for _, r in ipairs(roots) do
 			local mk = model_key(r)
+			if not mk and discover_model then local okD, dk = pcall(discover_model, r); if okD then mk = dk end end
 			local okM, idM = false, nil
 			if mk then okM, idM = pcall(publish_model, r, mk) end
 			if not (okM and idM) then plain[#plain + 1] = r end
@@ -48469,6 +48494,8 @@ return function(Env, R)
 		if #roots == 0 then return end
 		counter += 1
 		local id = me .. "-" .. salt .. "-" .. counter
+		if man_prewarm then pcall(man_prewarm, roots) end -- PBR / file-key references get their content id first (bounded wait), so the nodes below already carry it
+		if man_loose then task.spawn(man_loose, roots, id) end -- the node tree below drops Accessories / Guis / Unions-as-proxies: the manifest reads the real instances first
 		local nodes = snapshot(roots, id)
 		if #nodes == 0 then return end
 		X.Stats.published += 1
@@ -48479,7 +48506,7 @@ return function(Env, R)
 		end)
 		for inst, m in pairs(Index) do if m.id == id then watch(inst, id, m.i) end end
 	end
-	-- Track(inst): effect roots from adapters or from auto-capture (Part/MeshPart/Model/Sound/emitter/...; descendants are captured automatically)
+	-- Track(inst): effect roots from adapters or from auto-capture (Part/MeshPart/Model/emitter/...; descendants are captured automatically)
 	function X.Track(inst)
 		if not X.CanSend() or typeof(inst) ~= "Instance" or not cls_of(inst) or inst:IsA("JointInstance") or inst:IsA("WeldConstraint") or inst:IsA("Constraint") then return inst end -- joints / constraints only travel as descendants of a tracked effect
 		X.Stats.tracked += 1
@@ -48503,7 +48530,7 @@ return function(Env, R)
 		end
 		return ok and tw or nil
 	end
-	-- sampler: motion / size / transparency of tracked parts, play-stop edges of tracked sounds (10 Hz, one event per tick)
+	-- sampler: motion / size / transparency of tracked parts (10 Hz, one event per tick)
 	local function sample()
 		local mv, ops, pp = {}, {}, {}
 		for inst, st in pairs(Moving) do
@@ -48519,10 +48546,6 @@ return function(Env, R)
 						mv[#mv + 1] = {m.id, m.i, dc and enc(cf)[2] or false, ds and {r3(sz.X), r3(sz.Y), r3(sz.Z)} or false, dt and r3(t) or false, st.rm and 1 or nil}
 						st.cf, st.s, st.t = cf, sz, t
 					end
-				end
-				if st.pl ~= nil and inst:IsA("Sound") and inst.IsPlaying ~= st.pl then
-					st.pl = inst.IsPlaying
-					ops[#ops + 1] = {k = "op", ref = m.id, i = m.i, o = st.pl and "play" or "stop", tp = r3(inst.TimePosition)}
 				end
 				if st.pp then
 					local changed
@@ -48573,6 +48596,7 @@ return function(Env, R)
 	local function create(cls, pr, asset_done)
 		if cls == "MeshPart" and pr and pr.MeshId then
 			local id = dec_asset(pr.MeshId)
+			for _ = 1, 2 do
 			if id then
 				local base = MeshCache[id]
 				if base == nil then
@@ -48583,6 +48607,8 @@ return function(Env, R)
 					MeshCache[id], meshN = base, meshN + 1
 				end
 				if base then asset_done.MeshId = true; return base:Clone() end
+				id = BIN.Cont[id] and dec_asset(pr.MeshId, true) or nil -- the transferred mesh file did not load as a MeshPart: once more with the original reference
+			end
 			end
 		end
 		local ok, i = pcall(Instance.new, cls)
@@ -48590,7 +48616,7 @@ return function(Env, R)
 	end
 	local function new_live(base, u)
 		liveSeq += 1
-		local live = {insts = {}, refs = {}, u = u, seq = liveSeq, got = {}, ngot = 0, cn = 1, roots = {}, plays = {}}
+		local live = {insts = {}, refs = {}, u = u, seq = liveSeq, got = {}, ngot = 0, cn = 1, roots = {}}
 		X.Live[base] = live
 		local count, oldest = 0, nil
 		for id, l in pairs(X.Live) do count += 1; if not oldest or l.seq < X.Live[oldest].seq then oldest = id end end
@@ -48608,10 +48634,10 @@ return function(Env, R)
 			if target then pcall(function() r[1][r[2]] = target end); table.remove(live.refs, idx) end
 		end
 	end
-	local function flush_live(live, latency) -- stage 4 + 5: roots enter the world together, then sounds start; idempotent, so late chunks only flush what they added
+	local function flush_live(live, latency) -- stage 4: roots enter the world together; idempotent, so late chunks only flush what they added
 		resolve_refs(live)
-		local roots, plays = live.roots, live.plays
-		live.roots, live.plays = {}, {}
+		local roots = live.roots
+		live.roots = {}
 		for _, r in ipairs(roots) do
 			local inst, n, life = r[1], r[2], r[3]
 			local anchor
@@ -48623,10 +48649,6 @@ return function(Env, R)
 			end
 			inst.Parent = anchor or get_folder()
 			Debris:AddItem(inst, life)
-		end
-		for _, s in ipairs(plays) do
-			local inst = s[1]
-			pcall(function() if not inst.Looped and inst.TimeLength > 0 then inst.TimePosition = math.min(s[2] + latency, inst.TimeLength) end inst:Play() end)
 		end
 	end
 	-- fx chunk (nodes offset..offset+n of one effect): stage 1 create + properties (time-budgeted), stage 2 parenting, stage 3 references, stage 4 world entry once the whole set (ci of cn) has arrived
@@ -48660,7 +48682,7 @@ return function(Env, R)
 						local e = n.pr[name]
 						if e ~= nil and not REFP[name] and not done[name] then
 							pcall(function()
-								if ASSET[name] then local c = dec_asset(e); if c then inst[name] = c end
+								if ASSET[name] then local c = dec_asset(e); if c and not pcall(function() inst[name] = c end) and name == "TexturePack" and sethiddenproperty then pcall(sethiddenproperty, inst, name, c) end; if type(e) == "table" and (e[1] == "a" or e[1] == "k") then if MH_OK(e[3]) then if not BIN.Rec[e[3]] then BIN.late(e, inst, name) end elseif e[1] == "k" or inst:IsA("SurfaceAppearance") then BIN.defer(e[1], e[2], inst, name) end end -- no file yet (or no content id yet): the use keeps its id / key and is swapped as soon as the file arrives, even when nothing resolved at all
 								else inst[name] = dec(e, inst[name]) end
 							end)
 						end
@@ -48686,7 +48708,6 @@ return function(Env, R)
 					pcall(inst.Destroy, inst); insts[g] = false; why("orphan_skipped")
 				elseif parent then inst.Parent = parent
 				else live.roots[#live.roots + 1] = {inst, n, life} end
-				if n.c == "Sound" and n.pl then live.plays[#live.plays + 1] = {inst, tonumber(n.tp) or 0} end
 			end
 		end
 		resolve_refs(live)
@@ -48703,6 +48724,7 @@ return function(Env, R)
 		local k = ev.k
 		if k == "fx" then return build(ev, latency, u) end
 		if k == "rb" or k == "rm" then return model_apply(ev, latency, u) end
+		if k == "am" then return man_apply(ev, latency, u) end
 		if k == "mv" then
 			for _, m in ipairs(type(ev.m) == "table" and ev.m or {}) do
 				local live = type(m) == "table" and X.Live[m[1]]
@@ -48744,8 +48766,6 @@ return function(Env, R)
 		local inst = live and live.insts[tonumber(ev.i) or 0]
 		if not inst then return end
 		if ev.o == "x" then inst:Destroy()
-		elseif ev.o == "play" and inst:IsA("Sound") then pcall(function() inst.TimePosition = math.min((tonumber(ev.tp) or 0) + latency, math.max(inst.TimeLength, 0)); inst:Play() end)
-		elseif ev.o == "stop" and inst:IsA("Sound") then pcall(function() inst:Stop() end)
 		elseif ev.o == "tw" and type(ev.g) == "table" and ALLOW[inst.ClassName] then
 			local okI, es = pcall(function() return Enum.EasingStyle[ev.es] end)
 			local okD, dr = pcall(function() return Enum.EasingDirection[ev.dr] end)
@@ -48844,30 +48864,62 @@ return function(Env, R)
 	local Up = {} -- content id -> true (complete on the Worker) | "busy" | os.clock() of a failed attempt
 	local function blob_path(mh) return "CrossClientVfx/m-" .. mh .. ".rbxm" end
 	local function blob_cached(mh) local ok, r = pcall(function() return isfile and isfile(blob_path(mh)) end) return ok and r == true end
-	local function blob_upload(mh, path) -- true when the Worker holds the complete file
+	local function blob_upload(mh, path, data) -- -> true when the Worker holds the complete file | false, reason. "stale: ..." = the file is no longer what the content id names (the caller hashes it again), "refused: ..." = the Worker will not take it (not retried now), anything else is transient. data: the bytes when the caller already has them (hashed by the caller), else read from path and checked against the content id before a single byte is sent
+	local want = tonumber(mh:match("^(%x+)%-") or "", 16)
+	local function worker_done() -- the Worker's own answer: the complete file is there
 		local meta = request("GET", "/vfx/blob?h=" .. mh .. "&meta=1")
-		if meta and meta.StatusCode == 200 then local ok, d = pcall(HS.JSONDecode, HS, meta.Body); if ok and type(d) == "table" and d.done == true then return true end end
-		local data = read_file(path)
-		local want = tonumber(mh:match("^(%x+)%-"), 16)
-		if not data or #data ~= want or #data > CFG.MaxModelFile then return false end -- the file changed since it was hashed: never upload under a foreign id
-		local n = math.ceil(#data / CFG.BlobChunk)
-		if n > CFG.MaxChunks then return false end
-		for i = 1, n do
+		if meta and meta.StatusCode == 200 then
+			local ok, d = pcall(HS.JSONDecode, HS, meta.Body)
+			if ok and type(d) == "table" and d.done == true then return true end
+		end
+		return false
+	end
+	if worker_done() then return true end
+	local from_disk = data == nil
+	data = data or read_file(path)
+	if not data then return false, "stale: the file cannot be read" end
+	if not want or #data ~= want then return false, "stale: " .. #data .. " bytes on disk, the content id names " .. tostring(want) end -- the file changed since it was hashed: never upload under a foreign id
+	if #data > CFG.MaxModelFile then return false, "refused: " .. #data .. " bytes exceed the transfer limit" end
+	if from_disk and bytes_id(data) ~= mh then return false, "stale: same size but other content than the content id names" end
+	local n = math.ceil(#data / CFG.BlobChunk)
+	if n > CFG.MaxChunks then return false, "refused: " .. n .. " chunks exceed the limit of " .. CFG.MaxChunks end
+	local nextI, running, done, fail = 1, 0, false, nil -- 4 chunks in flight: a multi-MB file no longer costs one round trip per 64 KB
+	local function lane()
+		running += 1
+		while not (done or fail) and X.Running do
+			local i = nextI
+			if i > n then break end
+			nextI += 1
 			local body = {h = mh, n = n, i = i, z = #data, d = b64(data:sub((i - 1) * CFG.BlobChunk + 1, i * CFG.BlobChunk))}
 			local res
 			for try = 1, 4 do
 				res = request("POST", "/vfx/blob", body)
 				if res and res.StatusCode == 200 then break end
-				if res and res.StatusCode ~= 429 and res.StatusCode < 500 then return false end -- refused (receive-only token, bad shape): not retried now
+				if res and res.StatusCode ~= 429 and res.StatusCode < 500 then fail = "refused: HTTP " .. res.StatusCode .. " on chunk " .. i .. "/" .. n .. " (receive-only token or bad shape)"; break end -- not retried now
+				if done or fail then break end
 				task.wait(res and res.StatusCode == 429 and 2 or 0.7)
 			end
-			if not (res and res.StatusCode == 200) then return false end
+			if fail then break end
+			if not (res and res.StatusCode == 200) then
+				if not done then fail = (res and ("HTTP " .. res.StatusCode) or "no response") .. " on chunk " .. i .. "/" .. n .. " after 4 tries" end
+				break
+			end
 			local okD, dd = pcall(HS.JSONDecode, HS, res.Body)
-			if okD and type(dd) == "table" and dd.have == true then return true end
-			task.wait(0.05)
+			if okD and type(dd) == "table" and dd.have == true then done = true end
 		end
-		return false
+		running -= 1
 	end
+	for _ = 1, math.min(4, n) do task.spawn(lane) end
+	while running > 0 do task.wait(0.03) end
+	if done then return true end
+	if fail then return false, fail end
+	if not X.Running then return false, "stopped" end
+	for _ = 1, 3 do -- every chunk was accepted but no answer said "complete" (a chunk answered before the last concurrent one landed): the Worker's own meta decides
+		if worker_done() then return true end
+		task.wait(0.5)
+	end
+	return false, "incomplete: all " .. n .. " chunks were sent but the Worker does not report the file complete"
+end
 	local function ensure_upload(t) -- called when a published model references a content id: one background upload per id and session, a failed one is retried after 60 s
 		local mh = t.mh
 		if not (mh and t.path and BASE and X.CanSend()) then return end
@@ -48875,8 +48927,8 @@ return function(Env, R)
 		if st == true or st == "busy" or (type(st) == "number" and os.clock() - st < 60) then return end
 		Up[mh] = "busy"
 		task.spawn(function()
-			local ok, done = pcall(blob_upload, mh, t.path)
-			if ok and done then Up[mh] = true; X.Stats.blobUp += 1 else Up[mh] = os.clock(); X.Last["blob:" .. mh] = ok and "upload incomplete" or tostring(done):sub(1, 100) end
+			local ok, done, rsn = pcall(blob_upload, mh, t.path)
+			if ok and done then Up[mh] = true; X.Stats.blobUp += 1 else Up[mh] = os.clock(); X.Last["blob:" .. mh] = (ok and tostring(rsn or "upload incomplete") or tostring(done)):sub(1, 120) end
 		end)
 	end
 	local function blob_fetch(mh) -- -> custom asset content, file path (nil when the Worker does not have it within CFG.BlobWait)
@@ -48906,6 +48958,639 @@ return function(Env, R)
 		X.Stats.blobDown += 1; X.Stats.blobBytes += #body
 		return c, path
 	end
+	-- ===== binary assets: meshes / images travel as real files through the same content-addressed blob store as the models =====
+	-- Sender: every asset reference (manifest entries, fx nodes) is resolved to its file (a registered local file, or a download of the rbxassetid), format-checked by its header (.mesh, png / jpg / bmp), hashed (bytes_id), uploaded once per content id.
+	-- The reference stays on the wire as the fallback; the content id rides along as `h` (manifest entries) or as a third element (fx nodes).
+	-- Receiver: downloads each content id once (length + header + content id verified), caches it as CrossClientVfx/b-<id><ext>, registers it as a custom asset (key / id lookups, instance properties)
+	-- and swaps it onto the instances the manifest names (path + class + property); whatever cannot be used keeps its original reference.
+	BIN.exts = {".png", ".jpg", ".bmp", ".mesh"}
+	function BIN.key(kd, val) return kd .. "|" .. tostring(val) end
+	function BIN.has_file(p) local ok, r = pcall(function() return isfile and isfile(p) end) return ok and r == true end
+	function BIN.sniff(d) -- file header -> kind, extension; nil = a format this pipeline does not carry (wav / flac / webp / tga / video ...)
+		if type(d) ~= "string" or #d < 16 then return nil end
+		local h8 = d:sub(1, 8)
+		local b1, b2, b3 = d:byte(1, 3)
+		if h8 == "<roblox!" or h8 == "<roblox " then return "model", ".rbxm" end
+		if h8 == "\137PNG\r\n\26\n" then return "image", ".png" end
+		if b1 == 0xFF and b2 == 0xD8 and b3 == 0xFF then return "image", ".jpg" end
+		if b1 == 0x42 and b2 == 0x4D and #d > 14 then
+			local z1, z2, z3, z4 = d:byte(7, 10)
+			local dib = d:byte(15)
+			if z1 == 0 and z2 == 0 and z3 == 0 and z4 == 0 and (dib == 12 or dib == 40 or dib == 52 or dib == 56 or dib == 64 or dib == 108 or dib == 124) then return "image", ".bmp" end
+		end
+		if h8 == "version " then return "mesh", ".mesh" end
+		return nil
+	end
+	function BIN.kind_ok(ct, kind) -- manifest category -> accepted file kind (an unknown category, as in fx nodes, takes any binary kind but a model)
+		if not kind or kind == "model" then return false end
+		if ct == "mesh" then return kind == ct end
+		if ct then return kind == "image" end
+		return true
+	end
+	function BIN.download(id) -- rbxassetid -> file bytes through Roblox's public delivery endpoint; nil when the asset is not downloadable (private / moderated asset, unsupported format)
+		for depth = 1, 2 do
+			local ok, res = pcall(Env.Request, {Url = "https://assetdelivery.roblox.com/v1/asset/?id=" .. id, Method = "GET"})
+			if not (ok and type(res) == "table" and res.StatusCode == 200 and type(res.Body) == "string" and #res.Body > 0) then return nil, "http " .. tostring(ok and type(res) == "table" and res.StatusCode or "error") end
+			local body = res.Body
+			if #body > CFG.MaxBinFile then return nil, "too large" end
+			if BIN.sniff(body) ~= "model" then return body end
+			local nid = depth == 1 and (body:find('class="Decal"', 1, true) or body:find('class="Texture"', 1, true)) and body:match("<url>[^<]-[?&]id=(%d+)") -- a Decal / Texture asset is a tiny rbxm that names its image
+			if not nid or nid == id then return nil, "model asset" end
+			id = nid
+		end
+		return nil, "model asset"
+	end
+	function BIN.bytes(kd, val) -- one reference -> its file bytes
+		if kd == "k" then
+			local spec = spec_of(val, false)
+			local d = (Paths[val] and read_file(Paths[val])) or (spec and type(spec.path) == "string" and not spec.path:find("..", 1, true) and read_file(spec.path)) or nil
+			if not d and spec and type(spec.file) == "string" then d = read_file("CrossClientVfx/" .. (spec.file:gsub("[^%w_%-%.]", "_"))) end
+			return d, "no local file"
+		elseif kd == "a" and Env.Request then return BIN.download(val) end
+		return nil, "not a file reference"
+	end
+	function BIN.slot() local t0 = os.clock() while BIN.active >= 3 and os.clock() - t0 < 60 do task.wait(0.1) end BIN.active += 1 end -- at most 3 hash / download / upload jobs at a time
+	function BIN.free() BIN.active = math.max(BIN.active - 1, 0) end
+	function BIN.upload(bk, rec, data) -- one upload per content id and session; a failed one drops the record so the reference is prepared again later
+		local h = rec.h
+		if BIN.Up[h] == true or BIN.Up[h] == "busy" then return end
+		BIN.Up[h] = "busy"
+		task.spawn(function()
+			BIN.slot()
+			local ok, done, rsn = pcall(blob_upload, h, rec.path, data)
+			BIN.free()
+			if ok and done then BIN.Up[h] = true; X.Stats.binUp += 1
+			else BIN.Up[h] = nil; BIN.Out[bk] = os.clock(); X.Stats.binFail += 1; X.Last["bin:" .. h] = (ok and tostring(rsn or "upload incomplete") or tostring(done)):sub(1, 120) end
+		end)
+	end
+	function BIN.prepare(kd, val, ct) -- yields; -> record {h, ext, kind, path} or nil. One owner per reference, the others wait for its result
+		local bk = BIN.key(kd, val)
+		local st = BIN.Out[bk]
+		if type(st) == "table" then return st end
+		if st == "busy" then
+			local t0 = os.clock()
+			while BIN.Out[bk] == "busy" and os.clock() - t0 < 90 and X.Running do task.wait(0.1) end
+			st = BIN.Out[bk]
+			return type(st) == "table" and st or nil
+		end
+		if type(st) == "number" and os.clock() - st < 300 then return nil end
+		if BIN.sent >= CFG.MaxBinSend then why("bin_send_cap"); return nil end
+		BIN.Out[bk] = "busy"
+		BIN.slot()
+		local ok, rec, data, err = pcall(function()
+			local d, e = BIN.bytes(kd, val)
+			if not d then return nil, nil, e end
+			if #d < 16 or #d > CFG.MaxBinFile then return nil, nil, "size" end
+			local kind, ext = BIN.sniff(d)
+			if not BIN.kind_ok(ct, kind) then return nil, nil, "format " .. tostring(kind) end
+			local h = bytes_id(d)
+			local nm
+			return {h = h, ext = ext, kind = kind, path = "CrossClientVfx/b-" .. h .. ext}, d
+		end)
+		BIN.free()
+		if ok and rec then
+			BIN.Out[bk] = rec; BIN.sent += 1
+			BIN.upload(bk, rec, data)
+			return rec
+		end
+		BIN.Out[bk] = os.clock(); X.Stats.binUnavail += 1; why("bin_unavailable")
+		X.Last["bin:" .. bk] = tostring(ok and err or rec):sub(1, 100)
+		return nil
+	end
+	function BIN.out(kd, val) -- sender, fx nodes, never yields: the content id of this reference's binary when it is known; a first sight starts preparing it (that event carries the reference only)
+		if not (BASE and X.Running) then return nil end
+		local st = BIN.Out[BIN.key(kd, val)]
+		if type(st) == "table" then return st.h end
+		if st == nil or (type(st) == "number" and os.clock() - st >= 300) then task.spawn(BIN.prepare, kd, val, nil) end
+		return nil
+	end
+	function BIN.attach(list, maxWait) -- sender, manifests: sets e.h on every entry whose file could be read / downloaded; waits at most CFG.BinPrepWait s, the rest keeps preparing in the background; -> entries still pending
+		if not (BASE and X.Running) then return 0 end
+		local jobs = {}
+		for _, e in ipairs(list) do
+			if not e.h and (e.kd == "k" or e.kd == "a") then
+				local val = e.kd == "k" and e.o or e.a
+				if val then
+					local bk = BIN.key(e.kd, val)
+					local st = BIN.Out[bk]
+					if type(st) == "table" then e.h = st.h
+					elseif st == nil or st == "busy" or (type(st) == "number" and os.clock() - st >= 300) then
+						if st ~= "busy" then task.spawn(BIN.prepare, e.kd, val, e.ct) end
+						jobs[#jobs + 1] = {e, bk}
+					end
+				end
+			end
+		end
+		local t0 = os.clock()
+		while true do
+			local left = 0
+			for _, j in ipairs(jobs) do
+				local st = BIN.Out[j[2]]
+				if type(st) == "table" then j[1].h = st.h elseif st == "busy" then left += 1 end
+			end
+			if left == 0 or os.clock() - t0 >= (maxWait or CFG.BinPrepWait) or not X.Running then return left end
+			task.wait(0.1)
+		end
+	end
+	function BIN.have(h) -- receiver, no network: memory, then the disk cache of an earlier session -> record {c = custom asset content, path, ext, kind} or nil
+		local r = BIN.Rec[h]
+		if r then return r end
+		local want = tonumber(h:match("^(%x+)%-"), 16)
+		if not (want and getcustomasset and readfile) then return nil end
+		for _, ext in ipairs(BIN.exts) do
+			local p = "CrossClientVfx/b-" .. h .. ext
+			if BIN.has_file(p) then
+				local d = read_file(p)
+				local kind = d and #d == want and BIN.sniff(d)
+				if kind then
+					local okC, c = pcall(getcustomasset, p)
+					if okC and c then r = {c = c, path = p, ext = ext, kind = kind}; BIN.Rec[h] = r; BIN.Cont[c] = true; return r end
+				end
+			end
+		end
+		return nil
+	end
+	function BIN.get(h, force) -- yields; one download per content id, concurrent callers wait for it -> record or nil (not on the Worker within CFG.BinWait, wrong format, not loadable as a custom asset)
+		local r = BIN.have(h)
+		if r then return r end
+		local st = BIN.Dl[h]
+		if st == "busy" then
+			local t0 = os.clock()
+			while BIN.Dl[h] == "busy" and os.clock() - t0 < CFG.BinWait + 70 and X.Running do task.wait(0.1) end
+			return BIN.Rec[h]
+		end
+		if type(st) == "number" and not force and os.clock() - st < 20 then return nil end -- a failed download is retried after 20 s (force: a manifest that names this file again, or a late retry)
+		local want = tonumber(h:match("^(%x+)%-"), 16)
+		if not (BASE and want and want >= 16 and want <= CFG.MaxBinFile) then return nil end
+		BIN.Dl[h] = "busy"
+		if not (writefile and isfile and getcustomasset) then BIN.Dl[h] = os.clock(); return nil end
+		BIN.slot()
+		pcall(function()
+			pcall(function() if isfolder and makefolder and not isfolder("CrossClientVfx") then makefolder("CrossClientVfx") end end)
+			local deadline, body = os.clock() + CFG.BinWait, nil
+			while os.clock() < deadline and X.Running do
+				local res = request("GET", "/vfx/blob?h=" .. h)
+				if res and res.StatusCode == 200 and type(res.Body) == "string" then body = res.Body; break end
+				if res and res.StatusCode ~= 404 and res.StatusCode ~= 429 and res.StatusCode < 500 then break end -- 404: the sender's upload is still running
+				task.wait(res and res.StatusCode == 429 and 2 or 0.8)
+			end
+			if not body then return end
+			if #body ~= want then why("bin_bad"); return end
+			local kind, ext = BIN.sniff(body)
+			if not kind or kind == "model" then why("bin_format"); X.Stats.binUnavail += 1; return end
+			if bytes_id(body) ~= h then why("bin_corrupt"); return end
+			local p = "CrossClientVfx/b-" .. h .. ext
+			if not pcall(writefile, p, body) then return end
+			local okC, c = pcall(getcustomasset, p)
+			if not (okC and c) then why("bin_register"); X.Stats.binUnavail += 1; return end
+			BIN.Rec[h] = {c = c, path = p, ext = ext, kind = kind}; BIN.Cont[c] = true
+			X.Stats.binDown += 1; X.Stats.binBytes += #body
+		end)
+		BIN.free()
+		if BIN.Rec[h] then BIN.Dl[h] = nil else BIN.Dl[h] = os.clock() end
+		return BIN.Rec[h]
+	end
+	function BIN.want(h, kd, val) -- receiver, fx nodes: fetch in the background so the next use has the file
+		if BIN.Rec[h] or BIN.Dl[h] == "busy" then return end
+		task.spawn(function() if BIN.get(h) then BIN.AssetBin[BIN.key(kd, val)] = h end end)
+	end
+	function BIN.set(inst, prop, content) -- plain write; then the executor's hidden-property write; for meshes ApplyMesh from a MeshPart created out of the same file
+		if pcall(function() inst[prop] = content end) then return true end
+		if sethiddenproperty and pcall(sethiddenproperty, inst, prop, content) then return true end
+		if prop == "MeshId" and inst:IsA("MeshPart") then
+			return (pcall(function()
+				local sz, cf = inst.Size, inst.CFrame
+				local mp = InsertService:CreateMeshPartAsync(content, Enum.CollisionFidelity.Box, Enum.RenderFidelity.Automatic)
+				inst:ApplyMesh(mp); mp:Destroy()
+				inst.Size, inst.CFrame = sz, cf
+			end))
+		end
+		return false
+	end
+	BIN.Wait, BIN.waitN = {}, 0 -- reference -> instances that still wait for its file
+	function BIN.prop_ok(cls, prop) -- only properties the manifest scanner itself reads can be written from a manifest (the wire never names an arbitrary property)
+		local l = BIN.Props and (BIN.Props[cls] or (cls:sub(-9) == "Operation" and BIN.Props.PartOperation))
+		if not l then return false end
+		for _, pr in ipairs(l) do if pr[1] == prop then return true end end
+		return false
+	end
+	function BIN.surface(inst, prop, content) -- PBR maps: the transferred file stays only when the engine can fetch it, otherwise the original reference is written back (no failed SurfaceAppearance map is left behind)
+		local CP = game:GetService("ContentProvider")
+		local okO, orig = pcall(function() return inst[prop] end)
+		if not okO and gethiddenproperty then okO, orig = pcall(gethiddenproperty, inst, prop) end
+		if okO and orig == content then return true end
+		if not BIN.set(inst, prop, content) then return false end
+		pcall(CP.PreloadAsync, CP, {content})
+		local okS, st = pcall(function() return CP:GetAssetFetchStatus(content) end)
+		if okS and (st == Enum.AssetFetchStatus.Failure or st == Enum.AssetFetchStatus.TimedOut) then
+			if okO and orig ~= nil then BIN.set(inst, prop, orig) end
+			return false
+		end
+		return true
+	end
+	function BIN.apply(inst, prop, content) -- one instance property; the outcome is counted
+		if inst:IsA("SurfaceAppearance") or inst:IsA("MaterialVariant") then
+			task.spawn(function()
+				local ok, good = pcall(BIN.surface, inst, prop, content)
+				if ok and good then X.Stats.binApplied += 1 else X.Stats.binFail += 1; why("bin_surface_unloadable") end
+			end)
+			return
+		end
+		if BIN.set(inst, prop, content) then X.Stats.binApplied += 1 else X.Stats.binFail += 1; why("bin_set_" .. prop:sub(1, 20)) end
+	end
+	function BIN.defer(kd, val, inst, prop) -- receiver, fx node built without its file: the instance waits for the reference; BIN.recv / BIN.flush_wait swaps the file in when it arrives
+		local k = BIN.key(kd, val)
+		local h = BIN.AssetBin[k]
+		if h and MH_OK(h) then -- the file of this reference is already known: fetch it for this instance
+			task.spawn(function() local rec = BIN.get(h); if rec and inst.Parent then BIN.apply(inst, prop, rec.c) end end)
+			return
+		end
+		local l = BIN.Wait[k]
+		if not l then
+			if BIN.waitN >= 200 then
+				local now = os.clock()
+				for kk, ll in pairs(BIN.Wait) do if now - ll.t > 120 then BIN.Wait[kk] = nil; BIN.waitN -= 1 end end
+				if BIN.waitN >= 200 then why("bin_wait_cap"); return end
+			end
+			l = {t = os.clock()}; BIN.Wait[k] = l; BIN.waitN += 1
+		end
+		if #l < 64 then l[#l + 1] = {inst, prop} end
+	end
+	function BIN.flush_wait(kd, val, content)
+		local k = BIN.key(kd, val)
+		local l = BIN.Wait[k]
+		if not l then return end
+		BIN.Wait[k] = nil; BIN.waitN = math.max(BIN.waitN - 1, 0)
+		for _, w in ipairs(l) do if w[1].Parent then BIN.apply(w[1], w[2], content) end end
+	end
+	function BIN.index(root, src) -- manifest path scheme ("src/Class:Name#n/...", names cut at 40 characters, paths at their last 256) -> Instance, for the live-copy form and the whole-file (holder) form
+		local map = {}
+		local rseg = root.ClassName .. ":" .. (root.Name:sub(1, 40):gsub("[/#]", "_")) .. "#1"
+		local function put(p, inst) if #p > 256 then p = p:sub(-256) end map[p] = inst end
+		local n, stack, sp = 0, {{root, ""}}, 1
+		while sp > 0 do
+			local ent = stack[sp]; stack[sp] = nil; sp -= 1
+			local inst, rel = ent[1], ent[2]
+			n += 1
+			if n > CFG.MaxScan then why("bin_index_cap"); break end
+			put(src .. rel, inst); put(src .. "/" .. rseg .. rel, inst)
+			local cnt = {}
+			for _, ch in ipairs(inst:GetChildren()) do
+				local k = ch.ClassName .. ":" .. (ch.Name:sub(1, 40):gsub("[/#]", "_"))
+				cnt[k] = (cnt[k] or 0) + 1
+				sp += 1; stack[sp] = {ch, rel .. "/" .. k .. "#" .. cnt[k]}
+			end
+		end
+		return map
+	end
+	function BIN.apply_root(root, src, items, cache) -- items: {cls, prop, path, h}; an instance the receiver does not have (sanitized away) is skipped, a property the scanner does not read is never written, the class must match (a map is never applied to the wrong instance)
+		local map = cache and cache.map
+		if not map then
+			local ok, m = pcall(BIN.index, root, src)
+			if not ok then why("bin_index_failed"); return end
+			map = m; if cache then cache.map = m end
+		end
+		for _, it in ipairs(items) do
+			local rec = BIN.Rec[it.h]
+			local inst = rec and map[it.path]
+			if inst and inst.ClassName == it.cls and BIN.prop_ok(it.cls, it.prop) then BIN.apply(inst, it.prop, rec.c) end
+		end
+	end
+	function BIN.recv(ref, src, parts, cn, u) -- thread: a complete manifest arrived; every referenced binary is downloaded once (in parallel, 3 at a time) and registered, then swapped onto the model copy named by ref (the uses are kept for copies built later) and onto loose fx instances that wait for the reference (BIN.defer). A file the sender is still uploading is retried
+		if type(src) ~= "string" or #src < 1 or #src > 64 then src = nil end
+		local byH, order = {}, {}
+		for i = 1, cn do
+			for _, a in ipairs(type(parts[i]) == "table" and parts[i] or {}) do
+				if type(a) == "table" and MH_OK(a.h) and (a.kd == "k" or a.kd == "a") and type(a.u) == "table" then
+					local g = byH[a.h]
+					if not g and #order < CFG.MaxBinPerMan then g = {refs = {}, uses = {}}; byH[a.h] = g; order[#order + 1] = a.h end
+					if g then
+						local v = a.kd == "k" and a.o or a.a
+						if type(v) == "string" and #v <= 200 then g.refs[#g.refs + 1] = {a.kd, v} end
+						for _, x in ipairs(a.u) do
+							if type(x) == "table" and type(x[1]) == "string" and type(x[2]) == "string" and type(x[3]) == "string" then g.uses[#g.uses + 1] = {cls = x[1], prop = x[2], path = x[3], h = a.h} end
+						end
+					else why("bin_man_cap") end
+				end
+			end
+		end
+		if #order == 0 then return end
+		local function register(h, rec) -- the file is known now: references resolve to it, waiting fx instances get it, later copies of the model are patched from it
+			local g = byH[h]
+			for _, r in ipairs(g.refs) do
+				BIN.AssetBin[BIN.key(r[1], r[2])] = h
+				if r[1] == "k" and KEY_OK(r[2]) and not X.Content[r[2]] then X.Content[r[2]] = rec.c; Paths[r[2]] = rec.path end -- the key now resolves without the repo
+				BIN.flush_wait(r[1], r[2], rec.c)
+			end
+			if src then
+				local mb = BIN.ModBin[src]
+				if not mb then
+					BIN.modN += 1
+					if BIN.modN > 64 then BIN.ModBin, BIN.modN = {}, 1 end
+					mb = {items = {}, n = 0}; BIN.ModBin[src] = mb
+				end
+				for _, it in ipairs(g.uses) do
+					local k = it.path .. "|" .. it.prop
+					if mb.items[k] == nil then if mb.n >= 3000 then break end mb.n += 1 end
+					mb.items[k] = it
+				end
+			end
+		end
+		local cache = {}
+		local function apply_live(items) -- the model copy named by ref; loose fx copies get their files through their fx nodes
+			if not (src and #items > 0) then return end
+			local t0, lv = os.clock(), nil
+			repeat
+				lv = X.Live[ref]
+				if lv and lv.root then break end
+				task.wait(0.25)
+			until os.clock() - t0 > 12 or not X.Running
+			lv = X.Live[ref]
+			if lv and lv.root and lv.u == u then BIN.apply_root(lv.root, src, items, cache) end
+		end
+		for _, h in ipairs(order) do
+			task.spawn(function()
+				local rec = BIN.get(h, true)
+				if rec then register(h, rec); apply_live(byH[h].uses); return end
+				for _, d in ipairs({4, 8, 15, 30}) do -- the sender's upload is not complete yet (or the Worker was busy): look again
+					task.wait(d)
+					if not X.Running then return end
+					rec = BIN.get(h, true)
+					if rec then register(h, rec); apply_live(byH[h].uses); return end
+				end
+				why("bin_late_gave_up")
+			end)
+		end
+	end
+	function BIN.patch(root, src) -- receiver, a model copy was just built: put the binaries that are already here on it
+		local mb = BIN.ModBin[src]
+		if not mb then return end
+		local items = {}
+		for _, it in pairs(mb.items) do if BIN.Rec[it.h] then items[#items + 1] = it end end
+		if #items == 0 then return end
+		task.spawn(function() task.wait(); if root.Parent then BIN.apply_root(root, src, items) end end)
+	end
+	function BIN.late(e, inst, name) -- receiver, fx node: this use fell back to the id / key because the binary was not here yet; swap it in once it arrives
+		local h = e[3]
+		if not MH_OK(h) or BIN.Rec[h] then return end
+		task.spawn(function()
+			pcall(function()
+				local rec = BIN.get(h)
+				if not rec then return end
+				BIN.AssetBin[BIN.key(e[1], e[2])] = h
+				if inst.Parent then BIN.apply(inst, name, rec.c) end
+			end)
+		end)
+	end
+	function X.BinContent(h) local r = MH_OK(h) and BIN.have(h) or nil return r and r.c or nil end -- custom asset content of a transferred binary (nil = not on this device)
+
+	-- ===== RBXM asset manifest: every mesh / image / VFX asset reference of a loaded model =====
+	-- Read from the real instances, never from names or a hand-kept id list: (1) the complete file hierarchy when a template is built (before sanitize destroys anything),
+	-- (2) the live copy once a module uses it (after its descendants settled, plus a short watch for late additions), (3) loose fx roots when a copy no longer matches its template.
+	-- Sent as "am" events (chunked like fx parts). One entry = one asset reference (category, kind, id, original ContentId) plus every instance that uses it (class, property, path).
+	-- The Worker checks each entry on its own, stores the manifest content-addressed (GET /vfx/manifest?mi=) and relays it; receivers preload the ids.
+	local MAN_PROPS = {
+		MeshPart = {{"MeshId", "mesh"}, {"TextureID", "texture"}},
+		SpecialMesh = {{"MeshId", "mesh"}, {"TextureId", "texture"}},
+		PartOperation = {{"AssetId", "mesh"}, {"TextureID", "texture"}}, -- UnionOperation / NegateOperation / IntersectOperation; AssetId is a hidden property (read through gethiddenproperty when the plain read fails)
+		SurfaceAppearance = {{"ColorMap", "surface"}, {"NormalMap", "surface"}, {"MetalnessMap", "surface"}, {"RoughnessMap", "surface"}, {"TexturePack", "surface"}},
+		MaterialVariant = {{"ColorMap", "surface"}, {"NormalMap", "surface"}, {"MetalnessMap", "surface"}, {"RoughnessMap", "surface"}},
+		Decal = {{"Texture", "decal"}}, Texture = {{"Texture", "texture"}},
+		ParticleEmitter = {{"Texture", "vfx"}}, Beam = {{"Texture", "vfx"}}, Trail = {{"Texture", "vfx"}},
+		ImageLabel = {{"Image", "image"}}, ImageButton = {{"Image", "image"}, {"HoverImage", "image"}, {"PressedImage", "image"}}, ImageHandleAdornment = {{"Image", "image"}},
+		Sky = {{"SkyboxBk", "sky"}, {"SkyboxDn", "sky"}, {"SkyboxFt", "sky"}, {"SkyboxLf", "sky"}, {"SkyboxRt", "sky"}, {"SkyboxUp", "sky"}, {"SunTextureId", "sky"}, {"MoonTextureId", "sky"}},
+		Shirt = {{"ShirtTemplate", "clothing"}}, Pants = {{"PantsTemplate", "clothing"}}, ShirtGraphic = {{"Graphic", "clothing"}},
+		CharacterMesh = {{"MeshId", "mesh"}, {"BaseTextureId", "texture"}, {"OverlayTextureId", "texture"}},
+		WrapLayer = {{"CageMeshId", "mesh"}, {"ReferenceMeshId", "mesh"}}, WrapTarget = {{"CageMeshId", "mesh"}},
+		Tool = {{"TextureId", "image"}},
+	}
+	BIN.Props = MAN_PROPS
+	local MAN_USES = 32 -- instance references per wire entry (the Worker enforces the same cap): more uses of one asset continue in further entries, none is dropped
+	local ManSent, ManIn, Preloaded, preloadN = {}, {}, {}, 0 -- manifest id -> os.clock() when sent | incoming parts | ids already preloaded
+	X.Manifests = {} -- manifest id -> {src, ref, entries, uses, parts, done, got, error}: what this client sent and what the Worker answered
+	local function man_id(d) -- canonical asset id: digits only, no leading zeros, at most 16 digits
+		if type(d) ~= "string" then return nil end
+		d = d:gsub("^0+", "")
+		if d == "" or #d > 16 then return nil end
+		return d
+	end
+	local function man_classify(s) -- ContentId string -> {kd, a, o} or nil. kd: a = asset id, v = asset version id, t = rbxthumb id, k = registered file key, b = rbxasset:// built-in. Anything else (plain numbers, names, foreign URLs) is ignored
+		if type(s) ~= "string" then return nil end
+		local t = s:match("^%s*(.-)%s*$")
+		if t == "" or #t > 200 then return nil end
+		local key = X.KeyByContent[t]
+		if key and KEY_OK(key) then return {kd = "k", o = key} end -- getcustomasset content is local to this client: the file key travels instead
+		local low = t:lower()
+		local id = t:match("^rbxassetid://(%d+)$")
+		if id then id = man_id(id); return id and {kd = "a", a = id, o = t} or nil end
+		if low:sub(1, 11) == "rbxthumb://" then local i = man_id(low:match("[:&]id=(%d+)")); return i and {kd = "t", a = i, o = t} or nil end
+		local host = low:match("^https?://([%w%.%-]+)")
+		if host then
+			if host ~= "roblox.com" and host:sub(-11) ~= ".roblox.com" then return nil end
+			local i = man_id(low:match("[?&]id=(%d+)")) or man_id(low:match("/library/(%d+)"))
+			if i then return {kd = "a", a = i, o = t} end
+			local v = man_id(low:match("[?&]assetversionid=(%d+)"))
+			return v and {kd = "v", a = v, o = t} or nil
+		end
+		if low:sub(1, 11) == "rbxasset://" and #t <= 120 and not t:find("..", 1, true) then
+			if builtin_rbx(t) then return {kd = "b", o = t} end
+		end
+		return nil
+	end
+	local function man_read(inst, prop) -- plain read first; hidden / unreadable properties through gethiddenproperty when this executor has it
+		local ok, v = pcall(function() return inst[prop] end)
+		if ok and type(v) == "string" and v ~= "" then return v end
+		if not ok and gethiddenproperty then
+			local ok2, v2 = pcall(gethiddenproperty, inst, prop)
+			if ok2 and type(v2) == "string" and v2 ~= "" then return v2 end
+		end
+		return nil
+	end
+	-- man_scan(root, src, seen) -> entries, nodes, truncated. Walks root and EVERY descendant (iterative, any depth, no early exit); one unreadable property never stops the walk.
+	-- seen = set of use keys already reported for this root: marked here, so a later scan with the same set returns only what is new.
+	local function man_scan(root, src, seen)
+		local by, list, nodes, trunc = {}, {}, 0, false
+		local stack, sp = {{root, src}}, 1
+		while sp > 0 do
+			local ent = stack[sp]; stack[sp] = nil; sp -= 1
+			local inst, path = ent[1], ent[2]
+			nodes += 1
+			if nodes > CFG.MaxScan then trunc = true; why("manifest_scan_cap"); break end
+			local cls = inst.ClassName
+			local props = MAN_PROPS[cls] or (cls:sub(-9) == "Operation" and MAN_PROPS.PartOperation) or nil
+			if props then
+				for _, pr in ipairs(props) do
+					local c = man_classify(man_read(inst, pr[1]))
+					if c then
+						local uk = pr[2] .. "|" .. (c.a or "") .. "|" .. c.o .. "|" .. pr[1] .. "|" .. path
+						if not seen[uk] then
+							seen[uk] = true
+							local ek = pr[2] .. "|" .. c.kd .. "|" .. (c.a or "") .. "|" .. c.o
+							local e = by[ek]
+							if not e then e = {ek = ek, a = c.a, kd = c.kd, o = c.o, ct = pr[2], us = {}}; by[ek] = e; list[#list + 1] = e end
+							e.us[#e.us + 1] = {cls, pr[1], path:sub(-256)}
+						end
+					end
+				end
+			end
+			local okC, kids = pcall(inst.GetChildren, inst)
+			if okC then
+				local cnt, paths = {}, {}
+				for i, ch in ipairs(kids) do
+					local k = ch.ClassName .. ":" .. (ch.Name:sub(1, 40):gsub("[/#]", "_"))
+					cnt[k] = (cnt[k] or 0) + 1
+					paths[i] = path .. "/" .. k .. "#" .. cnt[k] -- same "Class:Name#ordinal" scheme as pathmap: duplicate names never collide
+				end
+				for i = #kids, 1, -1 do sp += 1; stack[sp] = {kids[i], paths[i]} end
+			end
+		end
+		return list, nodes, trunc
+	end
+	local function man_cover(list) local s = {} for _, e in ipairs(list) do s[e.ek] = true end return s end
+	local function man_wire(list) -- entries -> wire entries (uses split MAN_USES per entry), canonical signature string, use count
+		table.sort(list, function(x, y) return x.ek < y.ek end)
+		local out, sig, uses = {}, {}, 0
+		for _, e in ipairs(list) do
+			table.sort(e.us, function(x, y) if x[3] ~= y[3] then return x[3] < y[3] end return x[2] < y[2] end)
+			sig[#sig + 1] = e.h and (e.ek .. "|" .. e.h) or e.ek -- the file's content id is part of the manifest identity
+			for i = 1, #e.us, MAN_USES do
+				local u = {}
+				for j = i, math.min(i + MAN_USES - 1, #e.us) do
+					local x = e.us[j]
+					u[#u + 1] = {x[1], x[2], x[3]}
+					sig[#sig + 1] = x[1] .. "|" .. x[2] .. "|" .. x[3]
+					uses += 1
+				end
+				local w = {kd = e.kd, ct = e.ct, u = u}
+				if e.a then w.a = e.a end
+				if e.h then w.h = e.h end
+				if not (e.kd == "a" and e.o == "rbxassetid://" .. e.a) then w.o = e.o end -- the original ContentId only when it is not simply rbxassetid://<id>
+				out[#out + 1] = w
+			end
+		end
+		return out, table.concat(sig, "\n"), uses
+	end
+	local man_send
+	man_send = function(src, list, ref, again) -- one manifest = one id (content hash of every reference + user): the same manifest is sent once per session unless the Worker never confirmed it
+		if #list == 0 then return nil end
+		if #list > CFG.MaxManifestEntries then why("manifest_cap"); X.Stats.truncated += 1; list = table.move(list, 1, CFG.MaxManifestEntries, 1, {}) end
+		local pend = BIN.attach and BIN.attach(list) or 0 -- mesh / image files first: entries whose file is ready carry its content id (h); a pending one goes out as the reference only and the manifest is sent again once its file is up
+		if pend > 0 and not again then
+			task.spawn(function()
+				local t0 = os.clock()
+				while os.clock() - t0 < 120 and X.Running do if BIN.attach(list) == 0 then break end task.wait(0.25) end
+				if X.Running then pcall(man_send, src, list, ref, true) end
+			end)
+		end
+		local out, sig, uses = man_wire(list)
+		local mi = bytes_id(sig) -- may yield: the check-and-claim below does not
+		local prev, rec = ManSent[mi], X.Manifests[mi]
+		if prev and ((rec and rec.done) or os.clock() - prev < 60) then X.Stats.manifestsDup += 1; return mi end
+		ManSent[mi] = os.clock()
+		rec = {src = src, ref = ref, entries = #out, uses = uses, at = os.clock()}
+		X.Manifests[mi] = rec
+		local parts = 0
+		chunks(out, function(part, off, ci, cn)
+			parts += 1
+			if not emit({k = "am", ref = ref, mi = mi, src = src:sub(1, 64), as = part, ci = ci, cn = cn, tn = #out}) then ManSent[mi] = nil end
+		end)
+		rec.parts = parts
+		X.Stats.manifestsOut += 1; X.Stats.manifestParts += parts; X.Stats.assetsOut += uses
+		return mi
+	end
+	function X.ManAck(dd) -- called by post() with every decoded Worker answer: per-manifest storage results + entry counts, matched to X.Manifests by manifest id
+		if type(dd.assets) == "table" and (tonumber(dd.assets.rejected) or 0) > 0 then X.Stats.assetsRejected += dd.assets.rejected; why("asset_entries_rejected") end
+		for _, m in ipairs(type(dd.manifests) == "table" and dd.manifests or {}) do
+			local r = type(m) == "table" and type(m.mi) == "string" and X.Manifests[m.mi]
+			if r then
+				if m.ok == true then r.done = r.done or m.done == true; r.got = math.max(r.got or 0, tonumber(m.got) or 0)
+				else r.error = tostring(m.err or "store"):sub(1, 40); ManSent[m.mi] = nil end -- not stored: the next use sends it again
+			end
+		end
+	end
+	function X.ManReset() ManSent, ManIn = {}, {}; X.Manifests = {} end
+	local function man_use_model(inst, key, ref, t) -- thread: runs when a registered model is published (= used)
+		local src = (key:gsub("@.*$", ""))
+		local waited = 0
+		while X.ModelsLoading and X.ModelsLoading() and waited < 3 do task.wait(0.05); waited += 0.05 end -- a template still being built has no manifest yet
+		local prev = -1
+		for _ = 1, CFG.ManSettle do -- the copy is complete once its descendant count stops changing (bounded)
+			local ok, n = pcall(function() return #inst:GetDescendants() end)
+			if not ok then return end
+			if n == prev then break end
+			prev = n; task.wait(0.1)
+		end
+		if not X.Running then return end
+		if t and t.man and #t.man > 0 then pcall(man_send, src, t.man, ref) end -- the complete file, whatever part of it this copy kept
+		local seen = {}
+		local function live() -- the copy itself: references the file's own manifest does not cover (instances / ids a module added or swapped)
+			local list = man_scan(inst, src, seen)
+			if t and t.cover then local keep = {} for _, e in ipairs(list) do if not t.cover[e.ek] then keep[#keep + 1] = e end end list = keep end
+			if #list > 0 then man_send(src, list, ref) end
+		end
+		local okL, errL = pcall(live)
+		if not okL then why("manifest_live_failed"); X.Last.manifest = tostring(errL):sub(1, 100) end
+		local t0, dirty, conn = os.clock(), false, nil
+		conn = inst.DescendantAdded:Connect(function() -- late additions: one debounced delta scan per burst, only inside the watch window (no loop, no per-frame work)
+			if dirty or not X.Running or os.clock() - t0 > CFG.ManWatch then return end
+			dirty = true
+			task.delay(0.3, function() dirty = false; if X.Running then pcall(live) end end)
+		end)
+		task.delay(CFG.ManWatch + 0.5, function() conn:Disconnect() end)
+	end
+	man_loose = function(roots, ref) -- fx fallback: copies that no longer match a template are published as loose parts, their references still travel whole
+		for _, r in ipairs(roots) do
+			local nm = r.Name:sub(1, 64)
+			local ok, list = pcall(man_scan, r, nm, {})
+			if ok then if #list > 0 then pcall(man_send, nm, list, ref) end else why("manifest_scan_failed") end
+		end
+	end
+	man_prewarm = function(roots) -- loose fx roots, before their nodes are built: references that need a file on the receiver (registered keys, PBR maps) are prepared first (BIN.attach waits at most CFG.BinPrepWait s), so the first fx event already carries the content id
+		if not (BASE and X.Running and BIN.attach) then return end
+		local need = {}
+		for _, r in ipairs(roots) do
+			local ok, list = pcall(man_scan, r, r.Name:sub(1, 64), {})
+			if ok then for _, e in ipairs(list) do if e.kd == "k" or (e.kd == "a" and e.ct == "surface") then need[#need + 1] = e end end end
+		end
+		if #need > 0 then BIN.attach(need, 0.4) end -- the VFX never waits for a file: a pending one goes out later through the re-sent manifest
+	end
+	local ContentProvider = game:GetService("ContentProvider")
+	man_apply = function(ev, latency, u) -- receiver: collect the parts, then preload every asset id (numeric ids only, the wire never supplies a URL)
+		local mi, cn, ci = ev.mi, tonumber(ev.cn), tonumber(ev.ci)
+		if type(mi) ~= "string" or not cn or not ci or cn < 1 or cn > CFG.MaxChunks or ci < 1 or ci > cn or type(ev.as) ~= "table" then why("bad_manifest"); return end
+		local now, nIn = os.clock(), 0
+		for k, v in pairs(ManIn) do if now - v.at > 30 then ManIn[k] = nil else nIn += 1 end end
+		local key = u .. ":" .. mi
+		local m = ManIn[key]
+		if not m then
+			if nIn >= 64 then why("manifest_in_cap"); return end
+			m = {at = now, cn = cn, parts = {}, got = 0}; ManIn[key] = m
+		end
+		if m.cn ~= cn or m.parts[ci] then return end
+		m.parts[ci] = ev.as; m.got += 1
+		if m.got < m.cn then return end
+		ManIn[key] = nil
+		X.Stats.manifestsIn += 1
+		if BIN.recv then task.spawn(BIN.recv, ev.ref, ev.src, m.parts, m.cn, u) end -- files first: entries with a content id (h) are downloaded from the Worker and applied, Roblox never needs to deliver them
+		local ids = {}
+		for i = 1, m.cn do
+			for _, a in ipairs(m.parts[i]) do
+				if type(a) == "table" and a.kd == "a" and type(a.a) == "string" and #a.a <= 16 and a.a:match("^%d+$") and not MH_OK(a.h) and not Preloaded[a.a] then
+					if #ids >= CFG.MaxPreload then break end
+					Preloaded[a.a] = true; preloadN += 1; ids[#ids + 1] = "rbxassetid://" .. a.a
+				end
+			end
+		end
+		if preloadN > 4000 then Preloaded, preloadN = {}, 0 end
+		if #ids == 0 then return end
+		X.Stats.assetsPreloaded += #ids
+		task.spawn(function()
+			for i = 1, #ids, 40 do
+				if not X.Running then return end
+				pcall(ContentProvider.PreloadAsync, ContentProvider, table.move(ids, i, math.min(i + 39, #ids), 1, {}))
+			end
+		end)
+	end
 	local function build_template(tkey, content, path, variant) -- custom asset / rbxassetid -> sanitized, script-free, indexed template under tkey (errors on failure)
 		local objs
 		local okG = pcall(function() objs = game:GetObjects(content) end)
@@ -48913,6 +49598,8 @@ return function(Env, R)
 		if not (okG and objs[1]) then error("executor could not load the model (GetObjects / LoadLocalAsset)") end
 		local holder = Instance.new("Model"); holder.Name = tkey -- every top-level object goes through the same policy; nothing is ever parented into the world before sanitize ran, so embedded scripts cannot start
 		for _, o in ipairs(objs) do if typeof(o) == "Instance" then o.Parent = holder end end
+		local manList -- the complete loaded file (every class, Guis / Accessories / values included), read BEFORE sanitize destroys anything
+		if not variant then local okM, l = pcall(man_scan, holder, (tkey:gsub("@.*$", "")), {}); if okM then manList = l else why("manifest_scan_failed") end end
 		local n = sanitize(holder)
 		if n == 0 then error("model holds nothing eligible") end
 		if n > CFG.MaxModelNodes then error("model too large (" .. n .. " nodes, cap " .. CFG.MaxModelNodes .. ")") end
@@ -48931,7 +49618,7 @@ return function(Env, R)
 		data = nil
 		local c, total = counts_of(root)
 		local s = sig_str(c)
-		local t = {root = root, sig = s, sg = sig_hash(s), idx = idx, par = par, list = list, n = #list + 1, scale = sc, cnt = c, total = total, mh = mh, path = path, key = tkey, variant = variant or nil}
+		local t = {root = root, sig = s, sg = sig_hash(s), idx = idx, par = par, list = list, n = #list + 1, scale = sc, cnt = c, total = total, mh = mh, path = path, key = tkey, variant = variant or nil, man = manList, cover = manList and man_cover(manList) or nil}
 		Tpl[tkey] = t
 		if not variant then Sigs[s] = tkey end
 		if mh and not ByHash[mh] then ByHash[mh] = tkey end
@@ -49023,6 +49710,31 @@ return function(Env, R)
 		end
 		return best
 	end
+	local Disc, discN = {}, 0
+	discover_model = function(inst) -- a Workspace model that matches no registered template: its source file is looked up by name (a registered file of that name, then the main script's Content folders / the shared repo); it is published as a model only when the loaded template's structure matches this copy, otherwise it stays an fx effect
+		if not (BASE and X.Running and inst:IsA("Model")) then return nil end
+		local nm = inst.Name
+		if #nm < 2 or #nm > 80 then return nil end
+		local lk = nm:lower()
+		local d = Disc[lk]
+		if d and os.clock() - d.at < 60 then return d.key and model_key(inst) or nil end
+		if not d then if discN >= 96 then why("discover_cap"); return nil end discN += 1 end
+		d = d or {}; d.at = os.clock(); d.key = nil; Disc[lk] = d
+		local cands, fk = {}, FileKey[lk .. ".rbxm"]
+		if fk then cands[#cands + 1] = fk end
+		local nk = norm_key(nm .. ".rbxm")
+		if KEY_OK(nk) and nk ~= fk then cands[#cands + 1] = nk end
+		for _, k in ipairs(cands) do
+			X.Quiet = true -- a miss is the normal case for ordinary models: no warning
+			local okL, t = pcall(X.LoadModel, k)
+			X.Quiet = false
+			if okL and t and t.root then
+				local mk = model_key(inst)
+				if mk then d.key = mk; return mk end
+			end
+		end
+		return nil
+	end
 	local function make_instance(key, scale, remote, mh) -- clone of the template, inert flags, node table in index order
 		local t = X.LoadModel(key, mh)
 		if not t then return nil end
@@ -49042,7 +49754,6 @@ return function(Env, R)
 		d = math.clamp(tonumber(d) or 0, 0, 5)
 		for _, x in ipairs(root:GetDescendants()) do
 			if x:IsA("ParticleEmitter") or x:IsA("Beam") or x:IsA("Trail") or x:IsA("Fire") or x:IsA("Smoke") or x:IsA("Sparkles") or x:IsA("Light") or x:IsA("Highlight") then pcall(function() x.Enabled = false end)
-			elseif x:IsA("Sound") then pcall(x.Stop, x)
 			elseif d > 0 and (x:IsA("BasePart") or x:IsA("Decal") or x:IsA("Texture")) then pcall(function() TS:Create(x, TweenInfo.new(d), {Transparency = 1}):Play() end) end
 		end
 		Debris:AddItem(root, d + 2) -- +2 s: particles already in flight finish
@@ -49096,6 +49807,7 @@ return function(Env, R)
 		Following[base] = f
 		if f.ap then follow_step(0) end -- snap onto the sender's character part before the first frame
 		root.Parent = get_folder()
+		if BIN.patch then pcall(BIN.patch, root, (key:gsub("@.*$", ""))) end -- transferred files that are already on this device go onto the new copy
 		Debris:AddItem(root, math.clamp(tonumber(ev.l) or CFG.DefaultLife, 0.1, CFG.MaxLife))
 		if not followConn then followConn = RS.Heartbeat:Connect(follow_step); conns[#conns + 1] = followConn end
 		X.Stats.modelsBuilt += 1
@@ -49199,8 +49911,8 @@ return function(Env, R)
 					if not (scaled and GEO[name]) then
 						local ok1, v = pcall(function() return d[name] end)
 						local ok2, tv = pcall(function() return td[name] end)
-						local e = ok1 and enc(v)
-						if e ~= nil and ok2 and not same(e, enc(tv)) then ch = ch or {}; ch[name] = e end
+							local e = ok1 and enc(v)
+							if e ~= nil and ok2 and not same(e, enc(tv)) then ch = ch or {}; ch[name] = e end
 					end
 				end
 				if ch then pp[#pp + 1] = {id, k, ch} end
@@ -49210,7 +49922,6 @@ return function(Env, R)
 		chunks(pp, function(part2) emit({k = "pp", m = part2}) end)
 		for k, d in pairs(matched) do -- from here on the sampler reports changes relative to the state just published
 			watch(d, id, k, ri)
-			if d:IsA("Sound") and d.IsPlaying then emit({k = "op", ref = id, i = k, o = "play", tp = r3(d.TimePosition)}) end
 		end
 		ri.conn = inst.AncestryChanged:Connect(function(_, p)
 			if p == nil then
@@ -49220,6 +49931,7 @@ return function(Env, R)
 			end
 		end)
 		X.Stats.modelsSent += 1
+		task.spawn(man_use_model, inst, key, id, t) -- manifest of the file + the live copy, off the publish path
 		return id
 	end
 	model_sample = function(list) -- root pivot (world, or relative to the character part) + scale, 10 Hz, only on change
@@ -49370,9 +50082,10 @@ return function(Env, R)
 		task.spawn(function() -- keep the downloaded model cache bounded: CFG.MaxBlobFiles files named m-<content id>.rbxm
 			pcall(function()
 				if not (listfiles and delfile and isfolder and isfolder("CrossClientVfx")) then return end
-				local files = {}
-				for _, f in ipairs(listfiles("CrossClientVfx")) do local nm = tostring(f):gsub("\\", "/"):match("[^/]+$") or ""; if nm:sub(1, 2) == "m-" then files[#files + 1] = f end end
+				local files, bfiles = {}, {}
+				for _, f in ipairs(listfiles("CrossClientVfx")) do local nm = tostring(f):gsub("\\", "/"):match("[^/]+$") or ""; if nm:sub(1, 2) == "m-" then files[#files + 1] = f elseif nm:sub(1, 2) == "b-" then bfiles[#bfiles + 1] = f end end
 				for i = 1, #files - CFG.MaxBlobFiles do pcall(delfile, files[i]) end
+				for i = 1, #bfiles - CFG.MaxBinCache do pcall(delfile, bfiles[i]) end -- transferred mesh / image files, named b-<content id><ext>
 			end)
 		end)
 		task.spawn(function() -- one-line startup status: every client logs in (the Worker decides publish vs receive-only), local roles are not awaited
@@ -49437,7 +50150,7 @@ return function(Env, R)
 		for _, ri in pairs(ModelRoots) do if ri.conn then pcall(function() ri.conn:Disconnect() end) end end
 		ModelRoots, Following, followConn = setmetatable({}, {__mode = "k"}), {}, nil
 		queues = {}
-		table.clear(Emits); MeshCache, meshN = {}, 0
+		table.clear(Emits); MeshCache, meshN = {}, 0; X.ManReset()
 		if folder then pcall(function() folder:Destroy() end); folder = nil end
 	end
 	function X.Diag()
@@ -49445,7 +50158,8 @@ return function(Env, R)
 			"local role ok (may send): " .. tostring(can(me)) .. "  token scope: " .. tostring(session.scope) .. "  room: " .. tostring(Env.Room), "login: " .. tostring(X.Last.login), "token: " .. tostring(session.token ~= nil) .. "  last transport error: " .. tostring(X.Last.rawErr), "publish: " .. tostring(X.Last["POST /vfx"]), "poll: " .. tostring(X.Last["GET /vfx"]),
 			"hook installed: " .. tostring(hooked) .. "  Instance.new seen: " .. X.Stats.hookAll .. "  from module chunks: " .. X.Stats.hookModule,
 			"tracked: " .. X.Stats.tracked .. "  skipped as rig: " .. X.Stats.skippedRig .. "  fx events built: " .. X.Stats.published .. "  moving: " .. mcount .. "  rbxm sent: " .. X.Stats.modelsSent .. "  rbxm built: " .. X.Stats.modelsBuilt .. "  fx parts in/complete: " .. X.Stats.chunksIn .. "/" .. X.Stats.chunksDone .. "  truncated: " .. X.Stats.truncated .. "  worker-rejected: " .. X.Stats.rejected .. " " .. tostring(X.Last.rejected) .. "  union proxies: " .. X.Stats.unionProxy .. "  flattened: " .. X.Stats.flattened .. "  anim objects skipped: " .. X.Stats.animSkipped,
-			"sent: " .. X.Stats.sent .. "  publish-dropped: " .. X.Stats.dropped .. "  polls ok: " .. X.Stats.polls .. "  events polled: " .. X.Stats.pollEvents .. "  applied: " .. X.Stats.recv .. "  unresolved assets: " .. X.Stats.unresolved, "model blobs uploaded: " .. X.Stats.blobUp .. "  downloaded: " .. X.Stats.blobDown .. " (" .. X.Stats.blobBytes .. " bytes)  exact-version templates: " .. X.Stats.modelsExact}
+			"sent: " .. X.Stats.sent .. "  publish-dropped: " .. X.Stats.dropped .. "  polls ok: " .. X.Stats.polls .. "  events polled: " .. X.Stats.pollEvents .. "  applied: " .. X.Stats.recv .. "  unresolved assets: " .. X.Stats.unresolved, "model blobs uploaded: " .. X.Stats.blobUp .. "  downloaded: " .. X.Stats.blobDown .. " (" .. X.Stats.blobBytes .. " bytes)  exact-version templates: " .. X.Stats.modelsExact,
+			"asset manifests sent: " .. X.Stats.manifestsOut .. " (" .. X.Stats.manifestParts .. " parts, " .. X.Stats.assetsOut .. " asset uses, repeats skipped " .. X.Stats.manifestsDup .. ", worker-rejected entries " .. X.Stats.assetsRejected .. ")  received: " .. X.Stats.manifestsIn .. "  ids preloaded: " .. X.Stats.assetsPreloaded}
 		for k, v in pairs(X.Why) do L[#L + 1] = "rejected " .. k .. ": " .. v end
 		local text = table.concat(L, "\n")
 		print(text)
@@ -49462,7 +50176,7 @@ return function(Env, R)
 			else
 				local h, he = raw("GET", "/vfx/health")
 				L[#L + 1] = "health : " .. show(h, he)
-				local lg, le = raw("POST", "/vfx/login", {userId = me})
+				local lg, le = raw("POST", "/vfx/login", {userId = me, userName = Env.Player.Name})
 				L[#L + 1] = "login  : " .. show(lg, le)
 				local tok
 				if lg and lg.StatusCode == 200 then local ok, d = pcall(HS.JSONDecode, HS, lg.Body); tok = ok and type(d) == "table" and d.token or nil end
@@ -49512,6 +50226,7 @@ return function(Env, R)
 	end)
 	return X
 end
+
 ]==],
 }
 local function pull(n)
@@ -82365,6 +83080,9 @@ if AssetEnsure(_CurrentDance.Assets) then
 ReanimCharacter:SetAttribute("IsDancing", true)
 ReanimCharacter:SetAttribute("DanceInternalName", _CurrentDance.InternalName)
 _CurrentDance.Init(ReanimCharacter)
+do
+local ud, urc = _CurrentDance, ReanimCharacter
+end
 else
 SetOverrideDanceMusic(nil)
 end
@@ -82377,6 +83095,9 @@ ReanimCharacter:SetAttribute("MovementInit", true)
 ReanimCharacter:SetAttribute("MovesetInternalName", CurrentMovementStyle.InternalName)
 table.clear(HatReanimator.HatCFrameOverride)
 CurrentMovementStyle.Init(ReanimCharacter)
+do
+local um, urc = CurrentMovementStyle, ReanimCharacter
+end
 else
 SetOverrideMovesetMusic(nil)
 end
