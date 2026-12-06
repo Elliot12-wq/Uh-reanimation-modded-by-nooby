@@ -2332,7 +2332,7 @@ end)
 end
 FX.UISound = nil
 local presets = {
-click = {1.0, 0.9}, thump = {0.62, 0.38}, tick = {1.7, 0.12}, release = {1.35, 0.3}, open = {0.85, 0.8}, back = {0.72, 0.8},
+click = {1.0, 0.85}, thump = {0.62, 0.38}, tick = {1.32, 0.42}, release = {1.14, 0.4}, swon = {1.14, 0.8}, swoff = {0.9, 0.62}, open = {0.85, 0.8}, back = {0.72, 0.8},
 close = {1.15, 0.75}, boom = {0.42, 1.4}, reform = {1.6, 0.9}, hit = {1.2, 0.9},
 }
 local function playSnd(kind, pitchMul, volMul, noLayer)
@@ -2343,6 +2343,10 @@ if kind == "click" and not noLayer then
 local now = os.clock()
 if now - (FX.ClickAt or 0) < 0.05 then return end
 FX.ClickAt = now
+elseif kind == "swon" or kind == "swoff" then
+-- the toggle sound replaces the press click that fired a moment ago (no stacked taps)
+local lc = FX.LastClickSnd
+if lc and os.clock() - (FX.ClickAt or 0) < 0.15 then pcall(lc.Stop, lc) end
 end
 local p = presets[kind] or presets.click
 local pool = FX.SndPool
@@ -2361,7 +2365,7 @@ s.PlaybackSpeed = p[1] * (pitchMul or 1) * (0.96 + math.random() * 0.08)
 s.Volume = base.Volume * p[2] * (volMul or 1)
 s.TimePosition = 0
 s:Play()
-if kind == "click" and not noLayer then playSnd("thump", 1, 1, true) end
+if kind == "click" then FX.LastClickSnd = s end
 end
 function FX.Play(kind, pitchMul, volMul)
 if not FX.Settings.ExtraSounds then return end
@@ -2707,6 +2711,11 @@ beam = {n = 64, fn = function(x, y)
 local u, v = (x + 0.5) / 32 - 1, (y + 0.5) / 64
 local a = 1 - math.abs(u)
 return math.clamp(a * a * (1 - v) ^ 0.8, 0, 1)
+end},
+grain = {n = 96, fn = function(x, y)
+local a = math.sin(x * 12.9898 + y * 78.233) * 43758.5453
+local b = math.sin(x * 4.1414 + y * 9.7391) * 24634.6345
+return ((a - math.floor(a)) * 0.7 + (b - math.floor(b)) * 0.3) * 0.5
 end},
 streak = {n = 64, fn = function(x, y)
 local u, v = (x + 0.5) / 32 - 1, (y + 0.5) / 32 - 1
@@ -3409,7 +3418,6 @@ self.yawVel = self.yawVel + 15
 FX.Play("click", 1.25)
 elseif n == 2 then
 self.pulse = 1
-FX.Ring(layer, c, 180, 0.6, 3)
 FX.Play("click", 0.8)
 elseif n == 3 then
 self.flipT = 0
@@ -3420,7 +3428,6 @@ FX.Sparks(layer, c, 16, 120, 0.8)
 FX.Play("hit", 1.5)
 else
 self.bloomT = 0
-FX.Ring(layer, WHITE, 220, 0.7, 2)
 FX.Play("open", 1.2)
 end
 caption(ACTIONS[n], n)
@@ -3592,7 +3599,6 @@ if not press.moved and dur < 0.6 then
 T:Click()
 elseif not press.moved and wasHold > 0.6 then
 FX.Play("release", 0.8)
-FX.Ring(layer, T.color, 120, 0.4, 2, opts.HitPos)
 caption("HOLD LONGER", 0)
 end
 end
@@ -3810,10 +3816,10 @@ end
 do
 local M = FX.Matte
 local PLAN = {
-	window = {rim = 4, sheen = 4, spec = 3, shade = 3, edge = 4, I = 1, bevel = 5, floor = 4, flank = 3, glare = 2, crown = 3, seat = 4},
-	panel = {rim = 4, sheen = 3, edge = 4, I = 0.8, bevel = 5, floor = 4, flank = 3, crown = 3, seat = 4},
-	float = {rim = 4, sheen = 3, spec = 2, shade = 3, edge = 4, I = 1, bevel = 5, floor = 4, flank = 3, glare = 2, crown = 3, seat = 4},
-	notify = {rim = 4, sheen = 3, spec = 2, edge = 4, I = 0.9, bevel = 5, floor = 4, seat = 4},
+	window = {lens = 4, grain = 3, rim = 4, sheen = 4, spec = 3, shade = 3, edge = 4, I = 1, bevel = 5, floor = 4, flank = 3, glare = 2, crown = 3, seat = 4},
+	panel = {lens = 4, grain = 3, rim = 4, sheen = 3, edge = 4, I = 0.8, bevel = 5, floor = 4, flank = 3, crown = 3, seat = 4},
+	float = {lens = 4, grain = 3, rim = 4, sheen = 3, spec = 2, shade = 3, edge = 4, I = 1, bevel = 5, floor = 4, flank = 3, glare = 2, crown = 3, seat = 4},
+	notify = {lens = 3, grain = 3, rim = 4, sheen = 3, spec = 2, edge = 4, I = 0.9, bevel = 5, floor = 4, seat = 4},
 	card = {rim = 3, sheen = 3, shade = 2, edge = 4, I = 0.55, react = true, bevel = 3, seat = 2},
 	button = {rim = 2, sheen = 2, shade = 2, edge = 4, I = 0.5, react = true, lazy = true, bevel = 2, seat = 3},
 	input = {well = 3, edge = 4, I = 0.55, floor = 3, lip = 3},
@@ -3939,6 +3945,57 @@ local function hair(rec, name, top, ns, color, gap)
 	g.Transparency = ns
 	return f
 end
+-- [LIQUID GLASS v2] inner lens: a satin fill (light from the upper-left) and a faint soft inner edge glow that brightens towards the upper-left and returns a
+-- weaker bounce at the lower-right. One frame, one stroke, two gradients, all static (nothing runs per frame).
+local function lensLayer(rec, I)
+	local f = Util.Instance("Frame", rec.obj)
+	f.Name = "GlassLens"
+	f.BackgroundColor3 = Color3.new(1, 1, 1)
+	f.BackgroundTransparency = 0
+	f.BorderSizePixel = 0
+	f.Position, f.Size = UDim2.fromOffset(1, 1), UDim2.new(1, -2, 1, -2)
+	f.ZIndex = -1
+	f.Active = false
+	f.Interactable = false
+	local c = Util.Instance("UICorner", f)
+	c.CornerRadius = UDim.new(0, math.max(FX.Radius(rec.tier) - 1, 0))
+	FX.SkinCorner(c, FX.TierDelta[rec.tier])
+	local g = Util.Instance("UIGradient", f)
+	g.Rotation = 38
+	g.Transparency = lit("satin", I, {{0, 0.075}, {0.22, 0.045}, {0.5, 0.012}, {0.78, 0.03}, {1, 0.06}})
+	local st = Util.Instance("UIStroke", f)
+	st.Name = "GlassLensRim"
+	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	st.LineJoinMode = Enum.LineJoinMode.Round
+	st.Thickness = 2.5
+	st.Color = M.Silver
+	st.Transparency = 0.62
+	local sg = Util.Instance("UIGradient", st)
+	sg.Rotation = 45
+	sg.Transparency = lit("lens", I, {{0, 0.5}, {0.14, 0.3}, {0.34, 0.07}, {0.5, 0.02}, {0.7, 0.07}, {0.88, 0.22}, {1, 0.36}})
+	return f
+end
+-- fine matte grain: one tiled low-alpha noise texture (generated once into the UI cache), well below text contrast; skipped when the cache is off
+local function grainLayer(rec)
+	local f = Util.Instance("ImageLabel", rec.obj)
+	f.Name = "GlassGrain"
+	f.BackgroundTransparency = 1
+	f.BorderSizePixel = 0
+	f.Position, f.Size = UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1)
+	f.ZIndex = -1
+	f.Active = false
+	f.Interactable = false
+	f.ScaleType = Enum.ScaleType.Tile
+	f.TileSize = UDim2.fromOffset(192, 192)
+	f.ImageColor3 = Color3.new(1, 1, 1)
+	f.ImageTransparency = 0.93
+	local c = Util.Instance("UICorner", f)
+	c.CornerRadius = UDim.new(0, FX.Radius(rec.tier))
+	FX.SkinCorner(c, FX.TierDelta[rec.tier])
+	local ok, id = pcall(function() return FX.Cache and FX.Cache.VFX and FX.Cache.VFX("grain") end)
+	if ok and type(id) == "string" and id ~= "" then f.Image = id end
+	return f
+end
 local function edge(rec, l)
 	local plan, L = PLAN[rec.tier], rec.layers
 	if plan.edge and l <= plan.edge then
@@ -4042,6 +4099,7 @@ local function ensure(rec)
 		return f
 	end)
 	layer("glare", plan.glare, function() return overlay(rec, "GlassGlare", WHT, UDim2.fromScale(0, 0), UDim2.fromScale(1, 1), glareSeq(I), 24) end)
+	layer("lens", plan.lens, function() return lensLayer(rec, I) end)
 	layer("spec", plan.spec, function() return overlay(rec, "GlassSpec", WHT, UDim2.fromScale(0, 0), UDim2.fromScale(1, 1), specSeq(I), 45) end)
 	layer("bevel", plan.bevel, function()
 		local f = hair(rec, "GlassBevel", true, bevelSeq(I))
@@ -4056,6 +4114,7 @@ local function ensure(rec)
 		if plan.react then f.BackgroundTransparency = SEAT_REST end
 		return f
 	end)
+	layer("grain", plan.grain, function() return grainLayer(rec) end)
 end
 local pending, queued = {}, false
 local function flush()
@@ -4375,13 +4434,13 @@ function FX.GlassSwitch(sw, fill, dot, on)
       r.parts[#r.parts + 1] = {inst = inst, min = min}
       return inst
     end
-    local tr = UDim.new(0, 7)
+    local tr = UDim.new(0.5, 0)
     part(lf(fill, "GlassBody", WHT, UDim2.new(), UDim2.fromScale(1, 1), S.trkBody, 90, tr, BODY), 4)
     r.lit = part(lf(fill, "GlassLit", WHT, UDim2.new(), UDim2.fromScale(1, 1), S.trkLit, 90, tr), 4)
     r.lit.BackgroundTransparency = 1 - st.c
-    part(lf(fill, "GlassLine", WHT, UDim2.new(0, 5, 0, 1), UDim2.new(1, -10, 0, 1), S.trkLine, 0, UDim.new(1, 0)), 2)
-    part(lf(fill, "GlassSeat", M.Seam, UDim2.new(0, 5, 1, -2), UDim2.new(1, -10, 0, 1), S.trkSeat, 0, UDim.new(1, 0)), 3)
-    part(lf(dot, "GlassBody", WHT, UDim2.new(), UDim2.fromScale(1, 1), S.knbBody, 90, UDim.new(0, 5), BODY), 4)
+    part(lf(fill, "GlassLine", WHT, UDim2.new(0, 9, 0, 1), UDim2.new(1, -18, 0, 1), S.trkLine, 0, UDim.new(1, 0)), 2)
+    part(lf(fill, "GlassSeat", M.Seam, UDim2.new(0, 9, 1, -3), UDim2.new(1, -18, 0, 1), S.trkSeat, 0, UDim.new(1, 0)), 3)
+    part(lf(dot, "GlassBody", WHT, UDim2.new(), UDim2.fromScale(1, 1), S.knbBody, 90, UDim.new(0.5, 0), BODY), 4)
     part(lf(dot, "GlassSpec", WHT, UDim2.fromScale(0.16, 0.08), UDim2.fromScale(0.56, 0.4), S.knbSpec, 90, UDim.new(1, 0)), 2)
     part(lf(dot, "GlassBounce", WHT, UDim2.fromScale(0.22, 0.6), UDim2.fromScale(0.56, 0.3), S.knbBounce, 90, UDim.new(1, 0)), 2)
     r.krim = part(lring(dot, S.knbRim), 3)
@@ -4933,12 +4992,12 @@ end
 pick()
 win:GetPropertyChangedSignal("AbsoluteSize"):Connect(pick)
 end
--- [REMASTER] click sound: soft low "thock" + crisp contact + glassy top partials, embedded (OGG) and written once through the UI cache.
+-- [REMASTER v2] click sound: dry mechanical key click (bright contact, short body, soft low thock, no ringing tail), embedded (OGG) and written once through the UI cache.
 -- Falls back to the original sound id when the executor has no file API / UI cache is off.
-W.C = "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"
+W.C = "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"
 function FX.ClickSoundId()
 local ok, id = pcall(function()
-return FX.Cache and FX.Cache.Asset("Graphics/uh_click_v1.ogg", function() return W.dec(W.C) end)
+return FX.Cache and FX.Cache.Asset("Graphics/uh_click_v2.ogg", function() return W.dec(W.C) end)
 end)
 if ok and type(id) == "string" and id ~= "" then return id end
 return "rbxassetid://118806752369227"
@@ -4969,31 +5028,19 @@ host.Interactable = false
 FX.RoundCorner(host, FX.TierDelta.button)
 rippleHosts[b] = host
 end
-local mp
-if input.UserInputType == Enum.UserInputType.Touch then
-mp = Vector2.new(input.Position.X, input.Position.Y)
-else
-mp = UserInputService:GetMouseLocation()
-end
-local rel = mp - host.AbsolutePosition
 local pool = FX.RippleDots
 if not pool then pool = setmetatable({}, {__mode = "k"}) FX.RippleDots = pool end
 local c = pool[host]
 if not c or not c.Parent then
 c = Util.Instance("Frame", host)
-c.AnchorPoint = Vector2.new(0.5, 0.5)
+c.Size = UDim2.fromScale(1, 1)
 c.BorderSizePixel = 0
 c.Interactable = false
-Util.Instance("UICorner", c).CornerRadius = UDim.new(1, 0)
 pool[host] = c
 end
-c.Position = UDim2.fromOffset(math.clamp(rel.X, 0, host.AbsoluteSize.X), math.clamp(rel.Y, 0, host.AbsoluteSize.Y))
-c.Size = UDim2.fromOffset(6, 6)
 c.BackgroundColor3 = FX.GetColor and FX.GetColor() or WHITE
-c.BackgroundTransparency = 0.9
-local big = math.max(host.AbsoluteSize.X, 60) * 2.7
-tween(c, 0.82, Quint, EOut, {Size = UDim2.fromOffset(big, big)})
-tween(c, 0.82, Quad, EOut, {BackgroundTransparency = 1})
+c.BackgroundTransparency = 0.92
+tween(c, 0.4, Quad, EOut, {BackgroundTransparency = 1})
 end
 local sheenFns = setmetatable({}, {__mode = "k"})
 function FX.Sheen(b)
@@ -5002,7 +5049,7 @@ if f then f() end
 end
 -- [UIMOTION] accent ring pulse that follows the saved Low End UI preference only (FX.Ring also skips touch devices / governor stride)
 function FX.Pulse(parent, color, size, time, thick, pos)
-if not parent or not parent.Parent or not FX.Settings.Transitions or FX.UILite() then return end
+if true then return end -- ring pulse removed
 local r = Util.Instance("Frame", parent)
 r.AnchorPoint = Vector2.new(0.5, 0.5)
 r.Position = pos or UDim2.fromScale(0.5, 0.5)
@@ -5078,8 +5125,6 @@ FX.mtween(b, 0.4, Back, EOut, {Position = restPos})
 FX.SpringTo(sc, "Scale", rest, 420, 0.5, rest * 0.955)
 elseif kind == 6 then
 FX.SpringTo(sc, "Scale", rest, 260, 0.5, rest * 1.1)
-FX.Ring(b, col, 96, 0.55, 2)
-task.delay(0.09, function() if b.Parent then FX.Ring(b, col, 138, 0.6, 1.5) end end)
 elseif kind == 7 then
 FX.SpringTo(b, "Rotation", 0, 120, 0.82, -360)
 FX.SpringTo(sc, "Scale", rest, 200, 0.6, rest * 0.92)
@@ -5270,9 +5315,9 @@ function FX.EnhanceSwitch(hit, sw, dot, lever)
 if sw:GetAttribute("FXS") then return end
 sw:SetAttribute("FXS", true)
 local M = FX.Matte
-local W, H, PAD = 44, 22, 3
+local W, H, PAD = 46, 24, 2
 local KS = H - PAD * 2
-local TRK, KNB = 7, 5
+local TRKR, KNBR = UDim.new(0.5, 0), UDim.new(0.5, 0) -- pill track, perfectly round knob at any UI scale
 sw.Size = UDim2.fromOffset(W, H)
 if sw.AnchorPoint == Vector2.new(1, 0.5) then
 sw.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -5285,7 +5330,7 @@ local OFFC, ONC = Color3.fromHex("#18181B"), Color3.fromHex("#63636E")
 local OFFK, ONK = Color3.fromHex("#7A7A83"), M.Silver
 local function squareTrack()
 for _, c in ipairs(sw:GetChildren()) do
-if c:IsA("UICorner") and c.CornerRadius ~= UDim.new(0, TRK) then c.CornerRadius = UDim.new(0, TRK) end
+if c:IsA("UICorner") and c.CornerRadius ~= TRKR then c.CornerRadius = TRKR end
 end
 end
 squareTrack()
@@ -5296,13 +5341,13 @@ local fill = Util.Instance("Frame", sw)
 fill.AnchorPoint, fill.Position, fill.Size = Vector2.zero, UDim2.fromScale(0, 0), UDim2.fromScale(1, 1)
 fill.BackgroundColor3, fill.BackgroundTransparency = lever.Value and ONC or OFFC, 0
 fill.BorderSizePixel, fill.ZIndex, fill.Interactable = 0, 0, false
-Util.Instance("UICorner", fill).CornerRadius = UDim.new(0, TRK)
+Util.Instance("UICorner", fill).CornerRadius = TRKR
 dot.AnchorPoint = Vector2.new(0.5, 0.5)
 dot.BackgroundTransparency = 0
 dot.BorderSizePixel = 0
 dot.Size = UDim2.fromOffset(KS, KS)
 local dc = dot:FindFirstChildOfClass("UICorner")
-if dc then dc.CornerRadius = UDim.new(0, KNB) else Util.Instance("UICorner", dot).CornerRadius = UDim.new(0, KNB) end
+if dc then dc.CornerRadius = KNBR else Util.Instance("UICorner", dot).CornerRadius = KNBR end
 local gset
 do
 local okg, fn = pcall(FX.GlassSwitch, sw, fill, dot, lever.Value)
@@ -5316,7 +5361,8 @@ local c = math.clamp(p, 0, 1)
 local s = math.clamp(sv.Value, -4, 10)
 local lo, hi = PAD + KS / 2, W - PAD - KS / 2
 dot.Position = UDim2.new(0, lo + (hi - lo) * p, 0.5, 0)
-dot.Size = UDim2.fromOffset(KS + s, KS - s * 0.25)
+local d = KS + math.clamp(s, -4, 4) * 0.4
+dot.Size = UDim2.fromOffset(d, d)
 fill.BackgroundColor3 = OFFC:Lerp(ONC, c)
 dot.BackgroundColor3 = OFFK:Lerp(ONK, c)
 if gset then gset(c) end
@@ -5333,7 +5379,7 @@ end)
 local hov, dn, pressing = false, false, false
 local function snap(on)
 FX.NoMB = true
-FX.SpringTo(pv, "Value", on and 1 or 0, 600, 1)
+FX.SpringTo(pv, "Value", on and 1 or 0, 520, 0.74)
 FX.NoMB = nil
 end
 local function settle(kind)
@@ -5342,7 +5388,7 @@ local to, k, z = 1, 500, 1
 if dn then to = 0.99 end
 FX.NoMB = true
 FX.SpringTo(sc, "Scale", to, k, z)
-FX.SpringTo(sv, "Value", 0, 500, 1)
+FX.SpringTo(sv, "Value", dn and -3 or 0, 460, 0.7)
 FX.NoMB = nil
 if stroke then tween(stroke, 0.16, Quad, EOut, {Color = (hov or dn) and M.BorderHover or M.Border}) end
 end
@@ -5351,9 +5397,7 @@ local on = lever.Value
 snap(on)
 if not FX.Settings.Transitions then return end
 if stroke then tween(stroke, 0.2, Quad, EOut, {Color = (hov or dn) and M.BorderHover or M.Border}) end
-if on then
-FX.Play("tick", 1.3)
-end
+FX.Play(on and "swon" or "swoff")
 end)
 hit.MouseEnter:Connect(function()
 if not FX.Settings.Transitions then return end
@@ -5974,7 +6018,6 @@ R.scale.Scale = 0.05
 R.veil.BackgroundTransparency = 0.2
 tween(R.scale, 0.8, Enum.EasingStyle.Elastic, EOut, {Scale = 1})
 tween(R.veil, 0.55, Quad, EOut, {BackgroundTransparency = 1})
-pcall(FX.Ring, FX.Content, accentColor(), 260, 0.6, 3)
 task.wait(0.8)
 else
 tween(R.veil, 0.35, Quad, EIn, {BackgroundTransparency = 0.5})
@@ -7808,7 +7851,6 @@ after(0.1, function() tween(win, 0.5, Quint, EInOut, {Size = UDim2.fromOffset(fr
 after(0.3, function() tween(win, 0.7, Quint, EInOut, {Size = pill}) end)
 after(0.05, function() tween(g, 0.95, Quint, EInOut, {Size = pill, Position = dest}) end)
 after(0.6, function() melt(g, gs, 0.4) end)
-if not lite then after(0.88, function() FX.Ring(win.Parent, col, 74, 0.5, 1.5, dest) end) end
 return 1 * k
 end
 local g, gs = glass(pill, 0.3)
@@ -7831,10 +7873,6 @@ after(0.42, function()
 if cur and cur.Parent then tween(cur, 0.5, Quint, EOut, {BackgroundTransparency = 1}) end
 end)
 after(0.6, function()
-if not lite then
-FX.Ring(win.Parent, col, math.max(fx, fy) * 1.1, 0.55, 1.5, dest)
-task.delay(0.12 * k, function() FX.Ring(win.Parent, col, math.max(fx, fy) * 1.45, 0.65, 1, dest) end)
-end
 melt(g, gs, 0.45)
 pcall(FX.FocusRing, win)
 end)
@@ -7860,7 +7898,6 @@ tween(win, 0.62, Back, EOut, {Size = full})
 tween(g, 0.58, Back, EOut, {Size = full})
 FX.Play("hit", 0.85)
 task.wait(0.3 * k)
-if not lite then FX.Ring(parent, col, math.max(fx, fy) * 1.15, 0.5, 1.5, win.Position) end
 tween(gs, 0.34, Quint, EOut, {Transparency = 1, Thickness = 0.5})
 tween(g, 0.34, Quint, EOut, {BackgroundTransparency = 1})
 Debris:AddItem(g, 0.5 * k)
@@ -7934,42 +7971,17 @@ local cr = b:FindFirstChildOfClass("UICorner")
 if cr then Util.Instance("UICorner", h).CornerRadius = cr.CornerRadius end
 return h
 end
--- ink: a disc that opens from the exact press point and is followed by a thinner echo ring
+-- press light: the glass surface brightens and settles back (no expanding disc, no ring)
 local function ripple(b, fx, fy)
-local W, H = b.AbsoluteSize.X, b.AbsoluteSize.Y
-local reach = math.sqrt((math.max(fx, 1 - fx) * W) ^ 2 + (math.max(fy, 1 - fy) * H) ^ 2) * 2 + 8
 local h = ink_host(b)
 local d = Util.Instance("Frame", h)
-d.AnchorPoint = Vector2.new(0.5, 0.5)
-d.Position = UDim2.fromScale(fx, fy)
-d.Size = UDim2.fromOffset(6, 6)
+d.Size = UDim2.fromScale(1, 1)
 d.BackgroundColor3 = silver()
-d.BackgroundTransparency = 0.8
+d.BackgroundTransparency = 0.9
 d.BorderSizePixel = 0
 d.Interactable = false
-Util.Instance("UICorner", d).CornerRadius = UDim.new(1, 0)
-tween(d, 0.62, Quint, EOut, {Size = UDim2.fromOffset(reach, reach)})
-tween(d, 0.7, Quad, EOut, {BackgroundTransparency = 1})
-if plevel() <= 2 then
-task.delay(0.07, function()
-if not h.Parent then return end
-local r = Util.Instance("Frame", h)
-r.AnchorPoint = Vector2.new(0.5, 0.5)
-r.Position = UDim2.fromScale(fx, fy)
-r.Size = UDim2.fromOffset(6, 6)
-r.BackgroundTransparency = 1
-r.BorderSizePixel = 0
-r.Interactable = false
-Util.Instance("UICorner", r).CornerRadius = UDim.new(1, 0)
-local st = Util.Instance("UIStroke", r)
-st.Color = silver()
-st.Thickness = 1
-st.Transparency = 0.55
-tween(r, 0.6, Quint, EOut, {Size = UDim2.fromOffset(reach * 0.8, reach * 0.8)})
-tween(st, 0.6, Quad, EOut, {Transparency = 1})
-end)
-end
-Debris:AddItem(h, 0.9)
+tween(d, 0.42, Quad, EOut, {BackgroundTransparency = 1})
+Debris:AddItem(h, 0.55)
 end
 -- buttons: ink on press, specular band that follows the cursor on hover (wide buttons, Ultra / High only). Events attach lazily.
 local function premium_button(b)
@@ -8034,23 +8046,6 @@ end)
 end
 -- switch: ring halo that leaves the knob on every state change (parented to the knob, so it follows the spring)
 local function switch_halo(dot, state)
-if not dot.Parent then return end
-local h = Util.Instance("Frame", dot)
-h.AnchorPoint = Vector2.new(0.5, 0.5)
-h.Position = UDim2.fromScale(0.5, 0.5)
-h.Size = UDim2.fromScale(1, 1)
-h.BackgroundTransparency = 1
-h.BorderSizePixel = 0
-h.Interactable = false
-h.ZIndex = dot.ZIndex + 1
-Util.Instance("UICorner", h).CornerRadius = UDim.new(0, 6)
-local st = Util.Instance("UIStroke", h)
-st.Color = state and silver() or FX.Matte.BorderHover
-st.Thickness = 1.5
-st.Transparency = state and 0.3 or 0.55
-tween(h, 0.55, Quint, EOut, {Size = UDim2.fromScale(2.6, 2.6)})
-tween(st, 0.55, Quad, EOut, {Transparency = 1, Thickness = 0.5})
-Debris:AddItem(h, 0.7)
 end
 local function premium_switch(sw, dot, lever)
 lever.Changed:Connect(function()
@@ -21470,13 +21465,6 @@ end
 tw(playIcon, 0.32, { TextTransparency = playing and 1 or 0, TextSize = playing and 14 or 28 }, Enum.EasingStyle.Back)
 end
 local function ripple()
-local r = mk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.new(0, 60, 0, 60), Parent = ctl }, {
-corner(),
-mk("UIStroke", { Color = WHITE, Thickness = 2, Transparency = 0.2 }),
-})
-tw(r, 0.55, { Size = UDim2.new(0, 104, 0, 104) })
-tw(r:FindFirstChildOfClass("UIStroke"), 0.55, { Transparency = 1 })
-task.delay(0.6, function() r:Destroy() end)
 end
 local playHit = mk("TextButton", { Name = "PlayPause", BackgroundTransparency = 1, AutoButtonColor = false, Text = "", Size = UDim2.new(1, 0, 1, 0), ZIndex = 5, Parent = circle })
 juice(playHit, circle, nil, nil, 1.06)
