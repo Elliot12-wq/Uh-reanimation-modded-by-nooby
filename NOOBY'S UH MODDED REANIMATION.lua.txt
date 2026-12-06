@@ -14447,6 +14447,7 @@ trigger(e.Box.FocusLost, true)
 end
 end
 local SearchBox = origTextbox(MainPage, "", "Search everything... (fly, dance, modules)", 15)
+Util.MenuSearch = SearchBox
 local Results = Util.Instance("Frame", MainPage)
 Results.AnchorPoint = Vector2.new(0.5, 0)
 Results.Size = UDim2.new(1, 0, 0, 0)
@@ -70011,11 +70012,11 @@ local built, buildErr = pcall(function()
 local CATS = {
 {"reanim", "Reanimation & Character", "Start reanimation, hitboxes, fly, walk speed, character options"},
 {"moves", "Movesets & Dances", "Pick moves and dances, set keybinds"},
-{"visual", "Appearance & Intro", "Intro, colors, triangle, notifications, chat and Roblox icon"},
-{"music", "Music & Sound", "UI music, mute options, skip intro"},
-{"perf", "Performance", "Anti lag, low end mode, cache, blur and transitions"},
 {"fling", "Fling & Interaction", "Fling method, click fling, kill and teleport tools"},
 {"tp", "Teleport & Servers", "Teleports, server hop, rejoin, auto execute"},
+{"perf", "Performance", "Anti lag, low end mode, cache, blur and transitions"},
+{"visual", "Appearance & Intro", "Intro, colors, triangle, notifications, chat and Roblox icon"},
+{"music", "Music & Sound", "UI music, mute options, skip intro"},
 {"modules", "Module Loading", "Module loading mode, reload modules and reload user modules"},
 {"market", "Marketplace", "Browse and manage downloaded content"},
 {"sec", "Security & Cleanup", "Malware scan and clearing downloaded content"},
@@ -70107,6 +70108,12 @@ UI.CreateButton(Hub, "&lt; Back", 20).Activated:Connect(closePage)
 UI.CreateText(Hub, "<b>FEATURE CENTER</b>", 15, Enum.TextXAlignment.Center)
 UI.CreateText(Hub, "<font color=\"#AAAAAA\">Every setting, grouped by what it does.</font>", 10, Enum.TextXAlignment.Center)
 UI.CreateSeparator(Hub)
+local function hubSnap()
+local snap = {}
+for _, k in ipairs(Hub:GetChildren()) do snap[k] = true end
+return snap
+end
+local snapHead = hubSnap()
 pcall(function()
 local studioPage = newPage()
 pcall(function() Util.Search.Titles[studioPage] = "Animation Studio" end)
@@ -70417,6 +70424,7 @@ MainPage.Interactable = true
 end
 if Stack[#Stack] == Hub then openPage(page) end
 end
+local snapTools = hubSnap()
 for _, c in ipairs(CATS) do
 local list = groups[c[1]]
 if list and #list > 0 then
@@ -70433,8 +70441,10 @@ hubBtn.Activated:Connect(function()
 openCat(page)
 end)
 local hubDesc = UI.CreateText(Hub, "<font color=\"#AAAAAA\">" .. c[3] .. "</font>", 10, Enum.TextXAlignment.Center)
+pcall(function() hubDesc.Parent.Visible = false end)
 end
 end
+local snapCats = hubSnap()
 -- "I have a bug issue" tab: shows the Discord invite, lets the user copy it, and asks users to report bugs there
 pcall(function()
 local bugPage = newPage()
@@ -70466,6 +70476,26 @@ end)
 UI.CreateText(Hub, "<font color=\"#AAAAAA\">Found a bug? Join the Discord server and tell us so we can fix it.</font>", 10, CENTER)
 end)
 pcall(function() Util.Search.Titles[Hub] = "Feature Center" end)
+for _, k in ipairs(Hub:GetChildren()) do
+if k:IsA("GuiObject") and not snapHead[k] then
+if snapTools[k] then
+k.LayoutOrder = k.LayoutOrder + 1000
+elseif not snapCats[k] then
+k.LayoutOrder = k.LayoutOrder + 2000
+end
+end
+end
+Util.FC = {
+Open = function(key)
+local page = pages[key]
+if not page then return false end
+openCat(page)
+return true
+end,
+Close = function() return closePage() end,
+Owns = function(p) return table.find(Stack, p) ~= nil end,
+Depth = function() return #Stack end,
+}
 local fcBtn = UI.CreateButton(MainPage, "Feature Center &gt;", 20)
 fcBtn.Activated:Connect(function()
 if #Stack == 0 then openPage(Hub) end
@@ -70966,7 +70996,7 @@ function Nav.TopPage()
 local best
 for _, p in ipairs(Util.AllPages or {}) do
 if p ~= MainPage and p.Parent and p.Visible and math.abs(p.Position.X.Offset) < 2 and p.Position.X.Scale == 0.5 then
-if not best or p.ZIndex >= best.ZIndex then best = p end
+if not best or p.ZIndex > best.ZIndex or (p.ZIndex == best.ZIndex and not (Util.FC and Util.FC.Owns(p))) then best = p end
 end
 end
 return best
@@ -71008,6 +71038,7 @@ end
 function Nav.CloseTop()
 local p = Nav.TopPage()
 if not p then return false end
+if Util.FC and Util.FC.Owns(p) then return Util.FC.Close() end
 local c = Nav.Closers[p]
 if c then
 c()
@@ -71088,6 +71119,13 @@ local g = hr < 5 and "Still up" or hr < 12 and "Good morning" or hr < 18 and "Go
 hello.Text = "Welcome back, " .. Player.DisplayName
 sub.Text = g .. "  |  " .. os.date("%H:%M")
 end
+local r3 = rowOf(cards, 148)
+local qa = glass(r3)
+label(qa, "QUICK ACTIONS", 10, C.mute, BOLD, LEFT, {Position = UDim2.new(0, 12, 0, 8), Size = UDim2.new(1, -24, 0, 12)})
+tile(qa, UDim2.new(0, 8, 0, 26), UDim2.new(0.5, -9, 0, 50), "Search", "Find anything", C.blue, function() Nav.Go("Menu", true) end)
+tile(qa, UDim2.new(0.5, 1, 0, 26), UDim2.new(0.5, -9, 0, 50), "Reanimate", "Start, fly, speed", C.green, function() Nav.Go("Reanimate") end)
+tile(qa, UDim2.new(0, 8, 0, 82), UDim2.new(0.5, -9, 0, 50), "Music", "Player", C.cyan, function() Nav.Go("Music") end)
+tile(qa, UDim2.new(0.5, 1, 0, 82), UDim2.new(0.5, -9, 0, 50), "Settings", "Customize", C.purple, function() Nav.Go("Settings") end)
 local r1 = rowOf(cards, 88)
 local fpsCard = glass(r1, UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 1, 0))
 label(fpsCard, "WIDGETS", 10, C.mute, BOLD, LEFT, {Position = UDim2.new(0, 12, 0, 8), Size = UDim2.new(1, -24, 0, 12)})
@@ -71130,11 +71168,6 @@ nTitle.Text = song or tostring(name ~= "" and name or "Nothing playing")
 nSub.Text = artist or "UI Music"
 play.Text = UISound.Music.IsPlaying and "II" or "\u{25B6}"
 end
-local r3 = rowOf(cards, 92)
-local qa = glass(r3)
-label(qa, "QUICK ACTIONS", 10, C.mute, BOLD, LEFT, {Position = UDim2.new(0, 12, 0, 8), Size = UDim2.new(1, -24, 0, 12)})
-tile(qa, UDim2.new(0, 8, 0, 26), UDim2.new(0.5, -9, 0, 50), "Music", "Player", C.cyan, function() Nav.Go("Music") end)
-tile(qa, UDim2.new(0.5, 1, 0, 26), UDim2.new(0.5, -9, 0, 50), "Settings", "Customize", C.purple, function() Nav.Go("Settings") end)
 local r4 = rowOf(cards, 116)
 local sv = glass(r4)
 label(sv, "THIS SERVER", 10, C.mute, BOLD, LEFT, {Position = UDim2.new(0, 12, 0, 8), Size = UDim2.new(1, -24, 0, 12)})
@@ -71766,6 +71799,9 @@ WindowContent:GetPropertyChangedSignal("Visible"):Connect(syncDock)
 syncDock()
 Nav.Targets = {
 Menu = function() end,
+Reanimate = function()
+if not (Util.FC and Util.FC.Open("reanim")) then note("Reanimate options are not available") end
+end,
 Home = function() Nav.Open(cards) end,
 Players = function() Nav.Open(pp) end,
 ["Be someone's effect"] = function() Nav.Open(bse) end,
@@ -71779,6 +71815,7 @@ end,
 function Nav.CurrentKey()
 local p = Nav.TopPage()
 if not p then return "Menu" end
+if Util.FC and Util.FC.Owns(p) then return "Menu" end
 if p == cards then return "Home" end
 if p == pp then return "Players" end
 if p == bse then return "Be someone's effect" end
@@ -71786,7 +71823,7 @@ if Util.NavLast == "Music &gt;" then return "Music" end
 if Util.NavLast == "Customization &gt;" then return "Settings" end
 return "Menu"
 end
-function Nav.Go(key)
+function Nav.Go(key, search)
 if Nav.Busy then return end
 Nav.Busy = true
 task.spawn(function()
@@ -71794,6 +71831,21 @@ pcall(function()
 local same = Nav.CurrentKey() == key
 local closed = Nav.CloseTop()
 if closed then task.wait(0.65) end
+local n = 0
+while n < 4 and Nav.CloseTop() do
+n += 1
+task.wait(0.65)
+end
+if key == "Menu" then
+if search or (same and not closed) then
+local sb = Util.MenuSearch
+if sb then
+pcall(function() MainPage.CanvasPosition = Vector2.new(0, 0) end)
+pcall(function() sb:CaptureFocus() end)
+end
+end
+return
+end
 if not same then
 local fn = Nav.Targets[key]
 if fn then fn() end
