@@ -223,6 +223,8 @@ $$      $$$$$$"""$$$ $$$"""$$$ $$$"""$$$ $$$"""$$$ $$$"""$$$ $$$"""$$$
        Custom mod (v645: LIQUID GLASS MOTION - light-driven motion for the glass: cards / buttons are lit by the pointer (a soft band follows the cursor, flares on press), the window rim light orbits the border and the
                 corner specular breathes (Ultra), a light wash cascades down the visible cards after a page lands or the window unfolds, the selected tab and a switch turning ON get a polish glint, the rim ignites on open;
                 one pooled glint frame per owner, engine-side tweens only, Ultra / High only, off in Low End UI Mode / when Transitions are off, speed follows UIAnimSpeed, FX.Cfg.GlassMotion = false opts out; no existing function body changed)
+       Custom mod (v647: LIQUID GLASS REMASTER - the glass motion gets depth: on Ultra the rim light turns toward the pointer, the sheen leans with it and the bevel highlight slides under it, fast pointer travel lights the band hotter, a press compresses the lit pool and the release rebounds with a small overshoot; the cascade makes each card rim catch the wash, the selected tab gets an echo glint, a switch turning OFF drains its light, slider knobs charge / settle the lit fill, dropdown lists and floating glass light up when they open; the window gets a drifting reflection, a leaning sheen, a breathing rim + inner lens glow, an occasional soft specular sweep (Ultra), a settle pulse on open and a rim exhale on close; engine-side tweens on existing layers / pooled glint frames only, same gating (Ultra / High, Low End UI Mode, Transitions, UIAnimSpeed, FX.Cfg.GlassMotion = false), no new RunService connections)
+       Custom mod (v648: LIQUID GLASS TABS - the dock tabs (Home / Menu / Players / Music / Settings / Effect) get a signature flourish each on their glyph (Home lifts off, Menu flips, Players nods, Music beats twice, Settings winds up and spins, Effect twinkles), a label follow-through, a sonar ring, a glass underlight that fills upward, a liquid bead that stretches from the previous tab to the new one while the indicator grows out of its centre, hover lift / tilt, press squeeze + rebound, and a very slow idle loop on the selected glyph (Ultra); engine-side tweens on the existing tab children, same gating as the rest of the glass motion)
        Custom mod (ORIGINAL INTRO ONLY: the Jealousy / lil peep / Liquid Smooth / Swarm Rebuild intros, their songs, scenes, upgrade + remaster layers and the main page "Intro" selector are gone;
                 the Original intro, its shared master layer, Skip Intro, the Customization intro options, the Delta mini-intro and the Silent Hell track are untouched)
        Custom mod (5-SECOND DELTA-STYLE ORIGINAL INTRO: the Delta mini-intro, its DeltaIntro switch and its activation path are gone; the Original intro is rebuilt as the one and only intro, exactly 5.0 s, in the Delta intro's look (warp stars, 3D triangle pop, scrambled chromatic title, scan band, boot lines, HUD corners, letterbox, impact glitches) plus quirky extras (beat-hopping triangle, ghost words, confetti, sunburst, credits ticker, spring-slam signature title); Skip Intro, the Customization intro options, the credits screen and the Delta customizer are untouched)
@@ -4289,6 +4291,7 @@ local S = {
   tabBody = NS({{0, 0.56}, {0.22, 0.8}, {0.46, 0.96}, {0.5, 1}, {0.62, 0.97}, {0.86, 0.74}, {1, 0.46}}),
   tabSpec = NS({{0, 0.46}, {0.1, 0.7}, {0.24, 0.92}, {0.4, 1}, {1, 1}}),
   tabRim = NS({{0, 0.2}, {0.3, 0.8}, {0.6, 0.92}, {0.85, 0.68}, {1, 0.36}}),
+  tabUnder = NS({{0, 1}, {0.35, 0.97}, {0.7, 0.86}, {1, 0.6}}),
   trkBody = NS({{0, 0.52}, {0.28, 0.82}, {0.48, 0.97}, {0.52, 1}, {0.66, 0.97}, {0.88, 0.7}, {1, 0.44}}),
   trkLit = NS({{0, 0.6}, {0.55, 0.84}, {1, 0.94}}),
   trkLine = NS({{0, 1}, {0.22, 0.7}, {0.45, 0.34}, {0.7, 0.6}, {1, 1}}),
@@ -4400,8 +4403,9 @@ function FX.GlassTab(b, k, time)
       FX.SkinCorner(pc, FX.TierDelta.button)
       r.parts[1] = {inst = plate, min = 4}
       r.fr = {}
-      local function add(name, size, seq, rot, min, cseq)
-        local f, c = lf(plate, name, WHT, UDim2.new(), size, seq, rot, UDim.new(0, rad), cseq)
+      local function add(name, size, seq, rot, min, cseq, bottom)
+        local f, c = lf(plate, name, WHT, bottom and UDim2.fromScale(0, 1) or UDim2.new(), size, seq, rot, UDim.new(0, rad), cseq)
+        if bottom then f.AnchorPoint = Vector2.new(0, 1) end
         FX.SkinCorner(c, FX.TierDelta.button)
         f.BackgroundTransparency = 1
         r.fr[#r.fr + 1] = f
@@ -4410,6 +4414,8 @@ function FX.GlassTab(b, k, time)
       add("GlassLens", UDim2.fromScale(1, 1), S.tabLens, 90, 4)
       add("GlassBody", UDim2.fromScale(1, 1), S.tabBody, 90, 4, BODY)
       add("GlassSpec", UDim2.fromScale(1, 1), S.tabSpec, 45, 2)
+      add("GlassUnder", UDim2.fromScale(1, 0.62), S.tabUnder, 90, 2, nil, true)
+      r.under = r.fr[#r.fr]
       r.rim = lring(plate, S.tabRim)
       r.parts[#r.parts + 1] = {inst = r.rim, min = 3}
     end)
@@ -4546,6 +4552,8 @@ end
       f.BackgroundColor3 = Color3.new(1, 1, 1)
       f.BackgroundTransparency = 1
       f.BorderSizePixel = 0
+      f.AnchorPoint = Vector2.new(0.5, 0.5)
+      f.Position = UDim2.fromScale(0.5, 0.5)
       f.Size = UDim2.fromScale(1, 1)
       f.ZIndex = z
       f.Active = false
@@ -4570,15 +4578,17 @@ end
       return gl
     end
     -- one pass of the band from left to right; a pointer-lit owner is left alone
-    local function flash(gl, dur, tr)
+    local FULL = UDim2.fromScale(1, 1)
+    local function flash(gl, dur, tr, rev, seq)
       if MO.cur and MO.cur.gl == gl then return end
       gl.tok = gl.tok + 1
       local my = gl.tok
-      gl.g.Transparency = SEQ_BAND
+      gl.g.Transparency = seq or SEQ_BAND
       gl.f.BackgroundTransparency = tr
-      gl.g.Offset = Vector2.new(-1, 0)
+      gl.g.Offset = Vector2.new(rev and 1 or -1, 0)
+      if gl.f.Size ~= FULL then gl.f.Size = FULL end
       gl.f.Visible = true
-      tween(gl.g, dur, Quint, EOut, {Offset = Vector2.new(1, 0)})
+      tween(gl.g, dur, rev and QUART or Quint, EOut, {Offset = Vector2.new(rev and -1 or 1, 0)})
       task.delay(dur / spd() + 0.1, function()
         if gl.tok == my and gl.f.Parent then
           gl.f.Visible = false
@@ -4593,20 +4603,71 @@ end
       if w <= 0 then return 0.5 end
       return math.clamp((x - obj.AbsolutePosition.X) / w, -0.15, 1.15)
     end
+    -- [REMASTER v647] pointer depth: on Ultra the rim light turns toward the pointer, the sheen leans with it and the bevel highlight slides under it (extra engine-side
+    -- tweens on existing gradients, sampled at most every 0.09 s, no loops); a press compresses the lit pool and the release lets it rebound past rest and settle;
+    -- fast pointer travel lights the band a little hotter and one debounced timer cools it again.
+    local PRESS_SIZE = {card = UDim2.fromScale(0.985, 0.94), button = UDim2.fromScale(0.955, 0.8)}
+    local function depth_of(rec)
+      if lvl() ~= 1 then return nil end
+      local L = rec.layers
+      local d = {}
+      local rim, sh, bv = L.rim, L.sheen, L.bevel
+      if rim and rim.Parent and rim.Enabled then d.rim = rim:FindFirstChildOfClass("UIGradient") end
+      if sh and sh.Parent and sh.Visible then d.sh = sh:FindFirstChildOfClass("UIGradient") end
+      if bv and bv.Parent and bv.Visible then d.bv = bv:FindFirstChildOfClass("UIGradient") end
+      if d.rim or d.sh or d.bv then return d end
+      return nil
+    end
+    local function lean(d, f, t)
+      local k = f - 0.5
+      if d.rim then tween(d.rim, t, QUART, EOut, {Rotation = 45 + k * 46}) end
+      if d.sh then tween(d.sh, t, QUART, EOut, {Rotation = 90 + k * 16}) end
+      if d.bv then tween(d.bv, t, QUART, EOut, {Offset = Vector2.new(k * 0.55, 0)}) end
+    end
+    local function unlean(d)
+      if d.rim then tween(d.rim, 0.7, SINE, EInOut, {Rotation = 45}) end
+      if d.sh then tween(d.sh, 0.7, SINE, EInOut, {Rotation = 90}) end
+      if d.bv then tween(d.bv, 0.7, SINE, EInOut, {Offset = Vector2.zero}) end
+    end
+    function MO.heat(cur, v)
+      if cur.state == 2 then return end
+      local gl = cur.gl
+      tween(gl.f, 0.16, QUART, EOut, {BackgroundTransparency = HOV[cur.rec.tier] - math.min(0.12, (v - 0.9) * 0.06)})
+      cur.hot = os.clock() + 0.42
+      if cur.cool then return end
+      cur.cool = true
+      local function chk()
+        if MO.cur ~= cur or not gl.f.Parent then
+          cur.cool = false
+          return
+        end
+        local rem = cur.hot - os.clock()
+        if rem > 0.02 then
+          task.delay(rem, chk)
+          return
+        end
+        cur.cool = false
+        if cur.state ~= 2 then tween(gl.f, 0.5, SINE, EInOut, {BackgroundTransparency = HOV[cur.rec.tier]}) end
+      end
+      task.delay(0.42, chk)
+    end
     local function release(cur)
       if MO.cur == cur then MO.cur = nil end
       if cur.conn then
         cur.conn:Disconnect()
         cur.conn = nil
       end
+      if cur.d then unlean(cur.d) end
       local gl = cur.gl
       gl.tok = gl.tok + 1
       local my = gl.tok
       if gl.f.Parent then
         tween(gl.f, 0.34, SINE, EInOut, {BackgroundTransparency = 1})
+        tween(gl.f, 0.34, SINE, EInOut, {Size = FULL})
         task.delay(0.34 / spd() + 0.12, function()
           if gl.tok == my and gl.f.Parent then
             gl.f.Visible = false
+            gl.f.Size = FULL
             gl.g.Offset = Vector2.new(-1, 0)
             gl.g.Transparency = SEQ_BAND
           end
@@ -4632,32 +4693,63 @@ end
       local gl = cur and cur.gl or glint_of(rec)
       if not gl then return end
       if not cur then
-        cur = {obj = obj, gl = gl, last = 0}
+        cur = {obj = obj, gl = gl, last = 0, state = 0, pf = 0.5, rec = rec}
         MO.cur = cur
         gl.tok = gl.tok + 1
         gl.f.BackgroundTransparency = 1
+        if gl.f.Size ~= FULL then gl.f.Size = FULL end
         gl.f.Visible = true
+        cur.d = depth_of(rec)
         local p = 0.5
         if not (UserInputService.TouchEnabled and not UserInputService.MouseEnabled) then
           local okm, loc = pcall(UserInputService.GetMouseLocation, UserInputService)
           if okm and loc then p = frac(obj, loc.X) end
           cur.conn = obj.MouseMoved:Connect(function(x)
             local t = os.clock()
-            if t - cur.last < 0.045 then return end
+            local dt = t - cur.last
+            if dt < 0.045 then return end
             cur.last = t
+            local f = frac(obj, x)
             -- a long ease-out on every retarget: the band trails the pointer and decelerates into place instead of snapping to it
-            tween(gl.g, 0.28, QUART, EOut, {Offset = Vector2.new(frac(obj, x) - 0.5, 0)})
+            tween(gl.g, 0.28, QUART, EOut, {Offset = Vector2.new(f - 0.5, 0)})
+            local v = dt < 0.25 and math.abs(f - cur.pf) / dt or 0
+            cur.pf = f
+            if cur.d and t - (cur.lt or 0) >= 0.09 then
+              cur.lt = t
+              lean(cur.d, f, 0.5)
+            end
+            if v > 0.9 then MO.heat(cur, v) end
           end)
         end
         gl.g.Offset = Vector2.new(p - 0.5, 0)
+        cur.pf = p
+        if cur.d then lean(cur.d, p, 0.6) end
       end
-      -- pressed = a narrower, hotter band (concentrated reflection); hover = the wide soft one
+      local prev = cur.state
+      cur.state = state
+      -- pressed = a narrower, hotter band that compresses (concentrated reflection); hover = the wide soft one; releasing rebounds past rest and settles
       gl.g.Transparency = state == 2 and SEQ_TIGHT or SEQ_BAND
       if state == 2 then
         tween(gl.f, 0.07, Quad, EOut, {BackgroundTransparency = PRS[rec.tier]})
+        tween(gl.f, 0.09, Quad, EOut, {Size = PRESS_SIZE[rec.tier]})
       else
         tween(gl.f, 0.24, QUART, EOut, {BackgroundTransparency = HOV[rec.tier]})
+        tween(gl.f, prev == 2 and 0.46 or 0.3, prev == 2 and Back or QUART, EOut, {Size = FULL})
       end
+    end
+    -- the rim of a card catches the cascade wash as it passes and settles back (Ultra; skipped while the pointer is on the card; react rim rests at 0.35)
+    function MO.catch(rec, depth)
+      local rim = rec.layers.rim
+      if lvl() ~= 1 or not rim or not rim.Parent or not rim.Enabled then return end
+      if MO.cur and MO.cur.obj == rec.obj then return end
+      rec.catchK = (rec.catchK or 0) + 1
+      local my = rec.catchK
+      tween(rim, 0.16, QUART, EOut, {Transparency = 0.35 - (0.2 - depth * 0.1)})
+      task.delay(0.16 / spd(), function()
+        if rec.catchK == my and rim.Parent and not (MO.cur and MO.cur.obj == rec.obj) then
+          tween(rim, 0.7, SINE, EInOut, {Transparency = 0.35})
+        end
+      end)
     end
     MO.lum0 = FX.GlassLum
     function FX.GlassLum(obj, state, time)
@@ -4694,6 +4786,7 @@ end
           if not ok(2) or not rec.obj.Parent then return end
           local gl = glint_of(rec)
           if gl then flash(gl, 0.7, tr) end
+          pcall(MO.catch, rec, depth)
         end)
       end
     end
@@ -4722,6 +4815,10 @@ end
         r.glint = gl
       end
       flash(gl, 0.6, 0.3)
+      -- the light bounces back: one dimmer return pass a moment later (only if the tab is still the selected one)
+      task.delay(0.3 / spd(), function()
+        if r.k and r.k >= 0.99 and gl.f.Parent and ok(2) then flash(gl, 0.55, 0.58, true, SEQ_GLINT) end
+      end)
       local rim = r.rim
       if rim and rim.Parent then
         tween(rim, 0.12, Quad, EOut, {Transparency = 0.1})
@@ -4737,6 +4834,7 @@ end
       local prev = r0 and r0.k
       local res = MO.tab0(b, k, time)
       if res and prev ~= nil and prev < 0.99 and k >= 0.99 then pcall(MO.tab, b) end
+      if res and prev ~= nil and prev ~= k then pcall(MO.dock, b, prev, k) end
       return res
     end
 
@@ -4745,7 +4843,7 @@ end
       local now = c >= 0.5
       if now == st.on then return end
       st.on = now
-      if not now or not ok(2) then return end
+      if not ok(2) then return end
       local fill = st.fill
       if not fill or not fill.Parent then return end
       local gl = st.gl
@@ -4754,7 +4852,8 @@ end
         gl = make_glint(fill, UDim.new(0, fc and fc.CornerRadius.Offset or 7), fill.ZIndex, SEQ_GLINT, 20, nil)
         st.gl = gl
       end
-      flash(gl, 0.55, 0.3)
+      -- ON: the light runs in from the left; OFF: a dimmer pass drains back out the same way
+      if now then flash(gl, 0.55, 0.3) else flash(gl, 0.42, 0.6, true) end
     end
     MO.sw0 = FX.GlassSwitch
     function FX.GlassSwitch(sw, fill, dot, on)
@@ -4766,6 +4865,443 @@ end
         pcall(MO.flip, st, c)
       end
     end
+
+    -- ===== dock tabs (Home / Menu / Players / Music / Settings / Effect): every glyph has its own flourish =====
+    -- [REMASTER v648] selecting a tab plays that tab's signature on its glyph (Home lifts off, Menu flips, Players nods, Music beats twice, Settings winds up and spins, Effect
+    -- twinkles); the label follows a beat later, a sonar ring leaves the glyph, the glass fills upward from the tab's underside and a liquid bead stretches from the previous tab to
+    -- the new one while the indicator grows out of its centre. Hover lifts / tilts the glyph, a press squeezes it and the release rebounds. On Ultra the selected glyph keeps a very
+    -- slow idle loop. Engine-side tweens on the existing tab children; Ultra / High only, off in Low End UI Mode / Transitions off. Driven by the same k values FX.GlassTab already gets.
+    local DKB = Back or Quint
+    local DK_HOVER = {Home = {-2, 0, 1.08}, Menu = {-1, 0, 1.1}, Players = {0, -8, 1.06}, Music = {0, -6, 1.14}, Settings = {0, 40, 1.08}, ["Be someone's effect"] = {0, 45, 1.12}}
+    local DK_HOVER_DEF = {-1, 0, 1.06}
+    local DK_IDLE = {
+      Home = function(d) return {{d.ico, 2.4, {Position = UDim2.new(0.5, 0, 0, d.y0 - 1)}}} end,
+      Music = function(d) return {{d.ico, 1.15, {Rotation = 9}}} end,
+      Settings = function(d) return {{d.ico, 3.4, {Rotation = 16}}} end,
+      ["Be someone's effect"] = function(d) return {{d.sc, 1.5, {Scale = 1.16}}} end,
+    }
+    -- k values the dock sends: rest 0.18, hover 0.5, pressed 0.62, selected pressed 0.8, selected 1
+    local function dk_cls(k)
+      if k >= 0.99 then return "sel" end
+      if k >= 0.75 then return "spress" end
+      if k >= 0.55 then return "press" end
+      if k >= 0.35 then return "hover" end
+      return "rest"
+    end
+    -- the glyph / label / indicator of a dock tab, found once; the glyph is re-anchored on its own centre (same place on screen) so it can rotate and scale around it
+    local function dk_of(b)
+      local r = ctl[b]
+      if not r or not r.built then return nil end
+      local d = r.dk
+      if d and d.ico.Parent then return d end
+      local bar = b:FindFirstChild("Indicator")
+      if not bar or not bar:IsA("GuiObject") then return nil end
+      local labs = {}
+      for _, c in ipairs(b:GetChildren()) do
+        if c:IsA("TextLabel") then labs[#labs + 1] = c end
+      end
+      if #labs < 2 then return nil end
+      table.sort(labs, function(x, y) return x.Position.Y.Offset < y.Position.Y.Offset end)
+      local ico, lbl = labs[1], labs[2]
+      if ico.Size.X.Scale ~= 1 or ico.Position.X.Scale ~= 0 or ico.Position.X.Offset ~= 0 then return nil end
+      d = {ico = ico, lbl = lbl, bar = bar, bsz = bar.Size, lpos = lbl.Position, tok = 0, btok = 0}
+      d.y0 = ico.Position.Y.Offset + math.floor(ico.Size.Y.Offset / 2)
+      ico.AnchorPoint = Vector2.new(0.5, 0.5)
+      ico.Position = UDim2.new(0.5, 0, 0, d.y0)
+      d.sc = Util.Instance("UIScale", ico)
+      r.dk = d
+      return d
+    end
+    local function dk_pose(d, dy, rot, sc, t, style, dir)
+      d.dirty = true
+      tween(d.ico, t, style, dir, {Position = UDim2.new(0.5, 0, 0, d.y0 + dy), Rotation = rot})
+      tween(d.sc, t, style, dir, {Scale = sc})
+    end
+    local function dk_idle_stop(quiet)
+      local cur = MO.idl
+      if not cur then return end
+      MO.idl = nil
+      for _, tw in ipairs(cur.tws) do pcall(tw.Cancel, tw) end
+      local d = cur.d
+      if not quiet and d.ico.Parent then dk_pose(d, 0, 0, 1, 0.3, SINE, EInOut) end
+    end
+    local function dk_idle_start(b, d)
+      local mk = DK_IDLE[b.Name]
+      local svc = RealTweenService or TweenService
+      if not mk or not svc then return end
+      local cur = {b = b, d = d, tws = {}}
+      for _, sp in ipairs(mk(d)) do
+        local made, tw = pcall(function()
+          return svc:Create(sp[1], TweenInfo.new(sp[2], Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), sp[3])
+        end)
+        if made and tw then
+          cur.tws[#cur.tws + 1] = tw
+          tw:Play()
+        end
+      end
+      d.dirty = true
+      MO.idl = cur
+    end
+    -- everything back to the resting pose at once (Transitions turned off / quality dropped while a pose was held)
+    local function dk_reset(d)
+      d.tok += 1
+      d.btok += 1
+      d.dirty = false
+      if MO.idl and MO.idl.d == d then dk_idle_stop(true) end
+      d.ico.Position = UDim2.new(0.5, 0, 0, d.y0)
+      d.ico.Rotation = 0
+      d.sc.Scale = 1
+      d.bar.Size = d.bsz
+      d.lbl.Position = d.lpos
+    end
+    -- a step list: {w = seconds before the next step, {inst, time, style, dir, props}, ...}; {fn = f} runs f. A newer selection / deselection cancels the rest (d.tok).
+    local function dk_run(d, list, i, my)
+      if d.tok ~= my then return end
+      local e = list[i]
+      if not e then return end
+      if e.fn then e.fn() end
+      for _, sp in ipairs(e) do tween(sp[1], sp[2], sp[3], sp[4], sp[5]) end
+      if list[i + 1] then
+        if (e.w or 0) > 0 then
+          task.delay(e.w / spd(), dk_run, d, list, i + 1, my)
+        else
+          dk_run(d, list, i + 1, my)
+        end
+      end
+    end
+    local function dk_sig(d, key)
+      local ico, sc = d.ico, d.sc
+      local function P(dy) return UDim2.new(0.5, 0, 0, d.y0 + dy) end
+      if key == "Home" then
+        -- anticipation dip, lift-off, settle with a small overshoot
+        return {
+          {w = 0.07, {ico, 0.07, Quad, EOut, {Position = P(4)}}, {sc, 0.07, Quad, EOut, {Scale = 0.88}}},
+          {w = 0.16, {ico, 0.16, QUART, EOut, {Position = P(-4)}}, {sc, 0.16, QUART, EOut, {Scale = 1.18}}},
+          {w = 0, {ico, 0.36, DKB, EOut, {Position = P(0)}}, {sc, 0.36, DKB, EOut, {Scale = 1}}},
+        }
+      elseif key == "Menu" then
+        -- half turn (the glyph is symmetric under 180 degrees, so the reset is invisible) with a pop that settles
+        return {
+          {w = 0.14, {ico, 0.6, Quint, EOut, {Rotation = 180}}, {sc, 0.14, QUART, EOut, {Scale = 1.2}}},
+          {w = 0.5, {sc, 0.44, DKB, EOut, {Scale = 1}}},
+          {fn = function() ico.Rotation = 0 end},
+        }
+      elseif key == "Players" then
+        -- a friendly nod: tilt, counter-tilt, small tilt, settle
+        return {
+          {w = 0.1, {ico, 0.1, Quad, EOut, {Rotation = -16, Position = P(-1)}}},
+          {w = 0.12, {ico, 0.12, SINE, EInOut, {Rotation = 12}}},
+          {w = 0.1, {ico, 0.1, SINE, EInOut, {Rotation = -5}}},
+          {w = 0, {ico, 0.3, DKB, EOut, {Rotation = 0, Position = P(0)}}, {sc, 0.3, DKB, EOut, {Scale = 1}}},
+        }
+      elseif key == "Music" then
+        -- two beats with a sway
+        return {
+          {w = 0.09, {sc, 0.09, QUART, EOut, {Scale = 1.32}}, {ico, 0.09, QUART, EOut, {Rotation = -10}}},
+          {w = 0.1, {sc, 0.1, SINE, EInOut, {Scale = 0.94}}, {ico, 0.1, SINE, EInOut, {Rotation = 8}}},
+          {w = 0.09, {sc, 0.09, QUART, EOut, {Scale = 1.2}}, {ico, 0.09, QUART, EOut, {Rotation = -6}}},
+          {w = 0, {sc, 0.38, DKB, EOut, {Scale = 1}}, {ico, 0.38, DKB, EOut, {Rotation = 0}}},
+        }
+      elseif key == "Settings" then
+        -- wind back, then one full decelerating turn (360 degrees, the reset is invisible)
+        return {
+          {w = 0.1, {sc, 0.1, Quad, EOut, {Scale = 0.9}}, {ico, 0.1, Quad, EOut, {Rotation = -25}}},
+          {w = 0.55, {ico, 0.8, Quint, EOut, {Rotation = 360}}, {sc, 0.2, Quad, EOut, {Scale = 1.14}}},
+          {w = 0.3, {sc, 0.3, DKB, EOut, {Scale = 1}}},
+          {fn = function() ico.Rotation = 0 end},
+        }
+      elseif key == "Be someone's effect" then
+        -- twinkle: swell and quarter turn (4-point star, so the reset is invisible), settle
+        return {
+          {w = 0.14, {sc, 0.14, QUART, EOut, {Scale = 1.55}}, {ico, 0.14, QUART, EOut, {Rotation = 45}}},
+          {w = 0.4, {sc, 0.4, DKB, EOut, {Scale = 1}}, {ico, 0.4, Quint, EOut, {Rotation = 90}}},
+          {fn = function() ico.Rotation = 0 end},
+        }
+      end
+      return {
+        {w = 0.12, {sc, 0.12, QUART, EOut, {Scale = 1.2}}},
+        {w = 0, {sc, 0.34, DKB, EOut, {Scale = 1}}},
+      }
+    end
+    -- indicator geometry in the pill's own scale units (so UI scaling never matters)
+    local function dk_rect(pill, bar)
+      local pa, ps = pill.AbsolutePosition, pill.AbsoluteSize
+      if ps.X <= 0 or ps.Y <= 0 then return nil end
+      local ba, bs = bar.AbsolutePosition, bar.AbsoluteSize
+      if bs.X <= 0 then return nil end
+      return {x = (ba.X - pa.X) / ps.X, w = bs.X / ps.X, y = (ba.Y + bs.Y - pa.Y) / ps.Y, h = math.max(bs.Y, 2) / ps.Y}
+    end
+    -- one pooled bead: it stretches from the old indicator to span both tabs, then contracts onto the new one (small overshoot) and fades; the real indicator has grown by then
+    local function dk_bead(pill, ra, rb, color)
+      local bd = MO.bd
+      if not bd or not bd.f.Parent then
+        local f = Util.Instance("Frame", pill)
+        f.Name = "GlassBead"
+        f.AnchorPoint = Vector2.new(0, 1)
+        f.BackgroundColor3 = Color3.new(1, 1, 1)
+        f.BackgroundTransparency = 1
+        f.BorderSizePixel = 0
+        f.ZIndex = 9
+        f.Active = false
+        f.Interactable = false
+        f.Visible = false
+        local fc = Util.Instance("UICorner", f)
+        fc.CornerRadius = UDim.new(1, 0)
+        local fg = Util.Instance("UIGradient", f)
+        fg.Transparency = NS({{0, 0.75}, {0.18, 0}, {0.82, 0}, {1, 0.75}})
+        bd = {f = f, tok = 0}
+        MO.bd = bd
+      end
+      local f = bd.f
+      if f.Parent ~= pill then f.Parent = pill end
+      bd.tok += 1
+      local my = bd.tok
+      f.BackgroundColor3 = color
+      f.Position = UDim2.new(ra.x, 0, ra.y, 0)
+      f.Size = UDim2.new(ra.w, 0, ra.h, 0)
+      f.BackgroundTransparency = 0.1
+      f.Visible = true
+      local lo, hi = math.min(ra.x, rb.x), math.max(ra.x + ra.w, rb.x + rb.w)
+      tween(f, 0.17, QUART, EOut, {Position = UDim2.new(lo, 0, rb.y, 0), Size = UDim2.new(hi - lo, 0, rb.h * 1.9, 0)})
+      task.delay(0.15 / spd(), function()
+        if bd.tok == my and f.Parent then tween(f, 0.38, DKB, EOut, {Position = UDim2.new(rb.x, 0, rb.y, 0), Size = UDim2.new(rb.w, 0, rb.h, 0)}) end
+      end)
+      task.delay(0.55 / spd(), function()
+        if bd.tok == my and f.Parent then tween(f, 0.3, SINE, EInOut, {BackgroundTransparency = 1}) end
+      end)
+      task.delay(0.9 / spd(), function()
+        if bd.tok == my and f.Parent then f.Visible = false end
+      end)
+    end
+    -- one sonar ring per tab, leaves the glyph on selection
+    local function dk_ping(b, d)
+      local p = d.ping
+      if not p or not p.f.Parent then
+        local f = Util.Instance("Frame", b)
+        f.Name = "GlassPing"
+        f.AnchorPoint = Vector2.new(0.5, 0.5)
+        f.Position = UDim2.new(0.5, 0, 0, d.y0)
+        f.Size = UDim2.fromOffset(10, 10)
+        f.BackgroundTransparency = 1
+        f.BorderSizePixel = 0
+        f.ZIndex = b.ZIndex
+        f.Active = false
+        f.Interactable = false
+        f.Visible = false
+        local fc = Util.Instance("UICorner", f)
+        fc.CornerRadius = UDim.new(0.5, 0)
+        local st = Util.Instance("UIStroke", f)
+        st.Thickness = 1
+        st.Color = Color3.new(1, 1, 1)
+        st.Transparency = 1
+        p = {f = f, st = st, tok = 0}
+        d.ping = p
+      end
+      p.tok += 1
+      local my = p.tok
+      p.f.Size = UDim2.fromOffset(10, 10)
+      p.st.Transparency = 0.45
+      p.f.Visible = true
+      tween(p.f, 0.55, QUART, EOut, {Size = UDim2.fromOffset(26, 26)})
+      tween(p.st, 0.55, SINE, EOut, {Transparency = 1})
+      task.delay(0.62 / spd(), function()
+        if p.tok == my and p.f.Parent then p.f.Visible = false end
+      end)
+    end
+    -- the tab became selected (full = a real selection; not full = the selected tab was pressed again, only the glyph replays)
+    local function dk_in(b, d, key, full)
+      if MO.idl then dk_idle_stop(true) end
+      d.dirty = true
+      d.tok += 1
+      local my = d.tok
+      MO.sel = b
+      d.idleAt = os.clock() + 1.4
+      local from = nil
+      if full and MO.from and MO.from ~= b and os.clock() - (MO.fromAt or 0) < 0.8 then from = MO.from end
+      -- geometry first: the destination indicator is squeezed right below
+      local pill = b.Parent and b.Parent.Parent
+      local ra, rb, df
+      if from and pill and pill:IsA("GuiObject") then
+        df = dk_of(from)
+        if df then
+          ra = dk_rect(pill, df.bar)
+          rb = dk_rect(pill, d.bar)
+        end
+      end
+      dk_run(d, dk_sig(d, key), 1, my)
+      -- the label follows a beat after the glyph
+      local lbl = d.lbl
+      tween(lbl, 0.09, Quad, EOut, {Position = d.lpos + UDim2.fromOffset(0, 2)})
+      task.delay(0.09 / spd(), function()
+        if d.tok == my and lbl.Parent then tween(lbl, 0.34, DKB, EOut, {Position = d.lpos}) end
+      end)
+      -- the glass fills upward from the underside
+      local r = ctl[b]
+      local u = r and r.under
+      if u and u.Parent and u.Visible then
+        u.Size = UDim2.fromScale(1, 0.16)
+        tween(u, 0.6, DKB, EOut, {Size = UDim2.fromScale(1, 0.62)})
+      end
+      if not full then return end
+      pcall(dk_ping, b, d)
+      -- the indicator grows out of its centre once the bead is on its way
+      local bar = d.bar
+      d.btok += 1
+      local bt = d.btok
+      bar.Size = UDim2.new(0.18, 0, d.bsz.Y.Scale, d.bsz.Y.Offset)
+      task.delay(0.2 / spd(), function()
+        if d.btok == bt and bar.Parent then tween(bar, 0.42, DKB, EOut, {Size = d.bsz}) end
+      end)
+      if ra and rb then pcall(dk_bead, pill, ra, rb, bar.BackgroundColor3) end
+    end
+    -- the tab lost its selection (c = the class it moved to: rest / hover / press)
+    local function dk_out(b, d, key, c)
+      d.tok += 1
+      d.btok += 1
+      local my = d.tok
+      MO.from, MO.fromAt = b, os.clock()
+      if MO.sel == b then MO.sel = nil end
+      if MO.idl and MO.idl.b == b then dk_idle_stop(true) end
+      tween(d.bar, 0.12, Quad, EOut, {Size = d.bsz})
+      local r = ctl[b]
+      local u = r and r.under
+      if u and u.Parent then tween(u, 0.2, Quad, EOut, {Size = UDim2.fromScale(1, 0.62)}) end
+      tween(d.lbl, 0.2, SINE, EInOut, {Position = d.lpos})
+      -- a half-finished spin finishes forward instead of unwinding
+      local ico = d.ico
+      local rr = ico.Rotation % 360
+      if rr ~= ico.Rotation then ico.Rotation = rr end
+      local base = rr > 180 and 360 or 0
+      if c == "press" then
+        dk_pose(d, 1, base, 0.84, 0.07, Quad, EOut)
+      elseif c == "hover" then
+        local h = DK_HOVER[key] or DK_HOVER_DEF
+        dk_pose(d, h[1], base + h[2], h[3], 0.3, SINE, EInOut)
+      else
+        dk_pose(d, 0, base, 1, 0.34, SINE, EInOut)
+      end
+      if base == 360 then
+        task.delay(0.45 / spd(), function()
+          if d.tok == my and ico.Parent then ico.Rotation = ico.Rotation - 360 end
+        end)
+      end
+    end
+    -- not selected: hover lifts / tilts the glyph, a press squeezes it, the release rebounds with a small overshoot
+    local function dk_apply(d, key, cl, fromPress)
+      if cl == "hover" then
+        local h = DK_HOVER[key] or DK_HOVER_DEF
+        dk_pose(d, h[1], h[2], h[3], fromPress and 0.38 or 0.22, fromPress and DKB or QUART, EOut)
+      elseif cl == "press" or cl == "spress" then
+        dk_pose(d, 1, 0, 0.84, 0.07, Quad, EOut)
+      else
+        dk_pose(d, 0, 0, 1, fromPress and 0.38 or 0.3, fromPress and DKB or SINE, fromPress and EOut or EInOut)
+      end
+    end
+    function MO.dock(b, prev, k)
+      local r = ctl[b]
+      local d0 = r and r.dk
+      if not ok(2) then
+        if d0 and d0.dirty and d0.ico.Parent then dk_reset(d0) end
+        return
+      end
+      local d = dk_of(b)
+      if not d then return end
+      local a, c = dk_cls(prev), dk_cls(k)
+      if a == c then return end
+      local key = b.Name
+      if c == "sel" then
+        dk_in(b, d, key, a ~= "spress")
+      elseif a == "sel" then
+        if c == "spress" then
+          if MO.idl and MO.idl.b == b then dk_idle_stop(true) end
+          dk_apply(d, key, "press", false)
+        else
+          dk_out(b, d, key, c)
+        end
+      else
+        dk_apply(d, key, c, a == "press" or a == "spress")
+      end
+    end
+    -- Ultra: the selected glyph keeps a very slow idle loop (Home floats, Music and Settings sway, Effect breathes); started / stopped from the existing 2.5 s poll
+    function MO.dock_idle()
+      local cur, b = MO.idl, MO.sel
+      local r = b and b.Parent and ctl[b]
+      local d = r and r.dk
+      local want = d and DK_IDLE[b.Name] and ok(2) and lvl() == 1 and os.clock() >= (d.idleAt or 0) and shown(b, nil)
+      if want then
+        if cur and cur.b == b then return end
+        if cur then dk_idle_stop() end
+        dk_idle_start(b, d)
+      elseif cur then
+        dk_idle_stop()
+      end
+    end
+
+    -- ===== slider: grabbing the knob charges the lit fill with one pass of light, letting go settles it back with a dimmer return pass =====
+    function MO.knob(knob, st, state)
+      local prev = st.s
+      st.s = state
+      if prev == state or not ok(2) then return end
+      local bar = knob.Parent
+      local fill = bar and bar:FindFirstChild("GlassFill")
+      if not fill or not fill.Parent or not fill.Visible then return end
+      local gl = st.gl
+      if not gl or not gl.f.Parent then
+        local fc = fill:FindFirstChildOfClass("UICorner")
+        gl = make_glint(fill, UDim.new(0, fc and fc.CornerRadius.Offset or 0), fill.ZIndex, SEQ_GLINT, 0, nil)
+        st.gl = gl
+      end
+      if state == 2 then
+        flash(gl, 0.5, 0.34)
+      elseif prev == 2 then
+        flash(gl, 0.7, 0.55, true, SEQ_GLINT)
+      end
+    end
+    MO.knob0 = FX.GlassKnob
+    function FX.GlassKnob(knob)
+      local hot = MO.knob0(knob)
+      if type(hot) ~= "function" then return hot end
+      local st = {s = 0}
+      return function(state)
+        hot(state)
+        pcall(MO.knob, knob, st, state)
+      end
+    end
+
+    -- ===== popups: a dropdown list (or any floating glass) lights up when it opens: the rim turns a decelerating three-quarter turn while its light fades in =====
+    function MO.land(rec)
+      if not ok(2) then return end
+      local obj = rec.obj
+      if not obj.Parent or not shown(obj, nil) then return end
+      local rim = rec.layers.rim
+      if rim and rim.Parent and rim.Enabled then
+        rec.landT = rec.landT or rim.Transparency
+        local g = rim:FindFirstChildOfClass("UIGradient")
+        if g then
+          g.Rotation = -75
+          tween(g, 0.85, Quint, EOut, {Rotation = 45})
+        end
+        rim.Transparency = math.max(0.04, rec.landT - 0.3)
+        tween(rim, 0.7, SINE, EOut, {Transparency = rec.landT})
+      end
+      local gl = glint_of(rec)
+      if gl then flash(gl, 0.6, 0.55) end
+    end
+    local function watch(rec)
+      if rec.lw or rec.tier ~= "float" then return end
+      rec.lw = true
+      local o = rec.obj
+      o:GetPropertyChangedSignal("Visible"):Connect(function()
+        if o.Visible then pcall(MO.land, rec) end
+      end)
+    end
+    MO.surf0 = FX.GlassSurface
+    function FX.GlassSurface(obj, options)
+      MO.surf0(obj, options)
+      local rec = obj and reg[obj]
+      if rec then pcall(watch, rec) end
+    end
+    for _, rec in pairs(reg) do pcall(watch, rec) end
 
     -- ===== window: the rim light orbits the border (Ultra / High) and the corner specular slowly breathes (Ultra); it ignites on open =====
     -- One slow poll (2.5 s) decides whether the window is really on screen; hidden, folded, quality drop or Transitions off all stop the tweens.
@@ -4781,10 +5317,74 @@ end
       end
       return nil
     end
+    -- [REMASTER v647] Ultra only: four more slow loops on the window, each on its own period so the pattern never lines up (a caustic-like drift): the broad reflection slides
+    -- across the glass, the top sheen leans, the rim light and the inner lens glow breathe out of phase. Engine-side infinite tweens like the orbit; cancelled and restored with it.
+    local function drift_stop()
+      local d = A.dr
+      if not d then return end
+      A.dr = nil
+      for _, tw in ipairs(d.tw) do pcall(tw.Cancel, tw) end
+      if d.gg and d.gg.Parent then d.gg.Offset = Vector2.zero end
+      if d.sg and d.sg.Parent then d.sg.Rotation = 90 end
+      if d.rim and d.rim.Parent then d.rim.Transparency = d.rt end
+      if d.ln and d.ln.Parent then d.ln.Transparency = d.lt end
+    end
+    local function drift(rec)
+      if lvl() ~= 1 then
+        drift_stop()
+        return
+      end
+      if A.dr then return end
+      local svc = ts()
+      if not svc then return end
+      local L = rec.layers
+      local d = {tw = {}}
+      local function loop(inst, secs, props)
+        local made, tw = pcall(function()
+          return svc:Create(inst, TweenInfo.new(secs, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), props)
+        end)
+        if made and tw then
+          d.tw[#d.tw + 1] = tw
+          tw:Play()
+        end
+      end
+      local ga, sa, ln = L.glare, L.sheen, L.lens
+      if ga and ga.Parent and ga.Visible then
+        d.gg = ga:FindFirstChildOfClass("UIGradient")
+        if d.gg then
+          d.gg.Offset = Vector2.zero
+          loop(d.gg, 21, {Offset = Vector2.new(0.22, 0)})
+        end
+      end
+      if sa and sa.Parent and sa.Visible then
+        d.sg = sa:FindFirstChildOfClass("UIGradient")
+        if d.sg then
+          d.sg.Rotation = 90
+          loop(d.sg, 17, {Rotation = 82})
+        end
+      end
+      local rim = L.rim
+      if rim and rim.Parent and rim.Enabled then
+        rec.rimT = rec.rimT or rim.Transparency
+        d.rim, d.rt = rim, rec.rimT
+        rim.Transparency = d.rt
+        loop(rim, 6.5, {Transparency = math.max(0.02, d.rt - 0.12)})
+      end
+      if ln and ln.Parent and ln.Visible then
+        d.ln = ln:FindFirstChild("GlassLensRim")
+        if d.ln then
+          d.lt = d.ln.Transparency
+          loop(d.ln, 11, {Transparency = math.max(0.1, d.lt - 0.12)})
+        end
+      end
+      A.dr = d
+    end
     local function amb_stop()
       local t1, t2 = A.t1, A.t2
       if t1 then pcall(t1.Cancel, t1) end
       if t2 then pcall(t2.Cancel, t2) end
+      drift_stop()
+      A.nextSweep = nil
       if A.g and A.g.Parent then A.g.Rotation = 45 end
       if A.sg and A.sg.Parent then A.sg.Offset = Vector2.zero end
       A.t1, A.t2, A.g, A.sg, A.rec, A.on = nil, nil, nil, nil, nil, false
@@ -4818,6 +5418,7 @@ end
         if A.sg and A.sg.Parent then A.sg.Offset = Vector2.zero end
         A.sg = nil
       end
+      drift(rec)
     end
     function MO.amb_apply()
       local rec = amb_want()
@@ -4860,6 +5461,16 @@ end
       g.Rotation = -315
       tween(rim, 1.2, SINE, EOut, {Transparency = rec.rimT})
       tween(g, 1.5, Quint, EOut, {Rotation = 45})
+      -- settle pulse: once the rim has landed it flares a little and eases back (cancelled by a close)
+      MO.ft = (MO.ft or 0) + 1
+      local fk = MO.ft
+      task.delay(0.95 / spd(), function()
+        if MO.ft ~= fk or not rim.Parent then return end
+        tween(rim, 0.22, SINE, EOut, {Transparency = math.max(0.02, rec.rimT - 0.14)})
+        task.delay(0.22 / spd(), function()
+          if MO.ft == fk and rim.Parent then tween(rim, 0.7, SINE, EInOut, {Transparency = rec.rimT}) end
+        end)
+      end)
       local rest = rec.mrest
       if not rest then
         rest = {}
@@ -4881,6 +5492,18 @@ end
     function MO.fold()
       if A.on then amb_stop() end
       A.hold = os.clock() + 1.6
+      MO.ft = (MO.ft or 0) + 1
+      if not ok(2) then return end
+      local rec = win_rec()
+      local rim = rec and rec.layers.rim
+      if not rim or not rim.Parent or not rim.Enabled then return end
+      rec.rimT = rec.rimT or rim.Transparency
+      local my = MO.ft
+      -- closing: the rim light exhales (dims), then returns to rest while the window is away so the next open starts from its normal pose
+      tween(rim, 0.38, SINE, EInOut, {Transparency = 0.93})
+      task.delay(0.55 / spd(), function()
+        if MO.ft == my and rim.Parent then tween(rim, 0.6, SINE, EOut, {Transparency = rec.rimT}) end
+      end)
     end
     MO.lift0 = FX.GlassLift
     function FX.GlassLift(open)
@@ -4889,9 +5512,23 @@ end
     end
     pcall(FX.Perf.OnChange, MO.amb_kick)
     pcall(FX.OnLowEnd, MO.amb_kick)
+    -- an occasional, very soft specular pass over the whole window (Ultra, only while the ambient light is running); rides the poll below, no extra loop
+    function MO.glide()
+      if not A.on or not A.rec or lvl() ~= 1 then return end
+      local now = os.clock()
+      if not A.nextSweep then
+        A.nextSweep = now + 14 + math.random() * 10
+        return
+      end
+      if now < A.nextSweep then return end
+      A.nextSweep = now + 28 + math.random() * 24
+      pcall(MO.sweep0, A.rec.obj, 1.8, 0.4)
+    end
     task.spawn(function()
       while FX.GlassMotion == MO do
         pcall(MO.amb_apply)
+        pcall(MO.glide)
+        pcall(MO.dock_idle)
         task.wait(2.5)
       end
     end)
