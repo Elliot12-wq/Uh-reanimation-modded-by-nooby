@@ -7251,63 +7251,17 @@ marquee = "STEVETHEREALONE  //  ORIGINAL CREATOR  //  ",
 function FX.Intro(MainFrame, Music, marquee, opts)
 if FX.IntroCamBusy then return end
 FX.IntroCamBusy = true
-opts = opts or {}
-local CFG = FX.Cfg
-local DATA = FX.IntroData
-local DUR = FX.IntroLength
-local TH = DUR - 0.5
-local PERIOD = 60 / 126.02
-local INTENSITY = math.clamp(tonumber(CFG.IntroIntensity) or 1, 0.2, 3)
-local NAME = (tostring(CFG.IntroTitle):gsub("[^\32-\126]", "")):sub(1, 20):upper()
-if NAME == "" then NAME = "STEVETHEREALONE" end
-local SUB = DATA.credit
-if type(CFG.IntroSub) == "string" and CFG.IntroSub ~= "" then
-SUB = (CFG.IntroSub:gsub("[^\32-\126]", "")):sub(1, 60):upper()
-end
-local mtext = DATA.marquee
-if type(marquee) == "string" and type(CFG.IntroMarquee) == "string" and CFG.IntroMarquee ~= "" then
-mtext = marquee
-end
-mtext = (tostring(mtext):gsub("[^\32-\126]", ""))
-if mtext == "" then mtext = DATA.marquee end
-local REPS = math.clamp(math.ceil(3200 / math.max(8, #mtext * 8)), 6, 220)
-local BLACK = Color3.new(0, 0, 0)
-local CONFETTI = {Color3.fromRGB(255, 40, 80), Color3.fromRGB(40, 200, 255), Color3.fromRGB(255, 220, 60), Color3.fromRGB(120, 255, 150), WHITE}
-local STATUS = {"LOADING: TRIANGLE WARP DRIVE", "LOADING: CREATOR CREDITS", "LOADING: SPARKLES (VERY NECESSARY)", "LOADING: UI  >>  ALMOST THERE"}
-local bootLines = {"> CREATOR ....... STEVETHEREALONE", "> MODDED BY ..... NOOBY", "> VIBES .......... IMMACULATE"}
-local bootAt = {2.15, 2.5, 2.85}
 FX.IntroActive = true
-local N, S, conns = {}, {
-pulse = 0, flashK = 0, punch = 0, glitch = 0, shake = 0, split = 0, rayFlash = 0, lastBeat = -1,
-lsx = 0, lsy = 0, U = 1, CY = 0, titleDone = false, subDone = false, bootDone = false, lastN = 0, ev = 1,
-ghostT = nil, ghostWord = "", ghostRot = 0, status = 0, t0 = nil,
-}, {}
-local function clamp01(x) return math.max(0, math.min(1, x)) end
-local function lerp(a, b, k) return a + (b - a) * k end
-local function eOut(x) return 1 - (1 - x) ^ 3 end
-local function eIn(x) return x * x * x end
-local function eInOut(x)
-if x < 0.5 then return 4 * x * x * x end
-return 1 - ((-2 * x + 2) ^ 3) / 2
-end
-local function eBack(x)
-local c1 = 1.70158
-local c3 = c1 + 1
-return 1 + c3 * (x - 1) ^ 3 + c1 * (x - 1) ^ 2
-end
-local function accent()
-local c
-if CFG.IntroColorMode == 2 then
-c = Util.ParseHex(CFG.IntroColor)
-elseif CFG.IntroColorMode == 3 then
-c = WHITE
-elseif CFG.IntroColorMode == 4 and Util.Color then
-c = Util.Color.Cur
-else
-c = Util.DiscoColor(os.clock() * 0.48)
-end
-return typeof(c) == "Color3" and c or WHITE
-end
+opts = opts or {}
+local DUR = FX.IntroLength
+local FADE = 0.65
+local BLUE = Color3.fromRGB(22, 119, 255)
+local BLACK = Color3.new(0, 0, 0)
+local TEXT = "nooby's uh modded reanimation"
+local OUT, IN_OUT = Enum.EasingDirection.Out, Enum.EasingDirection.InOut
+local QUAD, QUINT, BACK, SINE = Enum.EasingStyle.Quad, Enum.EasingStyle.Quint, Enum.EasingStyle.Back, Enum.EasingStyle.Sine
+local N, conns, tweens = {}, {}, {}
+local S = {skipped = false, outro = false, endAt = 0, t0 = nil, T = nil}
 local function mk(class, parent, props)
 local o = Util.Instance(class, parent)
 if props then
@@ -7317,541 +7271,130 @@ end
 end
 return o
 end
-local function scr(s, frac)
-local n = math.floor(#s * clamp01(frac))
-if n >= #s then return s end
-local out = s:sub(1, n)
-for i = n + 1, #s do
-local ch = s:sub(i, i)
-if ch == " " then
-out = out .. " "
-else
-local k = math.random(1, #GLYPHS)
-out = out .. GLYPHS:sub(k, k)
+-- plain TweenService tweens (no UIAnimSpeed / performance scaling) so the intro is exactly DUR seconds on every profile
+local function tw(obj, dur, style, dir, props, delay)
+local t = TweenService:Create(obj, TweenInfo.new(dur, style, dir, 0, false, delay or 0), props)
+tweens[#tweens + 1] = t
+t:Play()
 end
-end
-return out
-end
-local function sfx(kind, pitch) pcall(FX.Play, kind, pitch) end
-local showHud = CFG.IntroHud and true or false
 N.stage = mk("Frame", MainFrame, {
 Size = UDim2.fromScale(1, 1), BackgroundColor3 = BLACK, BackgroundTransparency = 0,
 BorderSizePixel = 0, ZIndex = 1000000, ClipsDescendants = true, Active = true,
 })
-N.world = mk("Frame", N.stage, {
+-- square holder: 46% of the smaller screen side, so the disc is a true circle on every resolution; the block (disc + title) is centred on screen
+N.anchor = mk("Frame", N.stage, {
+AnchorPoint = Vector2.new(0.5, 0.61), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(0.46, 0.46),
+BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 2, Interactable = false,
+})
+do
+local ar = Util.Instance("UIAspectRatioConstraint", N.anchor)
+ar.AspectRatio = 1
+ar.AspectType = Enum.AspectType.FitWithinMaxSize
+end
+N.disc = mk("Frame", N.anchor, {
 AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1),
-BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 1, Interactable = false,
+BackgroundColor3 = WHITE, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 3, Interactable = false,
 })
-N.zoom = Util.Instance("UIScale", N.world)
-N.stars = {}
-for i = 1, (CFG.IntroStars and 30 or 0) do
-local f = mk("Frame", N.world, {
-AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0, ZIndex = 1, Size = UDim2.fromOffset(2, 2),
-BackgroundColor3 = WHITE, BackgroundTransparency = 1, Interactable = false,
+Util.Instance("UICorner", N.disc).CornerRadius = UDim.new(1, 0)
+N.discScale = mk("UIScale", N.disc, {Scale = 0.84})
+N.mark = mk("Frame", N.disc, {
+AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(0.96, 0.96),
+BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 4, Interactable = false,
 })
-N.stars[i] = {f = f, a = math.random() * math.pi * 2, r = math.random(), v = 0.15 + math.random() * 0.35, hot = i % 4 == 0}
-end
-N.rays = {}
-for i = 1, (CFG.IntroRays and 12 or 0) do
-local f = mk("Frame", N.world, {
-AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(10, 2 + (i % 3)), BackgroundColor3 = WHITE,
-BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 2, Visible = false, Interactable = false,
-})
-mk("UIGradient", f, {Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.2), NumberSequenceKeypoint.new(1, 1)})})
-N.rays[i] = {f = f, a = (i / 12) * math.pi * 2, w = ((i % 2 == 0) and 1 or -1) * (0.25 + (i % 5) * 0.08), th = 2 + (i % 3)}
-end
-N.mark = mk("Frame", N.world, {
-AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.36), Size = UDim2.fromOffset(240, 240),
-BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 3,
-})
-N.ms = mk("UIScale", N.mark, {Scale = 0.01})
 do
 local okT, tri = pcall(FX.NewTriangle3D, N.mark, {
-ZIndex = 4, Interactive = false, Dance = false, IsVisible = function() return N.stage.Parent ~= nil end,
+ZIndex = 5, Interactive = false, Dance = false, Halo = false,
+IsVisible = function() return N.stage.Parent ~= nil end,
 })
 if okT and tri then
 S.T = tri
-tri.baseSpin = 2.2
-pcall(tri.PopIn, tri)
-pcall(function() tri.yawVel = tri.yawVel + 14 end)
+-- no idle spin / drift for the logo: zero the spin, then freeze the pose a moment after the first frames are drawn
+tri.baseSpin = 0
+tri.yawVel = 0
+pcall(function()
+N.vp = tri.Layer:FindFirstChildOfClass("ViewportFrame")
+if N.vp then N.vp.ImageTransparency = 1 end
+end)
+task.delay(0.5, function() tri.active = false end)
+else
+warn("[UhhhhhhFX] intro triangle failed: " .. tostring(tri))
 end
 end
-N.scan = mk("Frame", N.world, {
-AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.new(1, 0, 0, 60), BackgroundColor3 = WHITE,
-BorderSizePixel = 0, ZIndex = 4, Visible = false, Interactable = false,
+N.dot = mk("Frame", N.anchor, {
+AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.93, 0.07), Size = UDim2.fromScale(0.17, 0.17),
+BackgroundColor3 = BLUE, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 6, Interactable = false,
 })
-mk("UIGradient", N.scan, {Rotation = 90, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0.6)})})
-N.scanLine = mk("Frame", N.scan, {
-AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 2),
-BackgroundColor3 = WHITE, BorderSizePixel = 0, Interactable = false,
+Util.Instance("UICorner", N.dot).CornerRadius = UDim.new(1, 0)
+N.dotScale = mk("UIScale", N.dot, {Scale = 0.01})
+N.text = mk("TextLabel", N.anchor, {
+AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 1.1, 8), Size = UDim2.fromScale(1.7, 0.13),
+BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.GothamMedium, Text = TEXT, TextColor3 = WHITE,
+TextScaled = true, TextWrapped = false, TextTransparency = 1, ZIndex = 6, Interactable = false,
 })
-N.tears = {}
-for i = 1, 3 do
-N.tears[i] = mk("Frame", N.world, {
-Size = UDim2.new(1, 0, 0, 6), BorderSizePixel = 0, ZIndex = 9, Visible = false,
-BackgroundColor3 = WHITE, Interactable = false,
+do
+local tc = Util.Instance("UITextSizeConstraint", N.text)
+tc.MinTextSize = 8
+tc.MaxTextSize = 30
+end
+N.skip = mk("TextButton", N.stage, {
+AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -16, 1, -16), Size = UDim2.fromOffset(64, 28),
+BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.GothamMedium, Text = "skip", TextSize = 13,
+TextColor3 = Color3.fromRGB(150, 150, 150), TextTransparency = 1, AutoButtonColor = false, ZIndex = 6,
 })
+local function fadeOut(dur)
+tw(N.stage, dur, SINE, IN_OUT, {BackgroundTransparency = 1})
+tw(N.disc, dur, SINE, IN_OUT, {BackgroundTransparency = 1})
+if N.vp then tw(N.vp, dur, SINE, IN_OUT, {ImageTransparency = 1}) end
+tw(N.dot, dur, SINE, IN_OUT, {BackgroundTransparency = 1})
+tw(N.text, dur, SINE, IN_OUT, {TextTransparency = 1})
+tw(N.skip, dur, SINE, IN_OUT, {TextTransparency = 1})
 end
-N.ghost = mk("TextLabel", N.world, {
-AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.GothamBlack,
-TextColor3 = WHITE, TextScaled = true, Text = "", TextTransparency = 1, ZIndex = 2, Interactable = false,
-})
-N.box = mk("Frame", N.world, {
-AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 5, Interactable = false,
-})
-N.boxS = mk("UIScale", N.box, {Scale = 0.01})
-local function big(z, color)
-return mk("TextLabel", N.box, {
-AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1),
-BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.Arcade, TextColor3 = color,
-TextScaled = true, Text = "", TextTransparency = 1, ZIndex = z, Interactable = false,
-})
-end
-N.lblR, N.lblB, N.lblM = big(1, Color3.fromRGB(255, 40, 80)), big(2, Color3.fromRGB(40, 200, 255)), big(3, WHITE)
-N.lblM.TextStrokeTransparency = 0.45
-N.uline = mk("Frame", N.world, {
-AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.fromOffset(0, 3), BackgroundColor3 = WHITE,
-BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 6, Interactable = false,
-})
-N.sub = mk("TextLabel", N.world, {
-AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.Code,
-TextSize = 14, TextColor3 = WHITE, TextTransparency = 1, Text = "", ZIndex = 6, Interactable = false,
-})
-N.boot = mk("TextLabel", N.world, {
-AnchorPoint = Vector2.new(0.5, 0), BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.Code,
-TextSize = 14, TextColor3 = WHITE, TextTransparency = 1, Text = "", ZIndex = 6, Interactable = false,
-TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-})
-N.conf = {}
-for i = 1, 32 do
-local f = mk("Frame", N.world, {
-AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(6 + (i % 3) * 2, 10 + (i % 4) * 2),
-BackgroundColor3 = CONFETTI[(i % #CONFETTI) + 1], BackgroundTransparency = 1, BorderSizePixel = 0,
-ZIndex = 8, Visible = false, Interactable = false,
-})
-N.conf[i] = {f = f, x = 0, y = 0, vx = 0, vy = 0, r = 0, vr = 0, life = 0}
-end
-N.tick = mk("Frame", N.stage, {
-AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.new(1, 0, 0, 24), BackgroundColor3 = BLACK,
-BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 11, ClipsDescendants = true, Visible = false, Interactable = false,
-})
-N.tickA = mk("Frame", N.tick, {Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = WHITE, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 13, Interactable = false})
-N.tickB = mk("Frame", N.tick, {
-AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 1),
-BackgroundColor3 = WHITE, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 13, Interactable = false,
-})
-N.tickTxt = mk("TextLabel", N.tick, {
-Size = UDim2.new(0, 9000, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.Code,
-TextSize = 15, TextColor3 = WHITE, TextTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
-Text = string.rep(mtext, REPS), ZIndex = 12, Interactable = false,
-})
-N.barTop = mk("Frame", N.stage, {
-AnchorPoint = Vector2.new(0, 0), Position = UDim2.fromScale(0, 0), Size = UDim2.new(1, 0, 0, 0),
-BackgroundColor3 = BLACK, BorderSizePixel = 0, ZIndex = 12, Interactable = false,
-})
-N.barBot = mk("Frame", N.stage, {
-AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 0),
-BackgroundColor3 = BLACK, BorderSizePixel = 0, ZIndex = 12, Interactable = false,
-})
-N.hud = {}
-for _, c in ipairs({{0, 0}, {1, 0}, {0, 1}, {1, 1}}) do
-local ax, ay = c[1], c[2]
-local host = mk("Frame", N.stage, {
-AnchorPoint = Vector2.new(ax, ay), Size = UDim2.fromOffset(30, 30), BackgroundTransparency = 1,
-BorderSizePixel = 0, ZIndex = 14, Visible = showHud, Interactable = false,
-})
-local h = mk("Frame", host, {
-AnchorPoint = Vector2.new(ax, ay), Position = UDim2.fromScale(ax, ay), Size = UDim2.new(1, 0, 0, 2),
-BorderSizePixel = 0, BackgroundColor3 = WHITE, BackgroundTransparency = 1, ZIndex = 14,
-})
-local v = mk("Frame", host, {
-AnchorPoint = Vector2.new(ax, ay), Position = UDim2.fromScale(ax, ay), Size = UDim2.new(0, 2, 1, 0),
-BorderSizePixel = 0, BackgroundColor3 = WHITE, BackgroundTransparency = 1, ZIndex = 14,
-})
-N.hud[#N.hud + 1] = {host = host, h = h, v = v, ax = ax, ay = ay}
-end
-local function hudText(ax, ay, pos, w)
-return mk("TextLabel", N.stage, {
-AnchorPoint = Vector2.new(ax, ay), Position = pos, Size = UDim2.fromOffset(w, 16), BackgroundTransparency = 1,
-BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 13, TextColor3 = WHITE, TextTransparency = 1,
-ZIndex = 15, Text = "", Visible = showHud, Interactable = false,
-TextXAlignment = ax == 0 and Enum.TextXAlignment.Left or Enum.TextXAlignment.Right,
-})
-end
-N.tcL = hudText(0, 0, UDim2.new(0, 46, 0, 12), 420)
-N.nowL = hudText(0, 1, UDim2.new(0, 46, 1, -52), 420)
-N.modL = hudText(1, 1, UDim2.new(1, -46, 1, -34), 420)
-N.ctrL = hudText(0, 1, UDim2.new(0, 46, 1, -34), 420)
-N.progBg = mk("Frame", N.stage, {
-AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 3),
-BackgroundColor3 = WHITE, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 15, Interactable = false,
-})
-N.progFill = mk("Frame", N.progBg, {Size = UDim2.new(0, 0, 1, 0), BorderSizePixel = 0, BackgroundColor3 = WHITE, ZIndex = 16, Interactable = false})
-N.progDot = mk("Frame", N.progFill, {
-AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(7, 7),
-BackgroundColor3 = WHITE, BorderSizePixel = 0, ZIndex = 17, Interactable = false,
-})
-mk("UICorner", N.progDot, {CornerRadius = UDim.new(1, 0)})
-N.skipBtn = mk("TextButton", N.stage, {
-AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 14), Size = UDim2.fromOffset(200, 30),
-BackgroundColor3 = BLACK, BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.Code,
-TextSize = 14, TextColor3 = WHITE, TextTransparency = 1, Text = "SKIP INTRO  >>  OPEN UI", ZIndex = 30, AutoButtonColor = false,
-})
-N.skipStroke = mk("UIStroke", N.skipBtn, {Thickness = 1, Color = WHITE, Transparency = 1})
-N.skipScale = mk("UIScale", N.skipBtn, {})
-N.flash = mk("Frame", N.stage, {
-Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BackgroundTransparency = 1, BorderSizePixel = 0,
-ZIndex = 40, Interactable = false,
-})
-local function layout(sx, sy)
-S.U = math.clamp(sy / 720, 0.55, 1.2)
-S.CY = sy * 0.36
-local u = S.U
-local th = 56 * u
-local ty0 = S.CY + 158 * u
-N.box.Position = UDim2.fromOffset(sx * 0.5, ty0)
-N.box.Size = UDim2.fromOffset(math.min(sx * 0.86, 820), th)
-local subY = ty0 + th * 0.5 + 16
-N.sub.Position = UDim2.fromOffset(sx * 0.5, subY)
-N.sub.Size = UDim2.fromOffset(math.min(sx * 0.9, 640), 20)
-N.boot.Position = UDim2.fromOffset(sx * 0.5, subY + 20)
-N.boot.Size = UDim2.fromOffset(340, 54)
-N.uline.Position = UDim2.fromOffset(sx * 0.5, ty0 + th * 0.5 + 4)
-N.ghost.Position = UDim2.fromOffset(sx * 0.5, S.CY)
-N.ghost.Size = UDim2.fromOffset(math.min(sx * 0.9, 900), math.max(60, sy * 0.28))
-N.tick.Position = UDim2.fromOffset(0, sy - 78)
-N.tick.Visible = sy >= 520
-end
-local function impact(k, c)
-S.punch = math.max(S.punch, 0.03 + 0.03 * k)
-S.shake = math.max(S.shake, 5 + 6 * k)
-S.flashK = math.max(S.flashK, 0.12 + 0.2 * k)
-S.glitch = math.max(S.glitch, 0.4 + 0.3 * k)
-S.pulse = 1
-if S.T then S.T.pulse = 1 end
-pcall(FX.Ring, N.mark, c, 300 + 200 * k, 0.6, 2 + k)
-pcall(FX.Sparks, N.mark, c, math.floor(6 + 5 * k), 130 + 80 * k, 0.6)
-end
-local function confetti(n, power)
-local cx, cy = S.lsx * 0.5, S.CY
-local made = 0
-for i = 1, #N.conf do
-if made >= n then break end
-local c = N.conf[i]
-if c.life <= 0 then
-made = made + 1
-local a = math.random() * math.pi * 2
-local sp = (160 + math.random() * 360) * power * S.U
-c.x, c.y = cx, cy
-c.vx, c.vy = math.cos(a) * sp, math.sin(a) * sp - 260 * S.U
-c.r, c.vr = math.random() * 360, (math.random() - 0.5) * 900
-c.life = 0.9 + math.random() * 0.7
-c.f.BackgroundColor3 = (i % 3 == 0) and accent() or CONFETTI[(i % #CONFETTI) + 1]
-end
-end
-end
-local function ghost()
-S.ghostWord = DATA.chaos[math.random(1, #DATA.chaos)]
-S.ghostT = os.clock() - (S.t0 or os.clock())
-S.ghostRot = (math.random() - 0.5) * 14
-end
-local function bootTick() sfx("tick", 1.5) end
-local EV = {
-{0.04, function()
-S.flashK = 0.5
-sfx("open", 1.1)
-pcall(FX.BlurPulse, 12 * INTENSITY, 0.12, 1.8)
-end},
-{0.30, function()
-local c = accent()
-pcall(FX.Ring, N.mark, c, 420, 0.7, 3)
-pcall(FX.Sparks, N.mark, c, 10, 200, 0.7)
-sfx("release", 1)
-end},
-{0.62, function() S.glitch = 0.5 sfx("tick", 1.6) end},
-{0.85, function() S.glitch = 0.6 sfx("tick", 1.8) confetti(8, 0.5) end},
-{1.00, function() S.glitch = 0.8 sfx("tick", 1.7) end},
-{1.45, function() S.glitch = 0.6 sfx("tick", 1.9) end},
-{1.70, function() impact(0.5, accent()) sfx("release", 1.1) end},
-{1.95, function()
-impact(1, accent())
-S.rayFlash = 1
-confetti(18, 1)
-ghost()
-pcall(function() S.T.yawVel = S.T.yawVel + 10 end)
-sfx("hit", 1)
-end},
-{2.15, bootTick},
-{2.35, ghost},
-{2.50, bootTick},
-{2.70, ghost},
-{2.85, bootTick},
-{3.05, ghost},
-{3.25, function() S.glitch = 0.7 confetti(8, 0.6) sfx("tick", 1.9) end},
-{3.50, function()
-impact(1.3, accent())
-S.split = 1
-S.rayFlash = 1
-confetti(26, 1.35)
-ghost()
-pcall(function() S.T.yawVel = S.T.yawVel + 12 end)
-sfx("hit", 0.85)
-end},
-{3.62, function() sfx("reform", 1.1) end},
-{3.95, function() impact(0.6, accent()) S.split = 0.6 sfx("reform", 1) end},
-{TH, function()
-sfx("release", 0.9)
-pcall(FX.BlurPulse, 6, 0.1, 0.6)
-end},
-}
-local function step(t, dt, sx, sy)
-if sx ~= S.lsx or sy ~= S.lsy then
-S.lsx, S.lsy = sx, sy
-layout(sx, sy)
-end
-while S.ev <= #EV and t >= EV[S.ev][1] do
-if t - EV[S.ev][1] < 0.4 then pcall(EV[S.ev][2]) end
-S.ev = S.ev + 1
-end
-local u, col = S.U, accent()
-local outK = clamp01((t - TH) / (DUR - TH))
-local inK = clamp01(t / 0.2)
-local vis = inK * (1 - eIn(outK))
-local fo = 1 - clamp01(outK * 3)
-S.pulse = S.pulse * math.exp(-7 * dt)
-S.punch = S.punch * math.exp(-8 * dt)
-S.shake = S.shake * math.exp(-9 * dt)
-S.split = S.split * math.exp(-5 * dt)
-S.rayFlash = math.max(0, S.rayFlash - dt * 2)
-S.flashK = math.max(0, S.flashK - dt * 3.2)
-S.glitch = math.max(0, S.glitch - dt * 2.4)
-local beat = math.floor(t / PERIOD)
-if beat ~= S.lastBeat then
-S.lastBeat = beat
-S.pulse = 1
-if S.T then S.T.pulse = math.max(S.T.pulse or 0, 0.55) end
-end
-N.stage.BackgroundColor3 = BLACK:Lerp(col, 0.06 + S.pulse * 0.04 + S.flashK * 0.12)
-N.stage.BackgroundTransparency = eInOut(outK)
-local R = math.sqrt(sx * sx + sy * sy) * 0.5
-local sp = (0.35 + 3.2 * math.exp(-((t - 0.55) / 0.5) ^ 2) + 2.2 * math.exp(-((t - 2.9) / 0.35) ^ 2) + 3 * math.exp(-((t - 3.55) / 0.25) ^ 2)) * (1 - outK * 0.8)
-local ex = 0.8 * vis
-for i = 1, #N.stars do
-local s = N.stars[i]
-s.r = s.r + s.v * sp * dt * 0.6
-if s.r > 1 then
-s.r = math.random() * 0.08
-s.a = math.random() * math.pi * 2
-end
-local rr = s.r * s.r
-local f = s.f
-f.Position = UDim2.fromOffset(sx * 0.5 + math.cos(s.a) * rr * R, sy * 0.5 + math.sin(s.a) * rr * R)
-f.Size = UDim2.fromOffset(2 + sp * rr * 46, 2)
-f.Rotation = math.deg(s.a)
-f.BackgroundTransparency = 1 - math.min(1, rr * 2.5) * ex
-if s.hot then f.BackgroundColor3 = col end
-end
-local rayK = math.max(clamp01((t - 1.95) / 0.2) * (1 - clamp01((t - 4.15) / 0.3)), S.rayFlash) * fo
-for i = 1, #N.rays do
-local r = N.rays[i]
-if rayK > 0.02 then
-local a = r.a + t * r.w
-local L = R * 1.05 * (0.55 + 0.45 * rayK)
-r.f.Visible = true
-r.f.Position = UDim2.fromOffset(sx * 0.5 + math.cos(a) * L * 0.5, S.CY + math.sin(a) * L * 0.5)
-r.f.Size = UDim2.fromOffset(L, r.th + S.pulse * 2)
-r.f.Rotation = math.deg(a)
-r.f.BackgroundColor3 = col
-r.f.BackgroundTransparency = 1 - rayK * 0.5
-elseif r.f.Visible then
-r.f.Visible = false
-end
-end
-local hopK = clamp01((t - 0.9) / 0.3) * (1 - clamp01(outK * 2))
-local hop = math.abs(math.sin(t * math.pi / PERIOD)) * 14 * u * hopK
-N.mark.Position = UDim2.fromOffset(sx * 0.5, S.CY - hop + math.sin(t * 2.2) * 4 * u * (1 - hopK))
-N.ms.Scale = math.max(0.01, eBack(clamp01((t - 0.12) / 0.8)) * u * (1 - eIn(outK)) * (1 + S.pulse * 0.035))
-local tIn = clamp01((t - 1.0) / 0.65)
-local lockK = eOut(clamp01((t - 1.0) / 0.75))
-if not S.titleDone and t >= 1.0 then
-local n = math.floor(#NAME * tIn)
-if n ~= S.lastN then
-S.lastN = n
-if n > 0 and n % 2 == 0 then sfx("tick", 1.7) end
-end
-local s = scr(NAME, tIn)
-N.lblM.Text, N.lblR.Text, N.lblB.Text = s, s, s
-S.titleDone = tIn >= 1
-end
-local c = (1 - lockK) * 22 * u + S.pulse * 3 + S.split * 26 * u
-N.lblR.Position = UDim2.new(0.5, -c, 0.5, 0)
-N.lblB.Position = UDim2.new(0.5, c, 0.5, 0)
-local ta = clamp01((t - 1.0) / 0.12) * fo
-N.lblM.TextTransparency = 1 - ta
-N.lblR.TextTransparency = 1 - ta * math.min(1, 0.12 + 0.43 * (1 - lockK) + S.split * 0.5)
-N.lblB.TextTransparency = N.lblR.TextTransparency
-local sig = 1
-if t >= 3.5 then
-local x = t - 3.5
-sig = sig + 0.2 * math.exp(-7 * x) * math.cos(x * 16)
-end
-if t >= 3.95 then
-local x = t - 3.95
-sig = sig + 0.08 * math.exp(-8 * x) * math.cos(x * 18)
-end
-local wobK = clamp01((t - 1.95) / 0.1) * (1 - clamp01((t - 3.45) / 0.1))
-N.box.Rotation = math.sin(t * 11) * 1.4 * wobK
-N.boxS.Scale = math.max(0.01, (t < 1.0) and 0.01 or eBack(clamp01((t - 1.0) / 0.35))) * sig * (1 + S.pulse * 0.03) * (1 + outK * 0.35)
-local gk = S.ghostT and (t - S.ghostT) or 9
-local ga = clamp01(1 - gk / 0.3)
-N.ghost.Text = S.ghostWord
-N.ghost.TextColor3 = col
-N.ghost.Rotation = S.ghostRot * (1 - ga * 0.5)
-N.ghost.TextTransparency = 1 - ga * 0.16 * fo
-local ulK = eOut(clamp01((t - 3.65) / 0.45))
-N.uline.Size = UDim2.fromOffset(math.min(sx * 0.86, 820) * 0.7 * ulK, 3)
-N.uline.BackgroundColor3 = col
-N.uline.BackgroundTransparency = 1 - ((ulK > 0) and 0.95 or 0) * fo
-if not S.subDone and t >= 1.35 then
-N.sub.Text = scr(SUB, (t - 1.4) / 0.55)
-S.subDone = t >= 1.95
-end
-local blink = (t > 3.95 and t < TH) and (math.floor(t * 4) % 2 == 0 and 1 or 0.55) or 1
-N.sub.TextColor3 = col
-N.sub.TextTransparency = 1 - clamp01((t - 1.4) / 0.2) * fo * blink
-if not S.bootDone and t >= bootAt[1] then
-local parts = {}
-for i = 1, #bootLines do
-local f = clamp01((t - bootAt[i]) / 0.3)
-if f > 0 then parts[#parts + 1] = scr(bootLines[i], f) end
-end
-N.boot.Text = table.concat(parts, "\n")
-S.bootDone = t >= bootAt[#bootAt] + 0.3
-end
-N.boot.TextColor3 = col
-N.boot.TextTransparency = 1 - clamp01((t - bootAt[1]) / 0.15) * fo * 0.9
-if CFG.IntroScan and t >= 1.0 and t < 1.7 then
-N.scan.Visible = true
-N.scan.Position = UDim2.fromOffset(sx * 0.5, sy * ((t - 1.0) / 0.7) - 60)
-N.scan.BackgroundColor3, N.scanLine.BackgroundColor3 = col, col
-elseif N.scan.Visible then
-N.scan.Visible = false
-end
-for i = 1, #N.tears do
-local f = N.tears[i]
-if S.glitch > 0.05 and math.random() < S.glitch * 0.8 then
-f.Visible = true
-f.Position = UDim2.new(0, (math.random() - 0.5) * 40 * S.glitch, 0, math.random() * sy)
-f.Size = UDim2.new(1, 0, 0, math.random(2, 10))
-f.BackgroundColor3 = math.random() < 0.5 and col or WHITE
-f.BackgroundTransparency = 0.45 + math.random() * 0.45
-elseif f.Visible then
-f.Visible = false
-end
-end
-for i = 1, #N.conf do
-local p = N.conf[i]
-if p.life > 0 then
-p.life = p.life - dt
-p.vy = p.vy + 900 * u * dt
-p.x = p.x + p.vx * dt
-p.y = p.y + p.vy * dt
-p.r = p.r + p.vr * dt
-p.f.Visible = p.life > 0
-p.f.Position = UDim2.fromOffset(p.x, p.y)
-p.f.Rotation = p.r
-p.f.BackgroundTransparency = 1 - clamp01(p.life / 0.35) * 0.95 * fo
-elseif p.f.Visible then
-p.f.Visible = false
-end
-end
-local tk = clamp01((t - 2.0) / 0.3) * (1 - clamp01((t - 4.2) / 0.3)) * fo
-N.tick.BackgroundTransparency = 1 - tk * 0.55
-N.tickA.BackgroundTransparency, N.tickB.BackgroundTransparency = 1 - tk, 1 - tk
-N.tickA.BackgroundColor3, N.tickB.BackgroundColor3 = col, col
-N.tickTxt.TextColor3 = col
-N.tickTxt.TextTransparency = 1 - tk
-local one = N.tickTxt.TextBounds.X / REPS
-if one > 1 then N.tickTxt.Position = UDim2.fromOffset(-((t * 460) % one), 0) end
-local bh = sy * 0.085 * eOut(clamp01(t / 0.6)) * (1 - eIn(outK))
-N.barTop.Size, N.barBot.Size = UDim2.new(1, 0, 0, bh), UDim2.new(1, 0, 0, bh)
-local hin = eOut(clamp01((t - 0.1) / 0.7))
-local inset = (22 + (1 - hin) * 80) * u
-for i = 1, #N.hud do
-local b = N.hud[i]
-b.host.Position = UDim2.new(b.ax, b.ax == 0 and inset or -inset, b.ay, b.ay == 0 and inset or -inset)
-local tr = 1 - hin * (1 - outK)
-if math.random() < 0.04 then tr = math.min(1, tr + 0.5) end
-b.h.BackgroundTransparency, b.v.BackgroundTransparency = tr, tr
-b.h.BackgroundColor3, b.v.BackgroundColor3 = col, col
-end
-local st = (t < 1.2 and 1) or (t < 2.4 and 2) or (t < 3.5 and 3) or 4
-if st ~= S.status then
-S.status = st
-N.nowL.Text = STATUS[st]
-end
-N.tcL.Text = string.format("NOOBY // BOOT  %04.2f / %04.2f", math.min(t, DUR), DUR)
-N.modL.Text = "ORIGINAL BY STEVETHEREALONE"
-N.ctrL.Text = string.format("SYS.INIT  %03d%%", math.floor(clamp01(t / TH) * 100))
-local hudA = math.min(1, 1 - hin * 0.85 * fo + (1 - fo))
-for _, l in ipairs({N.tcL, N.nowL, N.modL, N.ctrL}) do
-l.TextColor3 = col
-l.TextTransparency = hudA
-end
-N.progFill.Size = UDim2.new(clamp01(t / TH), 0, 1, 0)
-N.progFill.BackgroundColor3, N.progDot.BackgroundColor3 = col, col
-local pf = clamp01(outK * 1.5)
-N.progFill.BackgroundTransparency = pf
-N.progDot.BackgroundTransparency = math.max(pf, math.clamp(0.15 - S.pulse * 0.3, 0, 1))
-N.progDot.Size = UDim2.fromOffset(6 + S.pulse * 5, 6 + S.pulse * 5)
-N.progBg.BackgroundTransparency = 1 - 0.1 * vis
-local sv = fo * vis
-N.skipBtn.TextColor3, N.skipStroke.Color = col, col
-N.skipBtn.TextTransparency = 1 - sv
-N.skipBtn.BackgroundTransparency = 1 - 0.7 * sv
-N.skipStroke.Transparency = math.min(1, 0.2 + 0.22 * math.sin(t * 3) + (1 - sv))
-local endF = (clamp01((t - (DUR - 0.22)) / 0.22) ^ 2) * 0.9 * math.clamp(INTENSITY, 0, 1)
-N.flash.BackgroundColor3 = WHITE:Lerp(col, 0.35)
-N.flash.BackgroundTransparency = 1 - math.max(math.min(0.8, S.flashK * math.clamp(INTENSITY, 0, 1.2)), endF)
-N.zoom.Scale = 1 + S.punch * INTENSITY + 0.12 * eIn(outK)
-if S.shake > 0.1 then
-N.world.Position = UDim2.new(0.5, (math.random() - 0.5) * S.shake * INTENSITY, 0.5, (math.random() - 0.5) * S.shake * INTENSITY)
-elseif S.shake ~= 0 then
-S.shake = 0
-N.world.Position = UDim2.fromScale(0.5, 0.5)
-end
+-- the main UI starts its own open sequence as soon as the splash begins to fade (FX.PreBoot waits for IntroActive)
+local function beginOutro(dur)
+S.outro = true
+FX.IntroActive = false
+fadeOut(dur)
 end
 local function doSkip()
-if S.t0 and os.clock() - S.t0 < TH then S.t0 = os.clock() - TH end
+if S.skipped or S.outro or not S.t0 or os.clock() - S.t0 < 0.4 then return end
+S.skipped = true
+for _, t in ipairs(tweens) do pcall(t.Cancel, t) end
+beginOutro(0.25)
+S.endAt = os.clock() + 0.27
 end
 conns[#conns + 1] = UserInputService.InputBegan:Connect(function(input)
-if not S.t0 or os.clock() - S.t0 < 0.4 then return end
 if input.UserInputType == Enum.UserInputType.Keyboard then
 local kc = input.KeyCode
 if kc == Enum.KeyCode.Space or kc == Enum.KeyCode.Return or kc == Enum.KeyCode.Escape then doSkip() end
 end
 end)
-conns[#conns + 1] = N.skipBtn.Activated:Connect(doSkip)
-conns[#conns + 1] = N.skipBtn.MouseEnter:Connect(function()
-tween(N.skipScale, 0.2, Back, EOut, {Scale = 1.12})
-tween(N.skipStroke, 0.2, Quad, EOut, {Thickness = 2})
-end)
-conns[#conns + 1] = N.skipBtn.MouseLeave:Connect(function()
-tween(N.skipScale, 0.3, Back, EOut, {Scale = 1})
-tween(N.skipStroke, 0.25, Quad, EOut, {Thickness = 1})
-end)
+conns[#conns + 1] = N.skip.Activated:Connect(doSkip)
+-- 0.45 - 1.10 s: white disc + triangle fade and scale into place
+tw(N.disc, 0.65, QUAD, OUT, {BackgroundTransparency = 0}, 0.45)
+tw(N.discScale, 0.65, QUINT, OUT, {Scale = 1}, 0.45)
+if N.vp then tw(N.vp, 0.6, QUAD, OUT, {ImageTransparency = 0}, 0.5) end
+-- 1.10 - 1.45 s: blue dot pops in
+tw(N.dot, 0.12, QUAD, OUT, {BackgroundTransparency = 0}, 1.1)
+tw(N.dotScale, 0.35, BACK, OUT, {Scale = 1}, 1.1)
+-- 1.30 - 1.80 s: brand name fades in underneath
+tw(N.text, 0.5, QUAD, OUT, {TextTransparency = 0}, 1.3)
+tw(N.text, 0.5, QUINT, OUT, {Position = UDim2.new(0.5, 0, 1.1, 0)}, 1.3)
+tw(N.skip, 0.4, QUAD, OUT, {TextTransparency = 0.55}, 0.6)
+-- 1.80 - 4.35 s: hold (nothing moves); 4.35 - 5.00 s: fade out onto the main UI
 local ok, err = pcall(function()
 S.t0 = os.clock()
-local last = S.t0
-while N.stage.Parent do
-local now = os.clock()
-local t = now - S.t0
-if t >= DUR then break end
-local dt = math.min(0.1, now - last)
-last = now
-local sz = N.stage.AbsoluteSize
-if sz.X >= 2 and sz.Y >= 2 then step(t, dt, sz.X, sz.Y) end
-RunService.Heartbeat:Wait()
+while true do
+local now = os.clock() - S.t0
+local pause
+if S.skipped then
+pause = S.endAt - os.clock()
+if pause <= 0 then break end
+else
+if not S.outro and now >= DUR - FADE then beginOutro(math.max(0.1, DUR - now)) end
+if now >= DUR then break end
+pause = S.outro and (DUR - now) or (DUR - FADE - now)
+end
+task.wait(math.clamp(pause, 0.001, 0.1))
 end
 end)
 if not ok then
@@ -7860,21 +7403,13 @@ end
 for _, c in ipairs(conns) do
 pcall(function() c:Disconnect() end)
 end
+for _, t in ipairs(tweens) do
+pcall(t.Cancel, t)
+end
 pcall(function() if S.T then S.T:Destroy() end end)
 pcall(function() N.stage:Destroy() end)
 FX.IntroCamBusy = false
 FX.IntroActive = false
-pcall(function()
-local fl = mk("Frame", MainFrame, {
-Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = WHITE, BackgroundTransparency = 1 - math.clamp(INTENSITY, 0, 1) * 0.9,
-BorderSizePixel = 0, Interactable = false, ZIndex = 256,
-})
-tween(fl, 1, Quad, EOut, {BackgroundTransparency = 1})
-Debris:AddItem(fl, 1.1)
-FX.Ring(MainFrame, accent(), 1000, 0.9, 6)
-FX.Ring(MainFrame, WHITE, 700, 0.7, 3)
-FX.IntroBlurOut(16)
-end)
 end
 function FX.IntroBlurOut(peak)
 pcall(FX.BlurPulse, peak or 12, 0.2, 1.7, true, 0.12)
@@ -11181,8 +10716,8 @@ end
 return lv
 end)
 end
-if SaveData.ModuleLoadMode == nil and tier <= 2 then
-SaveData.ModuleLoadMode = tier == 1 and 4 or 2
+if SaveData.ModuleLoadMode == nil then
+SaveData.ModuleLoadMode = 4 -- Slow (1 at a time, paced) is the default on every device tier
 end
 end)
 end
@@ -11314,61 +10849,20 @@ end
 return
 end
 Util.IntroRunning = true
-Util.IntroMusicReady = false
+Util.IntroMusicReady = true
 Util.IntroTheme = false
 Util.FX.IntroActive = true
-pcall(Util.PlayCredits)
-Util.FX.IntroActive = true
-task.spawn(function()
-pcall(function()
-UISound.Music.Volume = 0
-local idx = nil
-Util.IntroTheme = (not idx) and Util.ThemeSong.Ensure(40)
-if Util.IntroTheme and not idx then
-for i, entry in ipairs(MusicPlayer.Database) do
-if entry.Theme then
-idx = i
-break
-end
-end
-end
-if not idx then idx = 1 end
-local waited = os.clock()
-if not MusicPlayer.Switching then UISound.Music.Volume = 1 end
-MusicPlayer.PlayMusic(idx)
-while MusicPlayer.Switching and os.clock() - waited < 15 do RunService.Heartbeat:Wait() end
-if MusicPlayer.LastMusic ~= idx and not UISound.Music.IsPlaying then
-MusicPlayer.PlayMusic(idx)
-while MusicPlayer.Switching and os.clock() - waited < 15 do RunService.Heartbeat:Wait() end
-end
-if not UISound.Music.IsPlaying then
-UISound.Music.TimePosition = 0
-UISound.Music:Play()
-end
-UISound.Music.Volume = 1
-local w2 = os.clock()
-repeat RunService.Heartbeat:Wait() until (UISound.Music.IsPlaying and UISound.Music.TimePosition > 0.02) or os.clock() - w2 > 3
-end)
-Util.IntroMusicReady = true
-end)
-local okAll, errAll
-okAll, errAll = pcall(Util.FX.Intro, UIMainFrame, UISound.Music, Util.FX.MarqueeText(""), {
-Preview = preview,
-Ready = function() return Util.IntroMusicReady end,
-Theme = function() return Util.IntroTheme and Util.ThemeSong or nil end,
-ClickSnd = UISound.Click,
-})
+local okAll, errAll = pcall(Util.FX.Intro, UIMainFrame, UISound.Music, nil, {Preview = preview})
 if not okAll then
 warn("[Uhhhhhh] intro failed (UI is unaffected): " .. tostring(errAll))
 end
 Util.FX.IntroCamBusy = false
 Util.FX.IntroActive = false
+if not preview then
+task.spawn(MusicPlayer.PlayDefault)
 if SaveData.MuteUIMusic then
-TweenService:Create(UISound.Music, TweenInfo.new(3, Enum.EasingStyle.Linear), {
-Volume = 0
-}):Play()
-else
-UISound.Music.Volume = 1
+UISound.Music.Volume = 0
+end
 end
 Util.IntroRunning = false
 end
@@ -56533,7 +56027,7 @@ end
 local function AddModules(list, onEach)
 local names = {}
 local logging = ""
-Util.ModuleYield(true)
+if not onEach then Util.ModuleYield(true) end -- loader-driven calls (onEach) keep the slice RunPhase started, so compile + chunk execution count against the budget
 if type(list) == "table" then
 for i=1, #list do
 local name, err = Util.AddModuleAt(list, i)
@@ -63328,7 +62822,7 @@ local Security = {
 Findings = {},
 Errors = {},
 Skipped = {},
-Stats = {Scanned = 0, PassScanned = 0, Flagged = 0, Deleted = 0, Skipped = 0, Passes = 0, Errors = 0, Quarantined = 0, Incomplete = 0, Unverified = 0, Malicious = 0, Suspicious = 0},
+Stats = {Scanned = 0, PassScanned = 0, Flagged = 0, Deleted = 0, Skipped = 0, Passes = 0, Errors = 0, Quarantined = 0, Incomplete = 0, Unverified = 0, Malicious = 0, Suspicious = 0, Gated = 0, Blocked = 0, Warned = 0},
 Records = {},
 StatusText = "Security: starting...",
 OnStatus = nil,
@@ -63398,6 +62892,10 @@ MaxDecoded = 12,
 DecodeBudget = 98304,
 NestDepth = 3,
 NestOps = 24,
+StrongWeight = 45,
+MaxXor = 3,
+XorMaxBytes = 8192,
+SnippetMax = 110,
 PartialDelete = false,
 }
 Security.Config = cfg
@@ -63433,9 +62931,9 @@ local RULES = {
 {id = "cookie_ref", cat = "cred", w = 70, grp = "cookie", f = K("roblo|security"), ctx = true, desc = "reads or uses the account login cookie in code or in a value that is read or sent"},
 {id = "cookie_hdr", cat = "cred", w = 45, p = "headers%s*=%s*{[^}]-cookie[\"']?%s*[=:]", desc = "attaches a Cookie header to a request"},
 {id = "webhook", cat = "exfil", w = 60, grp = "webhook", any = KL{"/api/web|hooks/", "webhook.|lewisakura", "hooks.|hyra.io"}, desc = "sends data to a Discord webhook"},
-{id = "ip_logger", cat = "exfil", w = 60, any = KL{"grabi|fy.link", "iplog|ger.org", "iplog|ger.com", "2n|o.co", "yi|p.su", "blas|ze.tk", "leancod|ing.co", "stop|ify.co"}, desc = "points at an IP-logger link"},
+{id = "ip_logger", cat = "exfil", w = 60, any = KL{"grabi|fy.link", "iplog|ger.org", "iplog|ger.com", "2n|o.co", "yi|p.su", "blas|ze.tk", "leancod|ing.co", "stop|ify.co", "iplog|ger.ru", "iplog|ger.co", "ipgrab|ber.ru", "ipgra|ber.ru"}, desc = "points at an IP-logger link"},
 {id = "ip_lookup", cat = "intel", w = 30, any = KL{"api.ip|ify.org", "ip-|api.com", "ipin|fo.io", "checkip.ama|zonaws.com", "icanhaz|ip.com", "ifconfig.|me", "ipa|pi.co", "wtfis|myip.com", "ident.|me"}, desc = "looks up the player's public IP address"},
-{id = "hwid", cat = "intel", w = 20, any = KL{"hw|id", "clientid"}, desc = "reads a hardware / client identifier"},
+{id = "hwid", cat = "intel", w = 20, any = KL{"hw|id", "clientid", "rbxanalytics|service"}, desc = "reads a hardware / client identifier"},
 {id = "acct_info", cat = "intel", w = 12, any = KL{"account|age", "membership|type"}, desc = "collects account age / membership"},
 {id = "stealer_words", cat = "kw", w = 50, any = KL{"cookie|logger", "cookie|grabber", "token|grabber", "robux|stealer", "steal|cookie", "gra|bify", "ip|logger"}, desc = "contains stealer / IP-logger keywords"},
 {id = "trade_api", cat = "acct", w = 60, f = K("trades.|roblox.com"), desc = "uses the Roblox trade API"},
@@ -63455,6 +62953,14 @@ local RULES = {
 {id = "rev_kw", cat = "obf", w = 35, any = KL{"gnirts|daol", "tegp|tth", "ytiruces|olbor"}, desc = "contains a reversed loader / cookie keyword (hidden by string reversal)"},
 {id = "ws_conn", cat = "net", w = 8, any = KL{"websocket.|connect"}, desc = "opens a websocket connection"},
 {id = "dyn_dns", cat = "net", w = 15, any = KL{"ngr|ok.", "trycloud|flare.com", "serve|o.net", "duck|dns.org", "no-|ip.", "playit|.gg", "loca.|lt"}, desc = "talks to a tunnel / dynamic-DNS host often used for control servers"},
+{id = "cookie_file", cat = "cred", w = 70, grp = "cookie", any = KL{"robloxcookies|.dat", "cookies.|sqlite", "storage/|leveldb", "network/|cookies"}, desc = "reads a browser or Roblox cookie store file"},
+{id = "tg_bot", cat = "exfil", w = 55, grp = "webhook", any = KL{"api.tele|gram.org/bot"}, desc = "sends data to a Telegram bot"},
+{id = "exfil_catcher", cat = "exfil", w = 45, grp = "webhook", any = KL{"webhook.|site", "requestbin|.com", "pipedream|.net", "canary|tokens.com", "interact|.sh", "oast|.fun", "oast|.pro", "oast|.live"}, desc = "posts to a request-capture / out-of-band callback site"},
+{id = "b64_encode", cat = "exfil", w = 6, any = KL{"base64|encode", "b64|encode", "encode|64", "base64|.encode"}, desc = "encodes data before it is sent"},
+{id = "sec_off", cat = "evasion", w = 50, p = "savedata%.security", desc = "changes UH Security settings from inside a module"},
+{id = "script_write", cat = "persist", w = 12, p = "writefile%s*%([^%)\n]-%.lua", desc = "writes a script file to disk"},
+{id = "uh_overwrite", cat = "persist", w = 25, p = "writefile%s*%([^%)\n]-uhhhhhhreanim/modules", desc = "writes into the UH Admin modules folder"},
+{id = "uh_delete", cat = "destr", w = 65, p = "%f[%a]del%a*%s*%([^%)\n]-uhhhhhhreanim", desc = "deletes UH Admin files or folders"},
 }
 local function normalize(p) return (tostring(p):gsub("\\", "/")) end
 local function shortName(p) return normalize(p):match("([^/]+)$") or tostring(p) end
@@ -63604,6 +63110,11 @@ local b = tonumber(h, 16)
 if b == 10 or b == 13 then return nil end
 return string.char(b)
 end
+local function uniRepl(h)
+local b = tonumber(h, 16)
+if not b or b > 126 or b == 10 or b == 13 or b == 92 then return nil end
+return string.char(b)
+end
 local function decRepl(d)
 local b = tonumber(d)
 if b > 255 or b == 10 or b == 13 then return nil end
@@ -63614,6 +63125,7 @@ return ((w1 .. w2):gsub("[^\n]", ""))
 end
 local RUNDEC = "\\%d%d?%d?\\%d%d?%d?\\%d%d?%d?\\%d%d?%d?"
 local RUNHEX = "\\x%x%x\\x%x%x\\x%x%x\\x%x%x"
+local RUNUNI = "\\u{%x+}\\u{%x+}\\u{%x+}\\u{%x+}"
 local TINYP = "[\"'][^\"'\n][^\"'\n]?[\"']%s*%.%.%s*[\"']"
 local ILP = string.rep("[il1]", 9)
 local harvestAll, refine, newState
@@ -63661,25 +63173,63 @@ end
 local decMemo, decOrder = {}, {}
 local function memoDecode(key, tok, fn)
 local hit = decMemo[key]
-if hit ~= nil then return hit end
+if hit ~= nil then
+if type(hit) == "table" then return false, hit[1] end
+return hit
+end
 local raw = fn(tok)
-hit = (raw and texty(raw)) and raw or false
+local ok = raw and texty(raw)
+hit = ok and raw or false
+-- binary results (<= XorMaxBytes) are kept so the bounded XOR probe can look at them without decoding twice
+local bin = (not ok and raw and #raw >= 24 and #raw <= cfg.XorMaxBytes) and raw or nil
 if #tok <= 4096 then
-decMemo[key] = hit
+decMemo[key] = bin and {bin} or hit
 decOrder[#decOrder + 1] = key
 if #decOrder > 32 then decMemo[table.remove(decOrder, 1)] = nil end
 end
-return hit
+return hit, bin
 end
 local B64TOK = string.rep("[%w%+/]", 120) .. "[%w%+/]*=?=?"
 local HEXTOK = string.rep("%x%x", 60) .. "%x*"
 local BYTESP = "[{%(]%s*(%d+%s*,[%d%s,]+)[}%)]"
-local function decNote(state, text, line)
+local function decNote(state, text, line, kind)
 if #text == 0 or state.decBytes + #text > cfg.DecodeBudget then return end
 state.decBytes += #text
-state.dec[#state.dec + 1] = {text = text, line = line}
+state.dec[#state.dec + 1] = {text = text, line = line, kind = kind}
+end
+-- single-byte XOR probe: the first 48 bytes must turn into printable text under one key; at most MaxXor probes per scan, payloads <= XorMaxBytes. The result is only ever scanned as data.
+local bxor = bit32 and bit32.bxor
+local function xorKey(bin)
+local m = #bin < 48 and #bin or 48
+local b = {bin:byte(1, m)}
+for k = 1, 255 do
+local good = true
+for i = 1, m do
+local c = bxor(b[i], k)
+if (c < 32 and c ~= 9 and c ~= 10 and c ~= 13) or c > 126 then
+good = false
+break
+end
+end
+if good then return k end
+end
+return nil
+end
+local function xorNote(state, bin, blk, s, line0, kind)
+if not bxor or state.nXor >= cfg.MaxXor then return end
+state.nXor += 1
+local k = xorKey(bin)
+if not k then return end
+local map = {}
+for c = 0, 255 do map[string.char(c)] = string.char(bxor(c, k)) end
+local text = bin:gsub(".", map)
+if texty(text) then decNote(state, text, line0 + count(blk:sub(1, s - 1), "\n"), "XOR-encrypted " .. kind) end
 end
 local function harvest(blk, state, line0)
+-- split payloads ("AAAA" .. "BBBB") are joined first so a chunked base64 / hex blob is still one token (newlines are kept for line numbers)
+if blk:find("..", 1, true) then
+blk = blk:gsub("([\"'`])(%s*)%.%.(%s*)([\"'`])", function(_, w1, w2) return foldRepl(nil, w1, w2) end)
+end
 local ini = 1
 while state.nDec < cfg.MaxDecoded do
 local s, e = blk:find(B64TOK, ini)
@@ -63688,8 +63238,12 @@ ini = e + 1
 local tok = blk:sub(s, e)
 if #tok <= cfg.DecodeTokenMax then
 state.nDec += 1
-local raw = memoDecode("b" .. tok, tok, unb64)
-if raw then decNote(state, raw, line0 + count(blk:sub(1, s - 1), "\n")) end
+local raw, bin = memoDecode("b" .. tok, tok, unb64)
+if raw then
+decNote(state, raw, line0 + count(blk:sub(1, s - 1), "\n"), "base64")
+elseif bin then
+xorNote(state, bin, blk, s, line0, "base64")
+end
 end
 end
 ini = 1
@@ -63701,8 +63255,12 @@ local tok = blk:sub(s, e)
 if #tok % 2 == 1 then tok = tok:sub(1, -2) end
 if #tok <= cfg.DecodeTokenMax then
 state.nDec += 1
-local raw = memoDecode("h" .. tok, tok, unhex)
-if raw then decNote(state, raw, line0 + count(blk:sub(1, s - 1), "\n")) end
+local raw, bin = memoDecode("h" .. tok, tok, unhex)
+if raw then
+decNote(state, raw, line0 + count(blk:sub(1, s - 1), "\n"), "hex")
+elseif bin then
+xorNote(state, bin, blk, s, line0, "hex")
+end
 end
 end
 ini = 1
@@ -63721,13 +63279,17 @@ out[n] = string.char(b)
 end
 if ok and n >= 20 then
 local raw = table.concat(out)
-if texty(raw) then decNote(state, raw, line0 + count(blk:sub(1, s - 1), "\n")) end
+if texty(raw) then
+decNote(state, raw, line0 + count(blk:sub(1, s - 1), "\n"), "byte-array")
+elseif n <= cfg.XorMaxBytes then
+xorNote(state, raw, blk, s, line0, "byte-array")
+end
 end
 end
 end
 end
 newState = function(gen, depth)
-return {ev = {}, flags = {}, esc = 0, escRuns = 0, hexid = 0, tiny = 0, chr = 0, rev = 0, dec = {}, nDec = 0, decBytes = 0, depth = depth or 0, t0 = os.clock(), gen = gen, bg = type(gen) == "number"}
+return {ev = {}, flags = {}, esc = 0, escRuns = 0, hexid = 0, tiny = 0, chr = 0, rev = 0, dec = {}, nDec = 0, nXor = 0, decBytes = 0, depth = depth or 0, t0 = os.clock(), gen = gen, bg = type(gen) == "number"}
 end
 -- finds base64 / hex / decimal-byte-array payloads in the original (case-preserved) source
 harvestAll = function(content, state, gen)
@@ -63840,11 +63402,12 @@ blk = masked:sub(pos, stop)
 end
 end
 blk = blk:gsub("\\\\", "\1\1")
-state.escRuns += count(blk, RUNDEC) + count(blk, RUNHEX)
-local x, d
+state.escRuns += count(blk, RUNDEC) + count(blk, RUNHEX) + count(blk, RUNUNI)
+local x, d, u = 0, 0, 0
+if blk:find("\\u{", 1, true) then blk, u = blk:gsub("\\u{(%x%x?%x?%x?)}", uniRepl) end
 blk, x = blk:gsub("\\x(%x%x)", hexRepl)
 blk, d = blk:gsub("\\(%d%d?%d?)", decRepl)
-state.esc += x + d
+state.esc += x + d + u
 blk = blk:gsub("\1\1", "\\\\"):lower()
 state.tiny += count(blk, TINYP)
 blk = blk:gsub("([\"'`])(%s*)%.%.(%s*)([\"'`])", function(_, w1, w2) return foldRepl(nil, w1, w2) end)
@@ -64307,6 +63870,8 @@ if e and type(e.abs) == "number" and math.abs(e.abs - pos) <= cfg.ObfNear then r
 end
 return type(fl.b64b) == "number" and math.abs(fl.b64b - pos) <= cfg.ObfNear
 end
+-- other outbound capture channels (Telegram bot, request-capture sites) count as "a way to send it out" exactly like a Discord webhook
+if not ev.webhook then ev.webhook = ev.tg_bot or ev.exfil_catcher end
 local net = ev.webhook or ev.ip_logger or fl.send or fl.remote
 local combos = {}
 local function combo(id, w, desc, abs, crit)
@@ -64316,7 +63881,7 @@ local function within(a, b)
 return type(a) == "number" and type(b) == "number" and math.abs(a - b) <= cfg.CredNear
 end
 -- the cookie only counts when it is really used (cookieUse); a webhook / IP logger anywhere is a definite way out, a generic send call must sit near it in a large file
-local ck = ev.cookie_ref
+local ck = ev.cookie_ref or ev.cookie_file
 if ck then
 if ev.webhook or ev.ip_logger then
 combo("cred_exfil", 50, "reads the login cookie and has a way to send it out", ck.abs, true)
@@ -64373,6 +63938,21 @@ end
 if ev.url_short and (fl.ls or ev.remote_exec) then
 combo("short_loader", 25, "loads code through a URL shortener that hides its destination", A("url_short"))
 end
+if ev.sec_off and (fl.ls or ev.remote_exec or ev.decode_exec or ev.nested_payload or ev.webhook or ev.cookie_ref) then
+combo("sec_interfere", 40, "changes UH Security settings while it also loads code or sends data out (attempt to blind the scanner)", A("sec_off"))
+end
+if ev.script_write and ((ev.remote_exec and ev.remote_exec.weight >= 28) or ev.decode_exec or ev.nested_payload) then
+combo("script_install", 30, "writes a script file to disk while it runs code from an unrecognized host or decoded at runtime (persistent installation)", A("script_write"))
+end
+if ev.uh_overwrite and (fl.ls or ev.remote_exec or ev.decode_exec or ev.nested_payload) then
+combo("module_implant", 35, "writes into the UH Admin modules folder while it also runs downloaded or decoded code (module implant)", A("uh_overwrite"))
+end
+if ev.uh_delete and (ev.remote_exec or ev.decode_exec or ev.nested_payload or ev.bulk_delete or fl.send) then
+combo("uh_sabotage", 35, "deletes UH Admin files while it also runs remote code or sends data out", A("uh_delete"))
+end
+if ev.b64_encode and ev.webhook and (ev.cookie_ref or ev.cookie_file or ev.ip_lookup or ev.hwid or ev.acct_info or ev.clip_write) then
+combo("encoded_exfil", 25, "encodes collected account or device data and posts it to an external capture endpoint", A("b64_encode"))
+end
 local cats, crit = {}, false
 for _, e in ipairs(list) do
 local c = cats[e.cat]
@@ -64412,7 +63992,7 @@ verdict = "SUSPICIOUS"
 end
 local reasons = {}
 for i, e in ipairs(list) do
-reasons[i] = {id = e.id, cat = e.cat, weight = e.weight, desc = e.desc, line = e.line or lineOfAbs(state, e.abs), crit = e.crit, count = e.count, conf = math.min(0.99, 0.3 + e.weight / 150)}
+reasons[i] = {id = e.id, cat = e.cat, weight = e.weight, desc = e.desc, line = e.line or lineOfAbs(state, e.abs), crit = e.crit, count = e.count, conf = math.min(0.99, 0.3 + e.weight / 150), snippet = e.snippet}
 end
 local conf
 if verdict == "CLEAN" then
@@ -64463,8 +64043,13 @@ elseif r.score >= cfg.LowScore then
 w = 20
 end
 if w then
-local e = add(state, "nested_payload", "obf", w, "hides an encoded payload that decodes to " .. r.verdict:lower() .. " code" .. (top and (": " .. top.desc) or ""), nil, {crit = crit})
+local e = add(state, "nested_payload", "obf", w, "hides " .. (d.kind and ("a " .. d.kind .. " payload") or "an encoded payload") .. " that decodes to " .. r.verdict:lower() .. " code" .. (top and (": " .. top.desc) or ""), nil, {crit = crit})
 e.line = e.line or d.line
+if not e.snippet then
+-- decoded text is data: shown flattened and without markup characters
+local sn = d.text:sub(1, cfg.SnippetMax):gsub("[%c<>]", " ")
+e.snippet = "decoded: " .. sn
+end
 if crit then e.crit = true end
 end
 end
@@ -64563,9 +64148,111 @@ return nil
 end
 function Security.Enabled() return SaveData.SecurityScan ~= false end
 function Security.AutoDelete() return SaveData.SecurityAutoDelete == true end
+local CATLABEL = {cred = "Credential / account theft", exfil = "Data exfiltration", rce = "Remote code execution", persist = "Persistence / unauthorized modification", destr = "Destructive behavior", fs = "Destructive behavior", bypass = "Security evasion", evasion = "Security evasion", backdoor = "Remote command channel", intel = "Suspicious information collection", obf = "Obfuscation / concealed code", net = "Suspicious network destination", acct = "Roblox account / economy abuse", phish = "Suspicious address", combo = "Correlated malicious behavior", chain = "Correlated malicious behavior", kw = "Stealer / logger keywords", error = "Scan error"}
+local function flat(text, max)
+local t = tostring(text):gsub("[%c<>]", " ")
+return t:sub(1, max or cfg.SnippetMax)
+end
+-- derives the report fields that every consumer shares (rule ids, categories, meaningful / correlated indicator counts, threat level); idempotent, never changes the verdict or severity
+function Security.Enrich(rep)
+if type(rep) ~= "table" or rep.enriched then return rep end
+rep.enriched = true
+local rs = type(rep.reasons) == "table" and rep.reasons or {}
+local rules, labels, seenLabel, strongCat = {}, {}, {}, {}
+local nmean, ncorr, nsc, primary = 0, 0, 0, nil
+for i = 1, #rs do
+local r = rs[i]
+local id = tostring(r.id or "?")
+if id:sub(-4) ~= "_rel" then
+local w = r.w or r.weight or 0
+local cat = r.cat or "?"
+local corr = id:find("^combo:") ~= nil or id:find("^chain:") ~= nil
+if #rules < 12 then rules[#rules + 1] = id end
+if corr then ncorr += 1 end
+if w >= 15 then
+nmean += 1
+local lb = CATLABEL[cat] or cat
+if not seenLabel[lb] and #labels < 4 then
+seenLabel[lb] = true
+labels[#labels + 1] = lb
+end
+if not primary and not corr then primary = lb end
+end
+if w >= cfg.StrongWeight and cat ~= "obf" and cat ~= "error" and not strongCat[cat] then
+strongCat[cat] = true
+nsc += 1
+end
+end
+end
+rep.rules, rep.catLabels, rep.catLabel = rules, labels, primary or labels[1]
+rep.nindicators, rep.ncorr, rep.nstrongcats = nmean, ncorr, nsc
+local v, score = rep.verdict, rep.score or 0
+local level
+if v == "UNVERIFIED" then
+level = "NOT INSPECTED"
+elseif rep.severity == "critical" then
+level = "CRITICAL MALICIOUS BEHAVIOR"
+elseif v == "MALICIOUS" then
+level = "STRONG EVIDENCE OF MALICIOUS BEHAVIOR"
+elseif v == "SUSPICIOUS" then
+level = (ncorr > 0 or nsc >= 2) and "SUSPICIOUS COMBINATION" or "SUSPICIOUS INDICATOR"
+elseif score >= cfg.LowScore then
+level = "UNUSUAL BUT POSSIBLY LEGITIMATE"
+else
+level = "NORMAL API USAGE"
+end
+rep.level = level
+-- independent corroboration (a second or third strong category) raises confidence slightly; repeated hits of the same behaviour never do
+if (v == "MALICIOUS" or v == "SUSPICIOUS") and type(rep.confidence) == "number" and nsc >= 2 then
+rep.confidence = math.min(0.99, rep.confidence + (nsc >= 3 and 0.08 or 0.05))
+end
+return rep
+end
+-- readable multi-line report: module, verdict, severity, confidence, score, threats, evidence, destination, decision
+function Security.Format(rep, path, decision)
+local out = {}
+local function put(t) out[#out + 1] = t end
+put("MODULE: " .. shortName(path or rep.name or "?"))
+put("PATH: " .. normalize(path or rep.origin or "?"))
+put("VERDICT: " .. tostring(rep.verdict))
+if rep.level then put("LEVEL: " .. rep.level) end
+put("SEVERITY: " .. string.upper(tostring(rep.severity or "none")))
+put(string.format("CONFIDENCE: %d%%", math.floor((rep.confidence or 0) * 100 + 0.5)))
+put("RISK SCORE: " .. tostring(rep.score or 0))
+if rep.catLabels and #rep.catLabels > 0 then put("CATEGORY: " .. table.concat(rep.catLabels, " | ")) end
+put(string.format("INDICATORS: %d meaningful, %d correlated", rep.nindicators or 0, rep.ncorr or 0))
+if rep.rules and #rep.rules > 0 then put("RULES: " .. table.concat(rep.rules, ", ")) end
+local rs = type(rep.reasons) == "table" and rep.reasons or {}
+if #rs > 0 then
+put("DETECTED THREATS:")
+for i = 1, math.min(6, #rs) do
+local r = rs[i]
+put(string.format("%d. %s%s", i, tostring(r.desc), r.line and (" (line " .. r.line .. ")") or ""))
+end
+put("EVIDENCE:")
+local shown = 0
+for i = 1, #rs do
+local r = rs[i]
+if r.snippet and shown < 4 then
+shown += 1
+put(string.format("line %s [%s]: %s", tostring(r.line or "?"), tostring(r.id), flat(r.snippet)))
+end
+end
+if shown == 0 then put("(no single source line: the evidence comes from whole-file or decoded-payload analysis)") end
+end
+if type(rep.urls) == "table" then
+for i = 1, math.min(2, #rep.urls) do
+local u = rep.urls[i]
+put("DESTINATION: " .. flat(u.url or u.host or "?", 120) .. (u.verdict and (" (" .. tostring(u.verdict) .. ")") or ""))
+end
+end
+if rep.note then put("NOTE: " .. flat(rep.note, 200)) end
+put("DECISION: " .. tostring(decision))
+return table.concat(out, "\n")
+end
 -- one analysis pipeline for local files, modules and external scripts: Util.ExtGuard.Check = engine + relational rules + URL analysis + behavioural chains.
 -- identical source text therefore gets the same verdict from the background scanner and from the execution firewall
-local function unified(content, gen, path, sha)
+local function unifiedRaw(content, gen, path, sha)
 local x = Util.ExtGuard
 local offLabel, offUrl = Security.IsOfficial(content)
 if offLabel then
@@ -64577,6 +64264,11 @@ if ok and type(rep) == "table" then return rep end
 end
 local rep = Security.Analyze(content, gen)
 if rep then rep.engineOnly = true end
+return rep
+end
+local function unified(content, gen, path, sha)
+local rep = unifiedRaw(content, gen, path, sha)
+if type(rep) == "table" then pcall(Security.Enrich, rep) end
 return rep
 end
 -- verified SHA-256 identity of a source (nil when the executor has no verified digest): the only identity accepted for scan caching
@@ -64638,18 +64330,29 @@ if p:find("^/") or p:find("^%a:") or p:find("^%.%./") or p:find("/%.%./") then r
 if under(p, cfg.ReportOnlyDirs) or under(p, cfg.SkipDirs) then return false, "protected UH Admin folder: report only, never deleted" end
 local ext = shortName(p):match("%.([%w_]+)$")
 if not (ext and cfg.Extensions[ext:lower()] == true) then return false, "not an eligible script file: kept" end
+if report.verdict ~= "MALICIOUS" then return false, "only a confirmed MALICIOUS verdict can be auto-deleted: kept" end
 if report.complete == false or report.engineOnly then return false, "inspection was incomplete: kept" end
 if (report.confidence or 0) < cfg.AutoDeleteMinConfidence then return false, "confidence too low for auto-delete" end
 if report.severity ~= "critical" and report.severity ~= "high" then return false, "severity too low for auto-delete" end
-local strong = 0
+local strong, cats, ncats = 0, {}, 0
 for _, r in ipairs(report.reasons) do
-if (r.w or r.weight or 0) >= 45 then strong += 1 end
+if (r.w or r.weight or 0) >= cfg.StrongWeight then
+strong += 1
+local c = r.cat or "?"
+if c ~= "obf" and not cats[c] then
+cats[c] = true
+ncats += 1
 end
-if strong < 2 and report.severity ~= "critical" then return false, "needs at least two strong independent indicators" end
+end
+end
+if report.severity ~= "critical" then
+if strong < 2 then return false, "needs at least two strong independent indicators" end
+if ncats < 2 and (report.ncorr or 0) < 1 then return false, "needs a second independent behaviour category or a correlated chain: kept" end
+end
 return true
 end
 local reported, byKey = {}, {}
-local function respond(path, report, content, blocked)
+local function respond(path, report, content, blocked, gated)
 local key = normalize(path) .. "|" .. report.verdict .. "|" .. report.score .. "|" .. #content
 local first = not reported[key]
 reported[key] = true
@@ -64671,36 +64374,64 @@ if qpath or deleted then
 table.insert(Security.Records, {path = path, quarantine = qpath, deleted = deleted, verdict = report.verdict, confidence = report.confidence, reason = why, time = os.time()})
 if #Security.Records > cfg.MaxFindings then table.remove(Security.Records, 1) end
 end
+-- what actually happened to the module, stated plainly
+local parts = {}
+if blocked then
+parts[1] = "BLOCKED BEFORE EXECUTION."
+elseif gated then
+parts[1] = "WARNED: allowed to load under SuspiciousPolicy \"" .. tostring(cfg.SuspiciousPolicy) .. "\"; review this module."
+else
+parts[1] = "REPORTED: found by the background scan; UH did not run it."
+end
+if deleted then
+parts[#parts + 1] = "QUARANTINED: verified copy kept in " .. tostring(qpath) .. ", original removed."
+elseif qpath then
+parts[#parts + 1] = "Verified quarantine copy kept in " .. tostring(qpath) .. "; original left in place."
+end
+if dwhy and not deleted then parts[#parts + 1] = "Not deleted: " .. dwhy .. "." end
+local decision = table.concat(parts, " ")
+local ftext
 if first then
 Stats.Flagged += 1
 if malicious then Stats.Malicious += 1 elseif report.verdict == "SUSPICIOUS" then Stats.Suspicious += 1 end
+if blocked then Stats.Blocked += 1 elseif gated then Stats.Warned += 1 end
 local ev, lines = {}, {}
 for i = 1, math.min(8, #report.reasons) do
 ev[i] = report.reasons[i]
 if report.reasons[i].line then lines[#lines + 1] = report.reasons[i].line end
 end
 local top = report.reasons[1]
-local finding = {path = path, name = name, origin = "file", verdict = report.verdict, score = report.score, why = why, deleted = deleted, time = os.time(), confidence = report.confidence, severity = report.severity, category = top and top.cat, snippet = top and top.snippet, url = report.urls and report.urls[1] and report.urls[1].url or nil, blocked = blocked == true, id = report.sha, evidence = ev, lines = lines, quarantined = qpath, note = dwhy}
+local okT, txt = pcall(Security.Format, report, path, decision)
+ftext = okT and txt or nil
+local finding = {path = path, name = name, origin = gated and "module" or "file", verdict = report.verdict, score = report.score, why = why, deleted = deleted, time = os.time(), confidence = report.confidence, severity = report.severity, category = report.catLabel or (top and top.cat), categoryLabels = report.catLabels, level = report.level, rules = report.rules, ncorr = report.ncorr, nindicators = report.nindicators, snippet = top and top.snippet, url = report.urls and report.urls[1] and report.urls[1].url or nil, blocked = blocked == true, decision = decision, text = ftext, id = report.sha, evidence = ev, lines = lines, quarantined = qpath, note = dwhy}
 byKey[key] = finding
 table.insert(Security.Findings, finding)
 if #Security.Findings > cfg.MaxFindings then table.remove(Security.Findings, 1) end
+-- refresh the Security page if it is open (deferred: never inside the scan path)
+task.defer(function()
+local xg = Util.ExtGuard
+if xg and type(xg.OnUpdate) == "function" then pcall(xg.OnUpdate) end
+end)
 elseif prior then
 if deleted then prior.deleted = true end
 if qpath then prior.quarantined = qpath end
 if dwhy then prior.note = dwhy end
+if deleted or qpath then prior.decision = decision end
 end
 if deleted then
 Stats.Deleted += 1
 log("DELETED " .. path .. " [score " .. report.score .. "]: " .. why .. " (copy kept in " .. tostring(qpath) .. ")")
 notify("Auto-deleted " .. name .. ": " .. why)
+if ftext then log("\n" .. ftext) end
 else
 if dwhy and malicious then log("KEPT " .. path .. ": " .. dwhy) end
 if first then
 log(report.verdict .. " " .. path .. string.format(" [score %d, confidence %.2f, %s]: ", report.score, report.confidence, report.severity) .. why)
+if ftext then log("\n" .. ftext) end
 if malicious then
 notify((blocked and "Blocked malicious module " or "Malicious file found: ") .. name .. ": " .. why)
-elseif blocked then
-notify("Suspicious module needs review: " .. name .. " (details in Init Logs)")
+elseif gated then
+notify((blocked and "Blocked suspicious module " or "Suspicious module needs review: ") .. name .. " (details in Init Logs)")
 else
 notify("Suspicious file: " .. name .. " (details in Init Logs)")
 end
@@ -64727,43 +64458,57 @@ log("ERROR " .. what .. ": " .. tostring(path) .. " (" .. tostring(err) .. ")")
 end
 local function noteSkip(path, reason)
 local key = tostring(path) .. "|skip|" .. reason
-if noted[key] then return end
+if noted[key] then return false end
 noted[key] = true
 Stats.Skipped += 1
 Stats.Incomplete += 1
 keep(Security.Skipped, {path = path, reason = reason, time = os.time()})
 log("SKIPPED " .. tostring(path) .. ": " .. reason)
+return true
+end
+local function blockText(report)
+return string.format("%s (%s, %d%% confidence, score %d): %s", report.verdict, tostring(report.severity or "?"), math.floor((report.confidence or 0) * 100 + 0.5), report.score or 0, reasonText(report))
 end
 function Security.GateModule(path, content)
 if not Security.Enabled() or type(content) ~= "string" then return nil end
+Stats.Gated += 1
 if #content > cfg.GateMaxBytes then
 local msg = "module is larger than " .. cfg.GateMaxBytes .. " bytes and cannot be scanned"
-noteSkip(path, msg)
-if cfg.BlockOversize then return msg end
+if noteSkip(path, msg) then notify("Module " .. shortName(path) .. " is too large to scan (UNVERIFIED, not clean)") end
+if cfg.BlockOversize then
+Stats.Blocked += 1
+return msg
+end
 return nil
 end
 if Security.IsEmbedded(content) or Security.IsOfficial(content) then return nil end
 local ok, report = pcall(unified, content, nil, path)
 if not ok or type(report) ~= "table" then
-Stats.Errors += 1
+-- a scan that failed is never reported as clean: it is an error + UNVERIFIED, and BlockOnScanError decides whether it may run
 local msg = "security scan failed: " .. tostring(report)
-log("ERROR " .. tostring(path) .. ": " .. msg)
-report = {verdict = "SUSPICIOUS", score = cfg.SuspiciousScore, confidence = 0.2, severity = "medium", reasons = {{id = "scan_error", cat = "error", weight = 0, desc = msg, conf = 0}}}
-respond(path, report, content, true)
-if cfg.BlockOnScanError then return msg end
+noteError(path, "module scan failed", report)
+Stats.Unverified += 1
+notify("Could not scan module " .. shortName(path) .. ": UNVERIFIED (details in Init Logs)")
+if cfg.BlockOnScanError then
+Stats.Blocked += 1
+return msg
+end
 return nil
 end
 if report.verdict == "UNVERIFIED" then
 Stats.Unverified += 1
 local why = "not inspected: " .. tostring(report.note or "inspection incomplete")
-noteSkip(path, why)
-if cfg.BlockOnScanError then return why end
+if noteSkip(path, why) then notify("Module " .. shortName(path) .. " could not be fully inspected: UNVERIFIED, not clean (details in Init Logs)") end
+if cfg.BlockOnScanError then
+Stats.Blocked += 1
+return why
+end
 return nil
 end
 if report.verdict == "CLEAN" then return nil end
-respond(path, report, content, true)
-if report.verdict == "MALICIOUS" then return reasonText(report) end
-if report.verdict == "SUSPICIOUS" and cfg.SuspiciousPolicy == "block" then return reasonText(report) end
+local willBlock = report.verdict == "MALICIOUS" or (report.verdict == "SUSPICIOUS" and cfg.SuspiciousPolicy == "block")
+respond(path, report, content, willBlock, true)
+if willBlock then return blockText(report) end
 return nil
 end
 local function waitFrameHealthy(gen)
@@ -65742,7 +65487,7 @@ local EXTRA = {
 		A = {"hookfunction", "restorefunction", "replaceclosure"},
 		B = {"loadstring", "request", "httpget", "httppost", "setclipboard", "toclipboard", "writefile", "appendfile", "queue_on_teleport", "queueonteleport"}},
 	{id = "uh_tamper", cat = "bypass", w = 70, desc = "references UH Admin / UH Security internals (tampering attempt)",
-		B = {"uhhhhhhloaded", "uhhhhhhsource", "util.security", "extguard", "uhtrust#"}},
+		B = {"uhhhhhhloaded", "uhhhhhhsource", "uhhhhhhsession", "util.security", "extguard", "uhtrust#"}},
 	{id = "autoexec_persist", cat = "persist", w = 70, desc = "writes into an auto-execute folder (persistence)", la = "auto-execute folder reference", lb = "file write",
 		A = {"autoexec"}, B = {"writefile", "appendfile"}},
 	{id = "tele_remote", cat = "persist", w = 30, desc = "queues a remote or dynamic payload to re-run after teleport", la = "queue-on-teleport call", lb = "remote or dynamic payload",
@@ -65841,6 +65586,12 @@ end
 -- Decodes \x / \ddd escapes and joins "a".."b" literals.
 local function prep(c)
 	if c:find("\\", 1, true) then
+		if c:find("\\u{", 1, true) then
+			c = c:gsub("\\u{(%x%x?%x?%x?)}", function(h)
+				local v = tonumber(h, 16)
+				if v and v < 127 and v ~= 92 and v ~= 10 and v ~= 13 then return string.char(v) end
+			end)
+		end
 		c = c:gsub("\\x(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
 		c = c:gsub("\\(%d%d?%d?)", function(d)
 			local v = tonumber(d)
@@ -65942,7 +65693,7 @@ function checkRaw(src, meta)
 	local total, crit = erep.score or 0, erep.severity == "critical"
 	local want = {}
 	for _, r in ipairs(erep.reasons or {}) do
-		reasons[#reasons + 1] = {id = r.id, cat = r.cat, desc = r.desc, line = r.line, w = r.weight or 0, src = "engine"}
+		reasons[#reasons + 1] = {id = r.id, cat = r.cat, desc = r.desc, line = r.line, w = r.weight or 0, snippet = r.snippet, src = "engine"}
 		cats[r.cat or "?"] = true
 		if r.line then want[r.line] = true end
 	end
@@ -66108,8 +65859,8 @@ function checkRaw(src, meta)
 		if cr then crit = true end
 		reasons[#reasons + 1] = {id = "chain:" .. id, cat = "chain", desc = desc, w = w, line = ln, snippet = sn, src = "chain"}
 	end
-	local cred = have.cookie_ref or have.cookie_hdr or have.auth_ticket
-	local sendOut = have.webhook or have.ip_logger or have.url
+	local cred = have.cookie_ref or have.cookie_file or have.cookie_hdr or have.auth_ticket
+	local sendOut = have.webhook or have.ip_logger or have.tg_bot or have.exfil_catcher or have.url
 	if have.auth_ticket and (sendOut or ef.send) then
 		chain("ticket_exfil", 60, "reads Roblox authentication tickets and has a way to send them out", true, "auth_ticket")
 	end
@@ -66127,6 +65878,9 @@ function checkRaw(src, meta)
 	end
 	if (have.fs_wipe or have.fs_walk_delete or have.bulk_delete or have.wipe_workspace) and (have.remote_exec or have.decode_exec or have.nested_payload or have.autoexec_write) then
 		chain("destruct_hidden", 40, "destructive file operations combined with remote or hidden code", false, "fs_wipe", "wipe_workspace", "fs_walk_delete", "bulk_delete")
+	end
+	if sendOut and (have.nested_payload or have.decode_exec or have["combo:obf_exec"] or have["combo:remote_obf"]) and (cred or have.ip_lookup or have.hwid or have.clip_read or have.acct_info) then
+		chain("hidden_exfil", 40, "hidden or decoded code that also collects account, device or clipboard data and has a way to send it out", false, "nested_payload", "decode_exec", "cookie_ref", "cookie_file", "hwid", "ip_lookup")
 	end
 	table.sort(reasons, function(a, b) return (a.w or 0) > (b.w or 0) end)
 	total = total + mine + urlScore + corr
@@ -67107,13 +66861,20 @@ local okF, ex = pcall(isfolder, cur)
 if not (okF and ex) then pcall(makefolder, cur) end
 end
 end
+Util.MapChunks = {}
+Util.VanillaChunks = {}
 Util.ReadBuiltin = function(name)
+local cached = Util.BuiltinCache[name]
+if cached then return cached end -- every fresh download lands here too (WriteBuiltin), so a map already in memory is never read from disk again
 local okF, ex = pcall(isfile, Util.BuiltinDir .. "/" .. name)
 if okF and ex then
 local okR, data = pcall(readfile, Util.BuiltinDir .. "/" .. name)
-if okR and type(data) == "string" and data ~= "" then return data end
+if okR and type(data) == "string" and data ~= "" then
+Util.BuiltinCache[name] = data
+return data
 end
-return Util.BuiltinCache[name]
+end
+return nil
 end
 Util.WriteBuiltin = function(name, content)
 if type(content) ~= "string" or content == "" then return false end
@@ -67129,6 +66890,22 @@ if attempt == 1 then task.wait(0.1) end
 end
 return false
 end
+Util.SecurityOn = function()
+local sec = Util.Security
+if not (sec and type(sec.GateModule) == "function") then return false end
+if type(sec.Enabled) ~= "function" then return true end
+local ok, on = pcall(sec.Enabled)
+return not ok or not not on
+end
+-- single entry for builtin sources (VANILLA modules + maps): reuses Util.Security.GateModule, fail-closed on a gate error.
+-- returns blocked reason (nil = may run), scanned (the scanner was active for this source)
+Util.GateBuiltin = function(name, src)
+local scanned = Util.SecurityOn()
+if not scanned then return nil, false end
+local okG, blocked = pcall(Util.Security.GateModule, Util.BuiltinDir .. "/" .. name, src)
+if not okG then return "security gate error: " .. tostring(blocked), true end
+return blocked, true
+end
 Util.LoadMap = function(name)
 local src = Util.ReadBuiltin(name)
 if not src and Util.FetchBuiltin then
@@ -67136,7 +66913,25 @@ src = Util.FetchBuiltin(name, 3)
 if src then Util.WriteBuiltin(name, src) end
 end
 if not src then error("BuiltinModules/" .. name .. " is unavailable (download failed)", 0) end
-return loadstring(src, "Uhhhhhh :: " .. name)()
+-- the compiled chunk is reused while the source is unchanged; running it stays fresh for every caller (new tables each time)
+local ch = Util.MapChunks[name]
+if ch and ch.Src == src and ch.Blocked and Util.SecurityOn() then
+error("BuiltinModules/" .. name .. " was blocked by UH Security: " .. ch.Blocked, 0)
+end
+-- a cached chunk is only reused for the exact source that was gated when it was compiled
+if not ch or ch.Src ~= src or not ch.Fn or (not ch.Scanned and Util.SecurityOn()) then
+local blocked, scanned = Util.GateBuiltin(name, src)
+if blocked then
+Util.MapChunks[name] = {Src = src, Blocked = blocked}
+pcall(InitLogsText.Add, "\n[SECURITY] Blocked MAP " .. name .. " from loading: " .. blocked)
+error("BuiltinModules/" .. name .. " was blocked by UH Security: " .. blocked, 0)
+end
+local fn, cerr = loadstring(src, "Uhhhhhh :: " .. name)
+if not fn then error("BuiltinModules/" .. name .. " failed to compile: " .. tostring(cerr), 0) end
+ch = {Src = src, Fn = fn, Scanned = scanned}
+Util.MapChunks[name] = ch
+end
+return ch.Fn()
 end
 Util.MapsPresent = function()
 for _, n in {"d_limbmap.lua", "d_hatsmap.lua"} do
@@ -67159,25 +66954,38 @@ local run = (Util.PreloadRun or 0) + 1
 Util.PreloadRun = run
 Util.PreloadIds = {}
 task.spawn(function()
+-- background work never competes with a running reanimation: it waits for it to end. false = this run was replaced / cancelled
+local function idle()
+while Reanimate.Character and Util.PreloadRun == run do task.wait(0.5) end
+return Util.PreloadRun == run
+end
+local DL_BATCH = slow and 2 or 4 -- assets requested at once (a module's whole asset list is no longer fired in one burst)
 local queue, seen, fails = {MovementStyles[MovementStyleIndex]}, {}, 0
 for _, list in {MovementStyles, DanceableDances} do
 for _, m in list do queue[#queue + 1] = m end
 end
 for _, m in queue do
-if Util.PreloadRun ~= run then return end
+if not idle() then return end
 if not seen[m] and type(m.Assets) == "table" then
 seen[m] = true
 local ok = pcall(function()
-local ready, w = AssetEnsure(m.Assets), 0
+local assets = {}
+for _, entry in m.Assets do assets[#assets + 1] = entry end
+for g = 1, #assets, DL_BATCH do
+local group = table.move(assets, g, math.min(g + DL_BATCH - 1, #assets), 1, {})
+local ready, w = AssetEnsure(group), 0
 while not ready and w < 24 and Util.PreloadRun == run do
 task.wait(0.5)
 w += 1
-ready = AssetEnsure(m.Assets)
+ready = AssetEnsure(group)
 end
 if not ready then error("assets unavailable", 0) end
-for _, entry in m.Assets do
+if not idle() then return end
+end
+for _, entry in assets do
 local name = type(entry) == "string" and string.split(entry, "@")[1]
 if name and name:sub(-5) ~= ".anim" and name:sub(-6) ~= ".anims" then
+if not idle() then return end
 AssetGetContentId(name)
 task.wait()
 end
@@ -67189,6 +66997,19 @@ task.wait(slow and 0.5 or 0.2)
 end
 end
 end)
+end
+-- Slow (4) is the default. Runs once per save: nil or the previous automatic default (Default = 1) becomes Slow, every later choice is kept.
+Util.EnsureLoadModeDefault = function()
+local m = tonumber(SaveData.ModuleLoadMode)
+if SaveData.ModuleLoadModeSlowDefault ~= true then
+SaveData.ModuleLoadModeSlowDefault = true
+if m == nil or m == 1 then m = 4 end
+end
+if m == nil or m ~= m then m = 4 end
+m = math.floor(m)
+if m < 1 or m > 5 then m = 4 end
+SaveData.ModuleLoadMode = m
+return m
 end
 local function DoModuleReload(force)
 IsUhhhhhhFullyLoaded = false
@@ -67259,8 +67080,8 @@ if SaveData.VanillaModuleCache then
 wasold = true
 SaveData.VanillaModuleCache = nil
 end
-local loadMode = tonumber(SaveData.ModuleLoadMode)
-if loadMode ~= 2 and loadMode ~= 3 and loadMode ~= 4 and loadMode ~= 5 then loadMode = 1 end
+if wasold or force == "ALL" then table.clear(Util.VanillaChunks) end
+local loadMode = Util.EnsureLoadModeDefault()
 local modular = loadMode >= 2 and loadMode <= 4 -- Splitted / Instant / Slow: modules are scheduled one by one (Sched below); Default / Pre-load keep the original path
 local SLOW_STEP_DELAY = 0.03 -- file-level pause only (maps, plugin files, between reading and compiling a bundle); individual modules are paced by Sched
 local function SlowPause()
@@ -67285,7 +67106,7 @@ task.wait()
 sliceT = os.clock()
 end
 end
-InitLogsText.Add("\n[LOG] Module load mode: " .. ({"Default", "Splitted (2 at a time)", "Instant", "Slow (1 at a time, paced)", "Pre-load (assets cached ahead of time)"})[loadMode])
+InitLogsText.Add("\n[LOG] Module load mode: " .. ({"Classic (file by file)", "Splitted (2 at a time)", "Instant", "Slow (1 at a time, paced)", "Pre-load (assets cached ahead of time)"})[loadMode])
 do
 local note = ({
 [2] = "\n[LOG] Splitted mode: exactly 2 Movesets / Dances are registered per batch (individual modules, not files), a yield between batches.",
@@ -67321,6 +67142,18 @@ local okD, errD = pcall(job.OnDone, job.Names)
 if not okD then InitLogsText.Add("\n[ERROR] Load step failed: " .. tostring(errD)) end
 end
 end
+function Sched.Frame() slice = os.clock() end -- RunPhase calls this after its own yield: a new frame's slice starts here
+function Sched.Pace() -- before a file is compiled: Instant gives the frame back once the budget is used; Slow always does, so the security scan and the compile never share a frame
+if loadMode == 3 then
+if os.clock() - slice >= INSTANT_BUDGET then
+task.wait()
+slice = os.clock()
+end
+elseif loadMode == 4 then
+task.wait()
+slice = os.clock()
+end
+end
 local function runNext()
 local job, k = qJob[qHead], qIdx[qHead]
 qJob[qHead], qIdx[qHead] = nil, nil
@@ -67334,7 +67167,6 @@ if job.Left == 0 then finishJob(job) end
 end
 -- final = nothing more will be queued, so a lone leftover entry (Splitted) is processed too
 function Sched.Drain(final)
-slice = os.clock()
 if loadMode == 2 then
 while qTail - qHead + 1 >= 2 or (final and qHead <= qTail) do
 for _ = 1, math.min(2, qTail - qHead + 1) do runNext() end
@@ -67342,11 +67174,12 @@ if qHead <= qTail or not final then task.wait() end
 end
 elseif loadMode == 3 then
 while qHead <= qTail do
-runNext()
+-- the budget counts everything since the last yield (file read, compile, chunk execution), not only the registrations
 if os.clock() - slice >= INSTANT_BUDGET then
 task.wait()
 slice = os.clock()
 end
+runNext()
 end
 else
 while qHead <= qTail do
@@ -67410,7 +67243,9 @@ for i, x in items do
 local okW, data
 if loadMode == 3 then
 local slot = ahead
-while not slot.Ready do task.wait() end
+local waited = false
+while not slot.Ready do task.wait() waited = true end
+if waited then Sched.Frame() end
 readAhead(i + 1)
 okW, data = slot.Ok, slot.Res
 else
@@ -67453,6 +67288,7 @@ InitLogsText.Add("\n[ERROR] Load step failed, skipping this file: " .. tostring(
 bump()
 elseif apply then
 task.wait()
+Util.ModuleYield(true) -- fresh frame: AddModules' per-module budget now includes this file's compile / chunk time
 apply(i, x, data)
 end
 end
@@ -67524,6 +67360,13 @@ if force == "ALL" then exist = false end
 if Util.StaleBuiltins[x] then exist = false end
 local data = ""
 if exist then
+local ch, hash = Util.VanillaChunks[x], SaveData.ContentHash and SaveData.ContentHash[x]
+if ch and hash and ch.Hash == hash and ch.Gated == true and (ch.Scanned or not Util.SecurityOn()) then
+InitLogsText.Add("\n[LOG] VANILLA " .. x .. " unchanged since it was last compiled and gated, reusing it...")
+return ch
+end
+end
+if exist then
 InitLogsText.Add("\n[LOG] Reading local VANILLA " .. x .. "...")
 local okR, localData = pcall(readfile, path)
 if okR and type(localData) == "string" and localData ~= "" then
@@ -67549,13 +67392,31 @@ return data
 end, function(i, x, data)
 InitLogsText.Add("\n[LOG] Loadstringing VANILLA " .. x .. "...")
 local function attempt(src)
+local func, scanned
+if type(src) == "table" then
+if src.Gated ~= true then return false, "cached chunk has no inspected source" end
+func, scanned = src.Fn, src.Scanned -- cached compiled chunk of an unchanged file, compiled from a source that already passed the gate
+else
 if type(src) ~= "string" or src == "" then return false, "file is empty" end
-local func, comperr = loadstring(src, "Uhhhhhh :: VANILLA " .. x)
+local blocked
+blocked, scanned = Util.GateBuiltin(x, src)
+if blocked then
+InitLogsText.Add("\n[SECURITY] Blocked VANILLA " .. x .. " from loading: " .. blocked)
+return false, "blocked by UH Security: " .. blocked
+end
+Sched.Pace()
+local comperr
+func, comperr = loadstring(src, "Uhhhhhh :: VANILLA " .. x)
 if not func then return false, "COMPILE FAILED: " .. tostring(comperr) end
+end
 if Util.ReanimGuard then pcall(Util.ReanimGuard.Wrap, func) end
 local okF, list = pcall(func)
 if not okF then return false, tostring(list) end
 if type(list) ~= "table" then return false, "file returned " .. typeof(list) .. " instead of a module list" end
+do
+local hash = SaveData.ContentHash and SaveData.ContentHash[x]
+if hash then Util.VanillaChunks[x] = {Hash = hash, Fn = func, Gated = true, Scanned = scanned} end
+end
 if modular then
 Sched.Submit(list)
 else
@@ -67575,6 +67436,7 @@ ok, why = attempt(fresh)
 end
 end
 if not ok then
+Util.VanillaChunks[x] = nil
 InitLogsText.Add("\n[ERROR] Failed to load VANILLA " .. x .. ": " .. tostring(why))
 if SaveData.ContentHash then SaveData.ContentHash[x] = nil end
 end
@@ -67614,6 +67476,7 @@ InitLogsText.Add("\n[SECURITY] Blocked USER " .. x .. " from loading: " .. block
 return
 end
 InitLogsText.Add("\n[LOG] Loadstringing USER " .. x .. "...")
+Sched.Pace()
 local func, comperr = loadstring(data, "Uhhhhhh :: " .. x)
 if func then
 if Util.ReanimGuard then pcall(Util.ReanimGuard.Wrap, func) end
@@ -67652,6 +67515,7 @@ if blocked then
 InitLogsText.Add("\n[SECURITY] Blocked " .. label .. " " .. x .. " from loading: " .. blocked)
 return
 end
+if loadMode == 4 then Sched.Pace() end
 local func, comperr = loadstring(data, "Uhhhhhh :: " .. label .. " :: " .. x)
 if not func then error("COMPILE FAILED: " .. tostring(comperr)) end
 if Util.ReanimGuard then pcall(Util.ReanimGuard.Wrap, func) end
@@ -67734,6 +67598,7 @@ if blocked then
 InitLogsText.Add("\n[SECURITY] Blocked CUSTOM " .. name .. " from loading: " .. blocked)
 return
 end
+if loadMode == 4 then Sched.Pace() end
 local func, comperr = loadstring(data, "Uhhhhhh :: CUSTOM :: " .. name)
 if not func then error("COMPILE FAILED: " .. tostring(comperr)) end
 local def = func(CRM)
@@ -67907,9 +67772,10 @@ end
 local ReloadBusy, ReloadRank = false, 0
 local function ForceModuleReload(force)
 local rank = force == "ALL" and 3 or force == "SKIPHASH" and 2 or 1
-if ReloadBusy then
+-- every waiter re-checks after the running reload ends: only ONE of several uncovered waiters starts the next run, the rest are covered by it
+while ReloadBusy do
 local covered = ReloadRank >= rank
-while ReloadBusy do task.wait(0.1) end
+repeat task.wait(0.1) until not ReloadBusy
 if covered then return end
 end
 ReloadBusy, ReloadRank = true, rank
@@ -67927,24 +67793,21 @@ Util.FCMark("modules")
 UI.CreateSeparator(MainPage)
 UI.CreateText(MainPage, "<b>MODULES MANAGEMENT</b>", 15, Enum.TextXAlignment.Center)
 do
-SaveData.ModuleLoadMode = math.floor(tonumber(SaveData.ModuleLoadMode) or 1)
-if SaveData.ModuleLoadMode < 1 or SaveData.ModuleLoadMode > 5 then
-SaveData.ModuleLoadMode = 1
-end
+Util.EnsureLoadModeDefault()
 local LoadModeInfo = {
-"Default: loads the modules file by file, the normal way. Balanced speed and smoothness.",
+"Classic: loads the modules file by file. Balanced speed and smoothness.",
 "Splitted: registers exactly 2 Movesets / Dances at a time (individual modules, not files) and finishes each pair before the next. Lighter on weak devices.",
 "Instant: registers every Moveset / Dance one after another with no artificial pauses, yielding only when a frame's worth of work builds up. The fastest way, without a loading burst.",
-"Slow: registers 1 Moveset / Dance at a time with a short frame-paced pause after each (longer after heavy ones). Smoothest on weak devices, but loading takes longer.",
+"Slow (default): scans, compiles and registers 1 module at a time with a short frame-paced pause after each (longer after heavy ones). Smoothest on weak devices, but loading takes longer.",
 "Pre-load: loads modules normally, then quietly downloads and caches every moveset and dance asset in the background so switching is instant.",
 }
 local LoadModeNote = "\n(applies on the next Reload Modules / restart)"
 local LoadModeText
 UI.CreateDropdown(MainPage, "Module Loading", {
-"Default",
+"Classic (file by file)",
 "Splitted (2 at a time)",
 "Instant (fastest, in sequence)",
-"Slow (1 at a time, saves performance)",
+"Slow (1 at a time, default)",
 "Pre-load (assets ahead of time)",
 }, SaveData.ModuleLoadMode).Changed:Connect(function(val)
 SaveData.ModuleLoadMode = val
@@ -68152,7 +68015,7 @@ else
 		local S = Util.Security and Util.Security.Stats
 		local more = string.format("\nUnverified scripts: %d", st.Unverified or 0)
 		if S then
-			more = more .. string.format("\nBackground files scanned: %d | quarantined: %d | deleted: %d\nMalicious files: %d | suspicious files: %d | incomplete scans: %d", S.Scanned or 0, S.Quarantined or 0, S.Deleted or 0, S.Malicious or 0, S.Suspicious or 0, S.Incomplete or 0)
+			more = more .. string.format("\nModules scanned: %d (background %d, load-time %d)\nMalicious: %d | suspicious: %d | unverified: %d\nBlocked before execution: %d | warned: %d\nQuarantined: %d | deleted: %d | incomplete scans: %d | scanner errors: %d", (S.Scanned or 0) + (S.Gated or 0), S.Scanned or 0, S.Gated or 0, S.Malicious or 0, S.Suspicious or 0, S.Unverified or 0, S.Blocked or 0, S.Warned or 0, S.Quarantined or 0, S.Deleted or 0, S.Incomplete or 0, S.Errors or 0)
 		end
 		local mon = 0
 		for _, s in ipairs(X.List) do
@@ -68174,7 +68037,24 @@ else
 					out[#out + 1] = "  url: " .. X.Esc(string.sub(us[j].url or "", 1, 90))
 				end
 			end
-			fnd.Text = table.concat(out, "\n")
+			local SF = Util.Security and Util.Security.Findings
+				if type(SF) == "table" and #SF > 0 then
+					local nm = math.min(5, #SF)
+					out[#out + 1] = "\n<b>Module Scanner Findings</b> (latest " .. nm .. ")"
+					for i = #SF, #SF - nm + 1, -1 do
+						local f = SF[i]
+						out[#out + 1] = string.format("\n[%s] %s | %s%s\npath: %s\nrisk score: %s | confidence: %s\ndecision: %s", string.upper(f.severity or "?"), X.Esc(f.name or "?"), X.Esc(f.verdict or "?"), f.level and (" - " .. X.Esc(f.level)) or "", X.Esc(f.path or "?"), tostring(f.score or "?"), f.confidence and string.format("%.0f%%", f.confidence * 100) or "?", X.Esc(f.decision or "?"))
+						if f.categoryLabels and #f.categoryLabels > 0 then out[#out + 1] = "category: " .. X.Esc(table.concat(f.categoryLabels, " | ")) end
+						if f.rules and #f.rules > 0 then out[#out + 1] = "rules: " .. X.Esc(table.concat(f.rules, ", ", 1, math.min(6, #f.rules))) end
+						local mev = f.evidence or {}
+						for j = 1, math.min(3, #mev) do
+							local e = mev[j]
+							out[#out + 1] = "  - " .. X.Esc(e.desc or "") .. (e.line and (" (line " .. e.line .. ")") or "") .. (e.snippet and ("\n    > " .. X.Esc(string.sub(e.snippet, 1, 90))) or "")
+						end
+						if f.url then out[#out + 1] = "  url: " .. X.Esc(string.sub(f.url, 1, 90)) end
+					end
+				end
+				fnd.Text = table.concat(out, "\n")
 		end
 		if his.Parent.Visible then
 			local out = {"<b>Security History</b> (latest " .. math.min(12, #X.History) .. ")"}
@@ -68204,6 +68084,7 @@ else
 	UI.CreateButton(MainPage, "Clear Findings & History", 15).Activated:Connect(function()
 		table.clear(X.Findings)
 		table.clear(X.History)
+		if Util.Security and type(Util.Security.Findings) == "table" then table.clear(Util.Security.Findings) end
 		refresh()
 	end)
 	X.OnUpdate = refresh
