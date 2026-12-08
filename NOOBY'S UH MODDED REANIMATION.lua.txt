@@ -2292,37 +2292,13 @@ end
 end
 return tween(obj, time, style, dir, props)
 end
-local wheelAt = 0
-UserInputService.InputChanged:Connect(function(i)
-if i.UserInputType == Enum.UserInputType.MouseWheel then wheelAt = os.clock() end
-end)
 function FX.SmoothScroll(sf)
 if sf:GetAttribute("FXS") then return end
 sf:SetAttribute("FXS", true)
-local prev, goal, tw, busy, step = sf.CanvasPosition, nil, nil, false, nil
-sf:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
-if busy then return end
-local cur = sf.CanvasPosition
-if os.clock() - wheelAt < 0.05 and (cur - prev).Magnitude > 4 and FX.Settings.Transitions and not FX.Lite() then
-local d = cur - prev
-local active = tw and tw.PlaybackState == Enum.PlaybackState.Playing
-if not active then step = d.Magnitude goal = cur
-else goal = goal + d.Unit * (step or 48) end
-if tw then tw:Cancel() end
-local mx = sf.AbsoluteCanvasSize - sf.AbsoluteWindowSize
-goal = Vector2.new(math.clamp(goal.X, 0, math.max(0, mx.X)), math.clamp(goal.Y, 0, math.max(0, mx.Y)))
-busy = true
-sf.CanvasPosition = prev
-busy = false
-FX.MotionBlur(1.4 + math.min(1.2, d.Magnitude / 120), 0.6)
-tw = RealTweenService:Create(sf, TweenInfo.new(0.6, Quint, EOut), {CanvasPosition = goal})
-tw:Play()
-return
+if UserInputService.MouseEnabled and sf.ScrollingDirection ~= Enum.ScrollingDirection.X then
+local th = sf.ScrollBarThickness
+if th > 0 and th < 6 then sf.ScrollBarThickness = 6 end
 end
-local mv = (cur - prev).Magnitude
-if mv > 22 then FX.MotionBlur(math.min(2.2, 0.8 + mv / 60), 0.5) end
-prev = cur
-end)
 end
 function FX.SmoothScrollTree(root)
 for _, d in ipairs(root:GetDescendants()) do
@@ -22387,6 +22363,32 @@ UISound.MovesetMusic.PlaybackRegionsEnabled = false
 UISound.MovesetMusic.Volume = 1
 UISound.MovesetMusic.Name = "(unknown)"
 UISound.MovesetMusic:SetAttribute("Volume", 1)
+Util.SilentMusic = {}
+function Util.SilentStart(sound, soundid, region)
+if soundid == "" then
+Util.SilentMusic[sound] = {Pos = 0, At = os.clock(), Speed = 1, Region = region}
+else
+Util.SilentMusic[sound] = nil
+end
+end
+function Util.SilentRaw(c)
+return c.Pos + (os.clock() - c.At) * c.Speed
+end
+function Util.SilentTime(sound)
+local c = Util.SilentMusic[sound]
+if not c then return sound.TimePosition end
+local t, r = Util.SilentRaw(c), c.Region
+if r and r.Max > r.Min and t > r.Max then t = r.Min + (t - r.Min) % (r.Max - r.Min) end
+return t
+end
+function Util.SilentSeek(sound, t)
+local c = Util.SilentMusic[sound]
+if c then c.Pos, c.At = t, os.clock() end
+end
+function Util.SilentSpeed(sound, speed)
+local c = Util.SilentMusic[sound]
+if c then c.Pos, c.At, c.Speed = Util.SilentRaw(c), os.clock(), speed end
+end
 local function SetOverrideMovesetMusic(soundid, soundname, volume, region)
 if soundid then
 UISound.MovesetMusic.SoundId = soundid
@@ -22405,18 +22407,22 @@ end
 UISound.MovesetMusic.PlaybackSpeed = 1
 UISound.MovesetMusic.TimePosition = 0
 UISound.MovesetMusic:Play()
+Util.SilentStart(UISound.MovesetMusic, soundid, region)
 else
 UISound.MovesetMusic:Stop()
+Util.SilentMusic[UISound.MovesetMusic] = nil
 end
 end
 local function GetOverrideMovesetMusicTime()
-return UISound.MovesetMusic.TimePosition
+return Util.SilentTime(UISound.MovesetMusic)
 end
 local function SetOverrideMovesetMusicTime(t)
 UISound.MovesetMusic.TimePosition = t
+Util.SilentSeek(UISound.MovesetMusic, t)
 end
 local function SetOverrideMovesetMusicSpeed(speed)
 UISound.MovesetMusic.PlaybackSpeed = speed
+Util.SilentSpeed(UISound.MovesetMusic, speed)
 end
 UISound.DanceMusic = Util.Instance("Sound", UIMainFrame)
 UISound.DanceMusic.Looped = true
@@ -22442,18 +22448,22 @@ end
 UISound.DanceMusic.PlaybackSpeed = 1
 UISound.DanceMusic.TimePosition = 0
 UISound.DanceMusic:Play()
+Util.SilentStart(UISound.DanceMusic, soundid, region)
 else
 UISound.DanceMusic:Stop()
+Util.SilentMusic[UISound.DanceMusic] = nil
 end
 end
 local function GetOverrideDanceMusicTime()
-return UISound.DanceMusic.TimePosition
+return Util.SilentTime(UISound.DanceMusic)
 end
 local function SetOverrideDanceMusicTime(t)
 UISound.DanceMusic.TimePosition = t
+Util.SilentSeek(UISound.DanceMusic, t)
 end
 local function SetOverrideDanceMusicSpeed(speed)
 UISound.DanceMusic.PlaybackSpeed = speed
+Util.SilentSpeed(UISound.DanceMusic, speed)
 end
 local _MainMusicIsMuted = SaveData.MuteUIMusic
 do
@@ -31382,6 +31392,7 @@ local DEFAULT_CONFIG = {
 Character = nil,
 AnimationWatchTime = 1,
 VoiceQueryTimeout = 1.5,
+ProbeRestrictedVoiceApis = true,
 MaxListedItems = 5,
 Print = false,
 }
@@ -31549,6 +31560,12 @@ return
 end
 character = candidate
 humanoid = character:FindFirstChildOfClass("Humanoid")
+if not humanoid then
+local okWait, found = pcall(character.WaitForChild, character, "Humanoid", 1)
+if okWait and typeof(found) == "Instance" and found:IsA("Humanoid") then
+humanoid = found
+end
+end
 for _, child in character:GetChildren() do
 if child:IsA("BasePart") then
 targets[#targets + 1] = { Name = child.Name, Part = child }
@@ -31560,33 +31577,91 @@ if not character then
 review("Rig", "rig_type", "Rig type could not be checked", "No character is loaded. Spawn a character, then run the check again.")
 return
 end
-local r15Found, r6Missing = {}, {}
-for _, name in R15_PARTS do
-if character:FindFirstChild(name) then
-r15Found[#r15Found + 1] = name
-end
-end
-for _, name in R6_PARTS do
+local function partsOf(names)
+local found, missing = {}, {}
+for _, name in names do
 local part = character:FindFirstChild(name)
-if not (part and part:IsA("BasePart")) then
-r6Missing[#r6Missing + 1] = name
-end
-end
-local rigType = humanoid and read(humanoid, "RigType")
-local isR15 = (rigType == Enum.HumanoidRigType.R15) or #r15Found > 0
-if isR15 then
-fail("Rig", "rig_type", true, "R15 game: limb reanimation needs R6",
-if #r15Found > 0 then "R15 parts found: " .. summarizeList(r15Found, limit) else "Humanoid.RigType is R15.")
-elseif not humanoid then
-fail("Rig", "rig_type", true, "No Humanoid: cannot confirm an R6 rig")
-elseif #r6Missing > 0 then
-fail("Rig", "rig_type", true, "Character is not a complete R6 rig", "Missing: " .. summarizeList(r6Missing, limit))
+if part and part:IsA("BasePart") then
+found[#found + 1] = name
 else
-pass("Rig", "rig_type", "R6 rig detected")
+missing[#missing + 1] = name
+end
+end
+return found, missing
+end
+local r15Found, r15Missing = partsOf(R15_PARTS)
+local r6Found, r6Missing = partsOf(R6_PARTS)
+local r6Specific = {}
+for _, name in r6Found do
+if name ~= "Head" then
+r6Specific[#r6Specific + 1] = name
+end
+end
+local rigType = if humanoid then read(humanoid, "RigType") else nil
+local declared = if rigType == Enum.HumanoidRigType.R15 then "R15" elseif rigType == Enum.HumanoidRigType.R6 then "R6" else nil
+local r15Summary = string.format("%d/%d R15 parts present", #r15Found, #R15_PARTS)
+local r6Summary = string.format("%d/%d R6 parts present", #r6Found, #R6_PARTS)
+local r6Complete = #r6Missing == 0
+if declared == "R15" then
+if #r6Specific == 0 then
+fail("Rig", "rig_type", true, "R15 game: limb reanimation needs R6", "Humanoid.RigType is R15; " .. r15Summary .. ".")
+else
+review("Rig", "rig_type", "Humanoid.RigType is R15 but the character has R6-style parts",
+"R6-style parts: " .. summarizeList(r6Specific, limit) .. ". Custom or mixed rig; verify manually.")
+end
+elseif declared == "R6" then
+if r6Complete then
+if #r15Found >= 7 then
+review("Rig", "rig_type", "R6 rig carries many R15-named parts",
+"Humanoid.RigType is R6; R15-named parts: " .. summarizeList(r15Found, limit) .. ". Mixed rig; verify manually.")
+elseif #r15Found > 0 then
+pass("Rig", "rig_type", "R6 rig detected",
+"Humanoid.RigType is R6 with all R6 parts. Ignored extra R15-named parts: " .. summarizeList(r15Found, limit) .. ".")
+else
+pass("Rig", "rig_type", "R6 rig detected", "Humanoid.RigType is R6 and all R6 parts are present.")
+end
+elseif #r6Specific == 0 and #r15Found > 0 then
+review("Rig", "rig_type", "Humanoid.RigType is R6 but the parts look like R15", r15Summary .. ". Custom rig; verify manually.")
+else
+fail("Rig", "rig_type", false, "Incomplete R6 rig", "Missing: " .. summarizeList(r6Missing, limit))
+end
+else
+local structure
+if #r15Found > 0 and #r6Specific == 0 and #r15Missing == 0 then
+structure = "R15"
+elseif r6Complete and #r15Found == 0 then
+structure = "R6"
+end
+if not humanoid then
+fail("Rig", "rig_type", true, "No Humanoid: cannot confirm an R6 rig", r6Summary .. "; " .. r15Summary .. ".")
+elseif structure == "R6" then
+pass("Rig", "rig_type", "R6 rig detected (structural)",
+"Humanoid.RigType could not be read; all R6 parts are present and no R15 parts exist.")
+elseif structure == "R15" then
+fail("Rig", "rig_type", true, "R15 game: limb reanimation needs R6",
+"Humanoid.RigType could not be read; all R15 parts are present and no R6-style parts exist.")
+else
+review("Rig", "rig_type", "Rig type could not be determined", "Humanoid.RigType could not be read. " .. r6Summary .. "; " .. r15Summary .. ".")
+end
 end
 end)
 section("Animation", function()
-local function scan(root, anims, toolAnims, systems)
+local function underAnimate(instance)
+local ancestor = instance:FindFirstAncestor("Animate")
+return ancestor ~= nil and isA(ancestor, "LuaSourceContainer")
+end
+local function unique(list)
+local seen, out = {}, {}
+for _, item in list do
+if not seen[item] then
+seen[item] = true
+out[#out + 1] = item
+end
+end
+return out
+end
+local extraAnimators = {}
+local function scan(root, buckets)
 local n = 0
 for _, d in root:GetDescendants() do
 n += 1
@@ -31597,24 +31672,29 @@ if isA(d, "Animation") then
 local id = customAnimationId(read(d, "AnimationId"))
 if id then
 local entry = string.format("%s/%s (%s)", d.Parent and d.Parent.Name or "?", d.Name, id)
-if toolAnims and d:FindFirstAncestorWhichIsA("Tool") then
-toolAnims[#toolAnims + 1] = entry
+if buckets.animate and underAnimate(d) then
+buckets.animate[#buckets.animate + 1] = entry
+elseif buckets.tools and d:FindFirstAncestorWhichIsA("Tool") then
+buckets.tools[#buckets.tools + 1] = entry
 else
-anims[#anims + 1] = entry
+buckets.stored[#buckets.stored + 1] = entry
 end
 end
-elseif systems and (isA(d, "AnimationController") or isA(d, "KeyframeSequence")
+elseif buckets.systems and (isA(d, "AnimationController") or isA(d, "KeyframeSequence")
 or (isA(d, "Animator") and not (d.Parent and isA(d.Parent, "Humanoid")))) then
-systems[#systems + 1] = d.ClassName .. "/" .. d.Name
+buckets.systems[#buckets.systems + 1] = d.ClassName .. "/" .. d.Name
+if isA(d, "Animator") then
+extraAnimators[#extraAnimators + 1] = d
 end
 end
 end
-local charAnims, toolAnims, systems, animScripts = {}, {}, {}, {}
+end
+local animateStored, charStored, toolAnims, systemsRaw, animScripts = {}, {}, {}, {}, {}
 if character then
-scan(character, charAnims, toolAnims, systems)
+scan(character, { animate = animateStored, tools = toolAnims, stored = charStored, systems = systemsRaw })
 for _, child in character:GetDescendants() do
-if isA(child, "LuaSourceContainer") and child.Name ~= "Animate"
-and string.find(string.lower(child.Name), "anim", 1, true) then
+if isA(child, "LuaSourceContainer") and child.Name ~= "Animate" and not underAnimate(child)
+and string.find(string.lower(child.Name), "anim", 1, true) and read(child, "Disabled") ~= true then
 animScripts[#animScripts + 1] = child.Name
 end
 end
@@ -31622,57 +31702,73 @@ end
 local starter = getService("StarterPlayer")
 local starterChar = starter and starter:FindFirstChild("StarterCharacterScripts")
 if starterChar then
-scan(starterChar, charAnims, nil, nil)
+scan(starterChar, { animate = animateStored, stored = charStored })
 end
 local backpack = player and player:FindFirstChildOfClass("Backpack")
 if backpack then
-scan(backpack, {}, toolAnims, nil)
+scan(backpack, { tools = toolAnims, stored = {} })
 end
-local customTracks, seen = {}, {}
+local observed = { game = {}, animate = {}, unknown = {} }
+local seenTracks = {}
 local function inspectTrack(track)
-if seen[track] then
+if seenTracks[track] then
 return
 end
-seen[track] = true
+seenTracks[track] = true
 local label = tostring(read(track, "Name") or "track")
 local anim = read(track, "Animation")
 if typeof(anim) ~= "Instance" then
-customTracks[#customTracks + 1] = label .. " (no Animation instance)"
+observed.unknown[#observed.unknown + 1] = label
 return
 end
 local id = customAnimationId(read(anim, "AnimationId"))
-if id then
-customTracks[#customTracks + 1] = label .. " (" .. id .. ")"
+if not id then
+return
+end
+if underAnimate(anim) then
+observed.animate[#observed.animate + 1] = string.format("%s (%s)", label, id)
+else
+observed.game[#observed.game + 1] = string.format("%s (%s) from %s/%s", label, id, anim.Parent and anim.Parent.Name or "unparented", anim.Name)
 end
 end
+local humanoidAnimator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+local canObserve = humanoid ~= nil or #extraAnimators > 0
+if canObserve then
+local sources = {}
 if humanoid then
-local animator = humanoid:FindFirstChildOfClass("Animator")
-local connection
+sources[#sources + 1] = humanoid
+end
+if humanoidAnimator then
+sources[#sources + 1] = humanoidAnimator
+end
+for _, extra in extraAnimators do
+sources[#sources + 1] = extra
+end
+local connections = {}
+for _, source in sources do
+if source == humanoid and humanoidAnimator then
+continue
+end
 local okSignal, signal = pcall(function()
-return if animator then animator.AnimationPlayed else humanoid.AnimationPlayed
+return source.AnimationPlayed
 end)
 if okSignal and signal then
-connection = signal:Connect(inspectTrack)
+connections[#connections + 1] = signal:Connect(inspectTrack)
+end
 end
 local deadline = os.clock() + cfg.AnimationWatchTime
 repeat
-local okH, list = pcall(humanoid.GetPlayingAnimationTracks, humanoid)
-if okH and type(list) == "table" then
+for _, source in sources do
+local okTracks, list = pcall(source.GetPlayingAnimationTracks, source)
+if okTracks and type(list) == "table" then
 for _, track in list do
-inspectTrack(track)
-end
-end
-if animator then
-local okA, list2 = pcall(animator.GetPlayingAnimationTracks, animator)
-if okA and type(list2) == "table" then
-for _, track in list2 do
 inspectTrack(track)
 end
 end
 end
 task.wait(0.1)
 until os.clock() >= deadline
-if connection then
+for _, connection in connections do
 connection:Disconnect()
 end
 end
@@ -31680,106 +31776,295 @@ local shipped = {}
 for _, name in { "ReplicatedStorage", "ReplicatedFirst" } do
 local service = getService(name)
 if service then
-scan(service, shipped, nil, nil)
+scan(service, { stored = shipped })
 end
 end
 local starterScripts = starter and starter:FindFirstChild("StarterPlayerScripts")
 if starterScripts then
-scan(starterScripts, shipped, nil, nil)
+scan(starterScripts, { stored = shipped })
 end
 local playerScripts = player and player:FindFirstChild("PlayerScripts")
 if playerScripts then
-scan(playerScripts, shipped, nil, nil)
+scan(playerScripts, { stored = shipped })
 end
-if #charAnims > 0 or #customTracks > 0 then
-local parts = {}
-if #charAnims > 0 then
-parts[#parts + 1] = "On character: " .. summarizeList(charAnims, limit)
+local gameTracks = unique(observed.game)
+local animateTracks = unique(observed.animate)
+local unknownTracks = unique(observed.unknown)
+local animateHeld = unique(animateStored)
+local charHeld = unique(charStored)
+local watchNote = string.format("Watched for %.1fs; animations that start later are not covered.", cfg.AnimationWatchTime)
+if #gameTracks > 0 then
+fail("Animation", "game_animations", true, "Game plays its own animations on your character",
+"Observed playing: " .. summarizeList(gameTracks, limit))
+elseif #animateTracks > 0 or #animateHeld > 0 or #unknownTracks > 0 or #charHeld > 0 then
+local notes = {}
+if #animateTracks > 0 then
+notes[#notes + 1] = "Animate script is playing non-default animations (game override or avatar animation pack): " .. summarizeList(animateTracks, limit)
+elseif #animateHeld > 0 then
+notes[#notes + 1] = "Animate script holds non-default animations (game override or avatar animation pack): " .. summarizeList(animateHeld, limit)
 end
-if #customTracks > 0 then
-parts[#parts + 1] = "Playing: " .. summarizeList(customTracks, limit)
+if #unknownTracks > 0 then
+notes[#notes + 1] = "Playing tracks with no readable Animation instance: " .. summarizeList(unknownTracks, limit)
 end
-fail("Animation", "game_animations", true, "Game makes its own animations", table.concat(parts, " | "))
+if #charHeld > 0 then
+notes[#notes + 1] = "Stored on the character or in StarterCharacterScripts, not observed playing: " .. summarizeList(charHeld, limit)
+end
+review("Animation", "game_animations", "Possible game animations; not confirmed as active", table.concat(notes, " | "))
+elseif not canObserve then
+review("Animation", "game_animations", "Animations could not be observed", "No Humanoid or Animator was found on the character.")
 else
-pass("Animation", "game_animations", "No game-made animations on the character")
+pass("Animation", "game_animations", "No game-made animations observed on the character", watchNote)
 end
+local systems = unique(systemsRaw)
 if #systems > 0 then
-fail("Animation", "animation_systems", true, "Custom animation objects on the character", summarizeList(systems, limit))
+review("Animation", "animation_systems", "Custom animation objects on the character",
+summarizeList(systems, limit) .. ". Present on the character; not proven to be driving it.")
 end
 if #animScripts > 0 then
-review("Animation", "animation_scripts", "Animation-related scripts inside the character", summarizeList(animScripts, limit))
+review("Animation", "animation_scripts", "Animation-related scripts inside the character", summarizeList(unique(animScripts), limit))
 end
-if #toolAnims > 0 then
-review("Animation", "tool_animations", "Held/owned tools carry their own animations", summarizeList(toolAnims, limit))
+local tools = unique(toolAnims)
+if #tools > 0 then
+review("Animation", "tool_animations", "Held/owned tools carry their own animations", summarizeList(tools, limit) .. ". Not observed playing.")
 end
-if #shipped > 0 then
-review("Animation", "shipped_animations", "Game ships its own animation assets to the client",
-summarizeList(shipped, limit) .. ". It probably plays them on your character.")
+local shippedList = unique(shipped)
+if #shippedList > 0 then
+review("Animation", "shipped_animations", "Game stores animation assets on the client",
+summarizeList(shippedList, limit) .. ". Stored only; not proven to be played on your character.")
 end
 end)
 section("Voice", function()
 if not player then
 return
 end
+local voiceService = getService("VoiceChatService")
+local avatarChat = if cfg.ProbeRestrictedVoiceApis then getService("AvatarChatService") else nil
+local soundService = getService("SoundService")
 local others = {}
 for _, p in Players:GetPlayers() do
 if p ~= player then
 others[#others + 1] = p
 end
 end
-local voiceService = getService("VoiceChatService")
-local results, pending = {}, 0
-local function ask(userId)
-pending += 1
+local function featureBit(name, documentedValue)
+local ok, value = pcall(function()
+return Enum.AvatarChatServiceFeature[name].Value
+end)
+return if ok and type(value) == "number" then value else documentedValue
+end
+local BIT_UNIVERSE_AUDIO = featureBit("UniverseAudio", 1)
+local BIT_PLACE_AUDIO = featureBit("PlaceAudio", 4)
+local BIT_USER_ELIGIBLE = featureBit("UserAudioEligible", 16)
+local BIT_USER_AUDIO = featureBit("UserAudio", 32)
+local BIT_USER_BANNED = featureBit("UserBanned", 256)
+local function hasBit(mask, bit)
+return bit32.band(mask, bit) ~= 0
+end
+local function startQuery(fn)
+local handle = { Done = false, Ok = false, Value = nil }
 task.spawn(function()
-local ok, enabled = pcall(function()
-return voiceService:IsVoiceEnabledForUserIdAsync(userId)
+local ok, value = pcall(fn)
+handle.Ok, handle.Value, handle.Done = ok, value, true
 end)
-if ok and type(enabled) == "boolean" then
-results[userId] = enabled
+return handle
 end
-pending -= 1
-end)
-end
-if voiceService then
-ask(player.UserId)
-for i, p in others do
-if i > 40 then
+local localQuery = if voiceService then startQuery(function()
+return voiceService:IsVoiceEnabledForUserIdAsync(player.UserId)
+end) else nil
+local serverQuery = if avatarChat then startQuery(function()
+return avatarChat:GetServerFeaturesAsync()
+end) else nil
+local clientQuery = if avatarChat then startQuery(function()
+return avatarChat:GetClientFeaturesAsync()
+end) else nil
+local queryDeadline = os.clock() + cfg.VoiceQueryTimeout
+while os.clock() < queryDeadline do
+if (not localQuery or localQuery.Done) and (not serverQuery or serverQuery.Done) and (not clientQuery or clientQuery.Done) then
 break
 end
-ask(p.UserId)
-end
-local deadline = os.clock() + cfg.VoiceQueryTimeout
-while pending > 0 and os.clock() < deadline do
 task.wait(0.05)
 end
+local function numberResult(handle)
+if handle and handle.Done and handle.Ok and type(handle.Value) == "number" then
+return handle.Value
 end
-local strong, weak = {}, {}
-for _, p in others do
-local hasInput = findClass(p, "AudioDeviceInput", true) ~= nil
-local char = p.Character
-local hasEmitter = char ~= nil and findClass(char, "AudioEmitter", true) ~= nil
-if results[p.UserId] == true or hasInput then
-strong[#strong + 1] = p.Name
-elseif hasEmitter then
-weak[#weak + 1] = p.Name
+return nil
+end
+local serverMask = numberResult(serverQuery)
+local clientMask = numberResult(clientQuery)
+local inputsByUser = {}
+local function collectInputs(container, deep)
+local okList, list = pcall(function()
+return if deep then container:GetDescendants() else container:GetChildren()
+end)
+if not okList then
+return
+end
+for _, inst in list do
+if isA(inst, "AudioDeviceInput") then
+local owner = read(inst, "Player")
+if typeof(owner) ~= "Instance" then
+owner = inst.Parent
+end
+if typeof(owner) == "Instance" and isA(owner, "Player") then
+local bucket = inputsByUser[owner.UserId]
+if not bucket then
+bucket = {}
+inputsByUser[owner.UserId] = bucket
+end
+bucket[#bucket + 1] = inst
 end
 end
-local placeVoice = results[player.UserId] == true or #strong > 0
-or findClass(player, "AudioDeviceInput", true) ~= nil
-if #others == 0 then
-pass("Voice", "voice_players", "No other players in the server",
-if placeVoice then "Voice chat is available here. Run the check again if players join." else nil)
-elseif #strong > 0 then
-fail("Voice", "voice_players", true, "Other players are using voice chat",
-summarizeList(strong, limit) .. ". Voice chat ruins limb reanimation.")
-elseif #weak > 0 then
-review("Voice", "voice_players", "Other players may be using voice chat", summarizeList(weak, limit))
-elseif placeVoice then
-review("Voice", "voice_players", "Voice chat is enabled and other players are present",
-"Could not confirm whether any of them are using voice.")
+end
+end
+for _, p in Players:GetPlayers() do
+collectInputs(p, true)
+end
+collectInputs(Workspace, false)
+if soundService then
+collectInputs(soundService, false)
+end
+local maxPlayers = read(Players, "MaxPlayers")
+local defaultVoice = if voiceService then read(voiceService, "EnableDefaultVoice") else nil
+local audioApiItem = if voiceService then read(voiceService, "UseAudioApi") else nil
+local audioApi = if typeof(audioApiItem) == "EnumItem" then audioApiItem.Name else nil
+local verdict, reason
+if serverMask and serverMask ~= 0 then
+local universeOn, placeOn = hasBit(serverMask, BIT_UNIVERSE_AUDIO), hasBit(serverMask, BIT_PLACE_AUDIO)
+if universeOn and placeOn then
+verdict = "supported"
+reason = "UniverseAudio and PlaceAudio are both set in AvatarChatService server features (restricted API reached through the executor; it may be unavailable elsewhere)."
 else
-pass("Voice", "voice_players", "Other players are present but no voice chat was detected")
+verdict = "unsupported"
+reason = if universeOn then "UniverseAudio is set but PlaceAudio is not, so voice is off for this place."
+elseif placeOn then "PlaceAudio is set but UniverseAudio is not, so voice is off for the experience."
+else "Neither UniverseAudio nor PlaceAudio is set in AvatarChatService server features."
+reason ..= " (restricted API reached through the executor)"
+end
+end
+if not verdict then
+if type(maxPlayers) == "number" and maxPlayers > 100 then
+verdict = "unsupported"
+reason = string.format("Players.MaxPlayers is %g; voice chat is documented as available only for places with a maximum of 100 players.", maxPlayers)
+elseif defaultVoice == false and audioApi == "Disabled" then
+verdict = "unsupported"
+reason = "VoiceChatService.EnableDefaultVoice is false and UseAudioApi is Disabled, so neither the default nor a custom audio-API voice setup is active (values as replicated to this client)."
+end
+end
+if verdict == "supported" then
+review("Voice", "place_support", "This place supports voice chat (confirmed)",
+reason .. " Whether it affects reanimation depends on players actually using voice.")
+elseif verdict == "unsupported" then
+pass("Voice", "place_support", "Voice chat is disabled for this place (confirmed)", reason)
+else
+local notes = {}
+if defaultVoice == true then
+notes[#notes + 1] = "EnableDefaultVoice is true, which only means the default voice setup is not disabled; it does not prove the experience has voice turned on."
+elseif defaultVoice == false then
+if audioApi == "Enabled" then
+notes[#notes + 1] = "EnableDefaultVoice is false but UseAudioApi is Enabled, so a custom AudioDeviceInput setup can still provide voice."
+elseif audioApi == "Automatic" then
+notes[#notes + 1] = "EnableDefaultVoice is false and UseAudioApi is Automatic, so it is unclear whether a custom audio-API voice setup is in effect."
+else
+notes[#notes + 1] = "EnableDefaultVoice is false but UseAudioApi could not be read."
+end
+else
+notes[#notes + 1] = "VoiceChatService properties could not be read."
+end
+notes[#notes + 1] = "The experience-level (UniverseAudio) and place-level (PlaceAudio) switches are not readable through any public client API."
+if avatarChat then
+if serverMask == 0 then
+notes[#notes + 1] = "The restricted AvatarChatService mask returned 0 (possibly unresolved), so it was not used as proof."
+elseif not serverMask then
+notes[#notes + 1] = "The restricted AvatarChatService mask was not accessible or timed out."
+end
+end
+if inputsByUser[player.UserId] then
+notes[#notes + 1] = "Indirect indicator, not proof: an AudioDeviceInput is bound to your player."
+end
+review("Voice", "place_support", "Unable to conclusively determine whether this place supports voice chat", table.concat(notes, " "))
+end
+if not voiceService then
+review("Voice", "local_player", "Local player voice status unavailable", "VoiceChatService could not be accessed.")
+elseif localQuery.Done and localQuery.Ok and type(localQuery.Value) == "boolean" then
+local detail = "Describes your account only; it says nothing about whether this place supports voice."
+if clientMask then
+detail ..= string.format(" Restricted client features: eligible=%s, opted in=%s%s.",
+tostring(hasBit(clientMask, BIT_USER_ELIGIBLE)), tostring(hasBit(clientMask, BIT_USER_AUDIO)),
+if hasBit(clientMask, BIT_USER_BANNED) then ", banned" else "")
+end
+pass("Voice", "local_player", string.format("Local player voice status retrieved (%s)", if localQuery.Value then "enabled" else "not enabled"), detail)
+elseif not localQuery.Done then
+review("Voice", "local_player", "Local player voice status query timed out",
+string.format("No response within %.1fs. This does not indicate whether voice is on or off.", cfg.VoiceQueryTimeout))
+elseif not localQuery.Ok then
+review("Voice", "local_player", "Local player voice status query failed", tostring(localQuery.Value))
+else
+review("Voice", "local_player", "Local player voice status query returned an unexpected value", tostring(localQuery.Value))
+end
+local function emittersOf(character)
+local list = {}
+if typeof(character) ~= "Instance" then
+return list
+end
+local okList, descendants = pcall(character.GetDescendants, character)
+if okList then
+for _, d in descendants do
+if isA(d, "AudioEmitter") then
+list[#list + 1] = d
+end
+end
+end
+return list
+end
+local function describePipeline(p)
+local inputs = inputsByUser[p.UserId]
+if not inputs then
+return nil
+end
+local char = p.Character
+for _, input in inputs do
+local okWires, wires = pcall(input.GetConnectedWires, input, "Output")
+if okWires and type(wires) == "table" and char then
+for _, wire in wires do
+local target = read(wire, "TargetInstance")
+if typeof(target) == "Instance" and isA(target, "AudioEmitter") and target:IsDescendantOf(char) then
+return "input wired to a character emitter"
+end
+end
+end
+end
+return "AudioDeviceInput present"
+end
+local piped, emitterOnly = {}, {}
+for i, p in others do
+if i > 100 then
+break
+end
+local kind = describePipeline(p)
+if kind then
+piped[#piped + 1] = p.Name .. " (" .. kind .. ")"
+elseif #emittersOf(p.Character) > 0 then
+emitterOnly[#emitterOnly + 1] = p.Name
+end
+end
+if verdict == "unsupported" and #piped == 0 then
+pass("Voice", "player_audio", "No player voice pipeline expected: voice is disabled for this place")
+elseif #others == 0 then
+review("Voice", "player_audio", "No other players present, so their voice pipeline could not be observed",
+"This says nothing about whether the place supports voice. Players who join later are not covered; run the check again.")
+elseif #piped > 0 then
+local detail = summarizeList(piped, limit) .. ". An observed pipeline is not proof that anyone is speaking; active speech is not observable from the client."
+if verdict == "unsupported" then
+detail ..= " This conflicts with the place-level result above; treat both as unconfirmed."
+end
+review("Voice", "player_audio", string.format("Voice-related audio objects observed for %d other player(s); active speaking cannot be confirmed", #piped), detail)
+else
+local detail = "Audio objects may not replicate to clients, or the game may use a different voice implementation. This does not show that voice is off."
+if #emitterOnly > 0 then
+detail ..= " AudioEmitters not tied to a voice input were ignored on: " .. summarizeList(emitterOnly, limit) .. "."
+end
+review("Voice", "player_audio", "No voice-related audio objects observed for other players", detail)
 end
 end)
 section("Face", function()
@@ -31792,24 +32077,32 @@ if not head then
 review("Face", "dynamic_face", "Dynamic face could not be checked", "Head not found.")
 return
 end
-local signs = {}
+local confirmed, uncertain = {}, {}
 if findClass(head, "FaceControls", true) then
-signs[#signs + 1] = "FaceControls"
-end
-if findClass(head, "Bone", true) then
-signs[#signs + 1] = "Bones in head"
-end
-if findClass(head, "WrapTarget", true) then
-signs[#signs + 1] = "WrapTarget"
-end
-if findClass(character, "FaceControls", true) and #signs == 0 then
-signs[#signs + 1] = "FaceControls (on character)"
-end
-if #signs > 0 then
-review("Face", "dynamic_face", "Dynamic face detected: incompatible, but it may still work",
-table.concat(signs, ", "))
+confirmed[#confirmed + 1] = "FaceControls in Head"
 else
-pass("Face", "dynamic_face", "No dynamic face")
+local stray = findClass(character, "FaceControls", true)
+if stray then
+confirmed[#confirmed + 1] = "FaceControls under " .. (stray.Parent and stray.Parent.Name or "?")
+end
+end
+if #confirmed == 0 then
+local bones = 0
+for _, d in head:GetDescendants() do
+if isA(d, "Bone") then
+bones += 1
+end
+end
+if bones >= 3 then
+uncertain[#uncertain + 1] = string.format("%d Bone objects in Head but no FaceControls (skinned head; may or may not be a dynamic head)", bones)
+end
+end
+if #confirmed > 0 then
+review("Face", "dynamic_face", "Dynamic face detected: incompatible, but it may still work", table.concat(confirmed, ", "))
+elseif #uncertain > 0 then
+review("Face", "dynamic_face", "Possible dynamic head; not confirmed", table.concat(uncertain, ", "))
+else
+pass("Face", "dynamic_face", "No dynamic face components found", "No FaceControls on the character.")
 end
 end)
 section("Environment", function()
@@ -31826,15 +32119,22 @@ else
 fail("Environment", "client_context", true, "LocalPlayer unavailable", "This checker must run on the client.")
 return
 end
-if read(Players, "CharacterAutoLoads") ~= false then
+local autoLoads = read(Players, "CharacterAutoLoads")
+if autoLoads == true then
 pass("Environment", "auto_spawn", "Game respawns characters normally")
-else
+elseif autoLoads == false then
 review("Environment", "auto_spawn", "Game controls character spawning (CharacterAutoLoads is off)",
 "Reset-based init modes may not bring the character back.")
+else
+review("Environment", "auto_spawn", "CharacterAutoLoads could not be read", "Respawn behavior is unverified.")
 end
 if Workspace.StreamingEnabled then
-review("Environment", "streaming", "StreamingEnabled is on",
-"Parts placed far from the character may stream out and lose replication.")
+local streamDetail = "Parts placed far from the character may stream out and lose replication."
+local minRadius, targetRadius = read(Workspace, "StreamingMinRadius"), read(Workspace, "StreamingTargetRadius")
+if type(minRadius) == "number" and type(targetRadius) == "number" then
+streamDetail ..= string.format(" Min radius %g, target radius %g studs.", minRadius, targetRadius)
+end
+review("Environment", "streaming", "StreamingEnabled is on", streamDetail)
 else
 pass("Environment", "streaming", "StreamingEnabled is off")
 end
@@ -31845,7 +32145,7 @@ end
 if character:IsDescendantOf(Workspace) then
 pass("Environment", "in_workspace", "Character is in Workspace")
 else
-fail("Environment", "in_workspace", true, "Character is not in Workspace", "It may be respawning or destroyed.")
+review("Environment", "in_workspace", "Character is not in Workspace", "It may be respawning or destroyed; run the check again once it has spawned.")
 return
 end
 if humanoid and (humanoid.Health <= 0 or humanoid:GetState() == Enum.HumanoidStateType.Dead) then
@@ -31854,33 +32154,72 @@ end
 if #targets == 0 then
 return
 end
-local anchored, grounded = {}, {}
+local relevant = { HumanoidRootPart = true }
+for _, name in R6_PARTS do
+relevant[name] = true
+end
+for _, name in R15_PARTS do
+relevant[name] = true
+end
+local function sample()
+local anchoredNow, groundedNow = {}, {}
 for _, target in targets do
 if read(target.Part, "Anchored") == true then
-anchored[#anchored + 1] = target.Name
+anchoredNow[target.Name] = true
 else
-local ok, isGrounded = pcall(target.Part.IsGrounded, target.Part)
-if ok and isGrounded == true then
-grounded[#grounded + 1] = target.Name
+local okGrounded, isGrounded = pcall(target.Part.IsGrounded, target.Part)
+if okGrounded and isGrounded == true then
+groundedNow[target.Name] = true
 end
 end
 end
-if #anchored > 0 then
-fail("Environment", "anchored", true, "Character parts are anchored", summarizeList(anchored, limit))
+return anchoredNow, groundedNow
+end
+local function persistent(first, second)
+local core, custom = {}, {}
+for _, target in targets do
+if first[target.Name] and second[target.Name] then
+if relevant[target.Name] then
+core[#core + 1] = target.Name
+else
+custom[#custom + 1] = target.Name
+end
+end
+end
+return core, custom
+end
+local anchoredFirst, groundedFirst = sample()
+task.wait(0.3)
+local anchoredSecond, groundedSecond = sample()
+local anchoredCore, anchoredCustom = persistent(anchoredFirst, anchoredSecond)
+if #anchoredCore > 0 then
+fail("Environment", "anchored", true, "Character parts are anchored", summarizeList(anchoredCore, limit))
+elseif #anchoredCustom > 0 then
+review("Environment", "anchored", "Custom character parts are anchored", summarizeList(anchoredCustom, limit))
+elseif next(anchoredFirst) ~= nil or next(anchoredSecond) ~= nil then
+review("Environment", "anchored", "Character parts were anchored only briefly", "Likely a spawn or loading state; run the check again.")
 else
 pass("Environment", "anchored", "No anchored character parts")
 end
-if #grounded > 0 then
-fail("Environment", "grounded", true, "Character is welded to anchored geometry", summarizeList(grounded, limit))
+if #anchoredCore == 0 then
+local groundedCore, groundedCustom = persistent(groundedFirst, groundedSecond)
+local seated = humanoid ~= nil and (read(humanoid, "Sit") == true or read(humanoid, "SeatPart") ~= nil)
+if #groundedCore > 0 and seated then
+review("Environment", "grounded", "Character is seated on anchored geometry", "Stand up, then run the check again. Parts: " .. summarizeList(groundedCore, limit))
+elseif #groundedCore > 0 then
+fail("Environment", "grounded", true, "Character is welded to anchored geometry", summarizeList(groundedCore, limit))
+elseif #groundedCustom > 0 then
+review("Environment", "grounded", "Custom character parts are welded to anchored geometry", summarizeList(groundedCustom, limit))
 else
 pass("Environment", "grounded", "Character is not welded to anchored geometry")
+end
 end
 local getHidden = capability(env, "gethiddenproperty")
 if getHidden then
 local ok, radius = pcall(getHidden, player, "SimulationRadius")
 if ok and type(radius) == "number" and radius <= 0 then
-fail("Environment", "simulation_radius", false, "SimulationRadius is zero or negative",
-"The client may not simulate nearby parts.")
+review("Environment", "simulation_radius", "SimulationRadius is zero or negative",
+"The client may not simulate nearby parts; this hidden property is not a reliable failure signal on its own.")
 end
 end
 end)
@@ -36257,6 +36596,7 @@ HatReanimator.Permadeath = val
 SaveData.Reanimator.HatsPatchmahub = not val
 end)
 UI.CreateText(parent, "The game must have ragdoll first.", 10, Enum.TextXAlignment.Center)
+pcall(Util.PDCheckConfig, parent)
 UI.CreateSwitch(parent, "Auto Force Respawn when stuck", HatReanimator.AutoForceRespawn).Changed:Connect(function(val)
 HatReanimator.AutoForceRespawn = val
 SaveData.Reanimator.HatsAutoForceRespawn = val
@@ -37501,6 +37841,250 @@ status.Permadeath = "pd errored, normal death used."
 end
 return res, fired
 end
+-- dolteddown's pd COMPATIBILITY CHECKER [EXPERIMENTAL]. Reuses the shared pd detector above (pdStep / pdDeath / pdAsm / pdLive) PASSIVELY: it never sends the signal, never requests a Humanoid state, never touches Dead / joints / the character and never resets anything.
+-- A scan only judges once the detector confirms a REAL ragdoll (held 0.5s), then samples it for 1.2s. NOT COMPATIBLE is reserved for confirmed blockers (no replicatesignal, no Humanoid, ServerBreakJoints unreachable). Lost or missing evidence is "unavailable" or "partial", never "not compatible".
+-- Wrapped in a function so it costs no extra local in this scope. UI: Util.PDCheckConfig(parent) for the UI.* pages, Util.PDCheck (State / Text() / Start / Stop / Active / Warn) for the glass page.
+HatReanimator.PDCheck = (function()
+local PDC = {State = "idle", Summary = "", Lines = {}, Run = 0, Active = false, Status = {}}
+PDC.Name, PDC.Tag = "Dolteddown's Permadeath Checker", "[EXPERIMENTAL]"
+PDC.Ask = "Please ragdoll your character first so compatibility can be checked."
+PDC.Warn = "This compatibility checker is experimental. Results are estimates based on the conditions detected right now, and compatibility may vary between games, character configurations and ragdoll implementations. A result is never a guarantee."
+local HEAD = {
+idle = {"READY", "9A9AA8"}, waiting = {"WAITING FOR RAGDOLL", "DCA648"}, detected = {"RAGDOLL DETECTED", "5694E2"}, scanning = {"SCANNING COMPATIBILITY", "5694E2"},
+compatible = {"COMPATIBLE", "4EB27C"}, partial = {"PARTIALLY COMPATIBLE", "DCA648"}, incompatible = {"NOT COMPATIBLE", "D9645A"}, unavailable = {"SCAN UNAVAILABLE", "9A9AA8"},
+}
+local MARK = {ok = {"[OK]", "4EB27C"}, no = {"[X]", "D9645A"}, warn = {"[!]", "DCA648"}, info = {"[i]", "9A9AA8"}}
+local WHY = {
+state = "the Humanoid is in the Ragdoll state", platform = "the Humanoid is platform-standing (PlatformStand)", swap = "body joints were replaced by constraints",
+constraints = "new constraints link the body parts", joints = "body joints were disabled or destroyed", assembly = "the body split into separate physics assemblies",
+physics = "the Humanoid entered the Physics state", falling = "the Humanoid entered FallingDown", neck = "Humanoid.RequiresNeck is off",
+flag = "an active ragdoll attribute or value is set", tag = "a ragdoll tag is set", marker = "a ragdoll-named object appeared",
+}
+local ORDER = {"state", "platform", "swap", "constraints", "joints", "assembly", "physics", "falling", "neck", "flag", "tag", "marker"}
+local STRONG = {state = true, platform = true, swap = true, constraints = true, joints = true, assembly = true}
+local R6N = {"HumanoidRootPart", "Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg"}
+local R15N = {"HumanoidRootPart", "Head", "UpperTorso", "LowerTorso", "LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot"}
+local function put(state, summary, lines)
+PDC.State, PDC.Summary, PDC.Lines = state, summary or "", lines or {}
+end
+local function tokens(why, into)
+into = into or {}
+for w in string.gmatch(tostring(why), "[^+]+") do into[w] = true end
+return into
+end
+local function phrase(tok)
+local out = {}
+for _, k in ORDER do
+if tok[k] then out[#out + 1] = WHY[k] end
+end
+return #out > 0 and table.concat(out, "; ") or "no ragdoll evidence"
+end
+function PDC.Text()
+local h = HEAD[PDC.State] or HEAD.idle
+local s = "<b><font color=\"#" .. h[2] .. "\">" .. h[1] .. "</font></b> <font color=\"#DCA648\">" .. PDC.Tag .. "</font>"
+if PDC.Summary ~= "" then s ..= "\n" .. PDC.Summary end
+for _, l in PDC.Lines do
+local m = MARK[l[1]] or MARK.info
+s ..= "\n<font color=\"#" .. m[2] .. "\">" .. m[1] .. "</font> " .. l[2]
+end
+return s
+end
+-- gives the shared detector back: only a detector THIS checker created, still carrying the checker's own status table (nobody adopted it), and idle is expired
+local function release()
+local D = PDC.Det
+PDC.Det = nil
+if D and PDC.OpOn then
+PDC.OpOn = false
+D.ops -= 1
+end
+if D and PDC.Own and D.status == PDC.Status and not D.done and (D.ops or 0) == 0 then D.expire = 0 end
+PDC.Own = false
+end
+local function scan(run)
+local function cur() return PDC.Run == run end
+if type(replicatesignal) ~= "function" then
+put("incompatible", "Dolteddown's Permadeath sends Humanoid.ServerBreakJoints through replicatesignal and this executor does not provide it. The pd cannot run at all here (a normal death would be used), so no ragdoll is needed to know this.", {{"no", "replicatesignal: not available in this executor"}})
+return
+end
+local act = HatReanimator.PDActive
+if os.clock() < (HatReanimator.PDBusyUntil or 0) or (act and not act.done and (act.ops or 0) > 0) then
+put("unavailable", "A permadeath operation is running right now and the checker will not interfere with it. Try again when it has finished.", {})
+return
+end
+local char = Player.Character
+if not (char and char.Parent) then
+put("unavailable", "No character is loaded right now. Spawn first, then start the check.", {})
+return
+end
+local hum = char:FindFirstChildOfClass("Humanoid")
+local w0 = os.clock()
+while not hum and char.Parent and os.clock() - w0 < 2 do
+task.wait(0.1)
+hum = char:FindFirstChildOfClass("Humanoid")
+end
+if not hum then
+put("incompatible", "The character has no Humanoid. Humanoid.ServerBreakJoints is the signal the pd fires, so there is nothing for it to act on.", {{"ok", "replicatesignal: available"}, {"no", "Humanoid: none found on the character"}})
+return
+end
+local D = HatReanimator.PDActive
+if D and not D.done and D.char == char and D.hum == hum then
+PDC.Own = false
+else
+D = HatReanimator.PDBegin(PDC.Status, char, hum) and HatReanimator.PDActive or nil
+PDC.Own = true
+end
+if not D or D.done then
+put("unavailable", "The ragdoll detector could not start on this character (it may still be loading). Try again in a moment.", {})
+return
+end
+PDC.Det, PDC.OpOn = D, true
+D.ops += 1
+-- 1. WAIT for a real ragdoll: only the detector's own evidence counts (Humanoid state, structure, constraints, markers; script-requested states never count)
+local armEnd, SETTLE = os.clock() + (HatReanimator.PDArm or 60), 0.5
+while true do
+if not cur() then return end
+local t = os.clock()
+if pdGone(D) then
+put("unavailable", "The character was removed or replaced (respawned) before a ragdoll was observed, so nothing could be judged. Ragdoll without resetting and start the check again.", {})
+return
+end
+local sign = pdDeath.sign(D, hum)
+local ev = pdStep(D, sign)
+if sign then
+if pdDeath.ordinary(D, ev, t) then
+put("unavailable", "The character died normally, with no game ragdoll behind the death. That does not prove the game has no ragdoll: the scan only reports what it can observe. Respawn, trigger the game's ragdoll while alive and start again.", {})
+return
+end
+else
+D.deathAt = nil
+end
+if D.confSince then
+put("detected", "Ragdoll detected, confirming that it holds...", {{"info", (D.confKind == "existing" and "Already active when the check started: " or "Started after the check began: ") .. phrase(tokens(D.confWhy or ev.why))}})
+if ev.confirmed and (ev.solid or not sign) and t - D.confSince >= SETTLE then break end
+else
+put("waiting", PDC.Ask, {{"info", string.format("Watching the character for a real game ragdoll (%ds left). The evidence has to be observed; pressing a button does not count.", math.max(0, math.ceil(armEnd - t)))}})
+end
+if t >= armEnd then
+put("unavailable", "No ragdoll was observed within " .. tostring(HatReanimator.PDArm or 60) .. " seconds. This does not mean the game is incompatible: without a ragdoll there is nothing to judge. Trigger the game's own ragdoll and start the check again.", {})
+return
+end
+task.wait(0.05)
+end
+-- 2. SCAN: fresh evaluations for 1.2s (read-only)
+put("scanning", "Ragdoll confirmed. Sampling the Humanoid and the body structure (read-only: nothing is sent, changed or reset).", {})
+local N, good, seen, death, lastKind = 0, 0, {}, false, D.confKind
+local t1 = os.clock()
+while os.clock() - t1 < 1.2 do
+if not cur() then return end
+if pdGone(D) then
+put("unavailable", "The character was removed or replaced while it was being scanned, so no verdict was reached.", {})
+return
+end
+local sign = pdDeath.sign(D, hum)
+local ev = pdStep(D, true)
+if sign then
+if pdDeath.ordinary(D, ev, os.clock()) then
+put("unavailable", "The character died normally while it was being scanned, so no verdict was reached.", {})
+return
+end
+death = true
+else
+D.deathAt = nil
+end
+N += 1
+if ev.confirmed and (ev.solid or not sign) then
+good += 1
+tokens(ev.why, seen)
+end
+task.wait(0.1)
+end
+local asm, br = pdAsm(D)
+local live = pdLive(D)
+local okS, sig = pcall(function() return hum.ServerBreakJoints end)
+local sigOK = okS and typeof(sig) == "RBXScriptSignal"
+local names = hum.RigType == Enum.HumanoidRigType.R15 and R15N or R6N
+local have = 0
+for _, n in names do
+local p = char:FindFirstChild(n)
+if p and p:IsA("BasePart") then have += 1 end
+end
+local rigOK = have == #names
+local strong = false
+for k in seen do
+if STRONG[k] then strong = true end
+end
+local L = {}
+local function add(k, text) L[#L + 1] = {k, text} end
+add("ok", "replicatesignal is available in this executor")
+if not sigOK then
+add("no", "Humanoid.ServerBreakJoints cannot be reached on this client")
+put("incompatible", "The pd fires Humanoid.ServerBreakJoints and that signal cannot be reached on this character, so it cannot work here.", L)
+return
+end
+add("ok", "Humanoid.ServerBreakJoints is reachable on this character")
+add(good == N and "ok" or "warn", string.format("Ragdoll confirmed in %d of %d samples: %s", good, N, phrase(seen)))
+add("info", (lastKind == "existing" and "The ragdoll was already active when the check started." or "The ragdoll started after the check began."))
+add(rigOK and "ok" or "warn", string.format("Rig: %s, %d of %d standard body parts present", hum.RigType.Name, have, #names))
+add("info", string.format("Body now: %d physics assembl%s, %d body constraint(s) bridging them, %d body joint(s) still live", asm, asm == 1 and "y" or "ies", br, live))
+add("info", string.format("Humanoid: state %s, Health %d, PlatformStand %s, RequiresNeck %s", hum:GetState().Name, math.floor(hum.Health), tostring(hum.PlatformStand), tostring(hum.RequiresNeck)))
+local R = {}
+if not strong then R[#R + 1] = {"The ragdoll was recognized only through indirect signals, not through the Humanoid ragdoll state or a structural change of the body.", "pd waits for the same evidence before it sends anything, so it may cancel and use a normal death in this game."} end
+if good < N then R[#R + 1] = {string.format("The ragdoll did not stay confirmed for the whole scan (%d of %d samples).", good, N), "pd re-confirms the ragdoll right before it sends the signal; an unstable ragdoll can make it wait, cancel and fall back to a normal death."} end
+if not rigOK then R[#R + 1] = {string.format("The body is not a complete standard %s rig (%d of %d standard parts found).", hum.RigType.Name, have, #names), "Custom or incomplete rigs are the least certain case: some body parts or joints may not be handled the way pd expects."} end
+if death then R[#R + 1] = {"The Humanoid showed death signs (Health 0 or Dead state) while ragdolling.", "pd tolerates a game that ragdolls through death transitions, but whether the real character stays alive cannot be established without sending the signal."} end
+if #R == 0 then
+add("info", "Not verifiable without sending it: whether the server honours ServerBreakJoints in this game.")
+put("compatible", "Dolteddown's Permadeath appears compatible. Everything pd needs before it fires was positively detected: the executor signal, the Humanoid signal, a stable game ragdoll backed by direct evidence, and a standard rig. This is an estimate, not a guarantee.", L)
+else
+for _, r in R do
+add("warn", "Missing or uncertain: " .. r[1])
+add("info", "Expect: " .. r[2])
+end
+add("info", "Not verifiable without sending it: whether the server honours ServerBreakJoints in this game.")
+put("partial", "Compatibility is partial. Some pd requirements were detected (marked OK), others are missing or uncertain (marked with an exclamation mark).", L)
+end
+end
+function PDC.Stop()
+PDC.Run += 1
+PDC.Active = false
+release()
+put("idle", PDC.Ask, {})
+end
+function PDC.Start()
+if PDC.Active then return false end
+PDC.Run += 1
+local run = PDC.Run
+PDC.Active = true
+put("waiting", PDC.Ask, {{"info", "Starting the ragdoll watch..."}})
+task.spawn(function()
+local ok, err = pcall(scan, run)
+if PDC.Run ~= run then return end
+if not ok then put("unavailable", "The scan stopped on an internal error (" .. (tostring(err):gsub("[<>]", "")) .. "). Nothing was changed.", {}) end
+PDC.Active = false
+release()
+end)
+return true
+end
+-- UI.* pages (reanimator configs, Be someone's effect)
+function PDC.Config(parent)
+UI.CreateText(parent, "<b>" .. PDC.Name .. "</b> <font color=\"#DCA648\"><b>" .. PDC.Tag .. "</b></font>", 12, Enum.TextXAlignment.Center)
+UI.CreateText(parent, "<font color=\"#AAAAAA\">" .. PDC.Warn .. "</font>", 10, Enum.TextXAlignment.Center)
+local btn, btxt = UI.CreateButton(parent, PDC.Active and "Cancel Check" or "Start Compatibility Check", 20)
+local out = UI.CreateText(parent, PDC.Text(), 11, Enum.TextXAlignment.Left)
+btn.Activated:Connect(function()
+if PDC.Active then PDC.Stop() else PDC.Start() end
+end)
+Util.LinkDestroyI2C(out, Util.Loop.Every(Util.Loop.Uid("PDChk"), 0.15, function()
+if not Util.IsGuiVisible(out) then return end
+local t = PDC.Text()
+if out.Text ~= t then out.Text = t end
+local b = PDC.Active and "Cancel Check" or "Start Compatibility Check"
+if btxt.Text ~= b then btxt.Text = b end
+end))
+end
+Util.PDCheck, Util.PDCheckConfig = PDC, PDC.Config
+return PDC
+end)()
 end
 function HatReanimator.ForceRespawn(reason, force)
 if os.clock() < HatReanimator.PDBusyUntil and not force then return false end
@@ -40235,6 +40819,7 @@ HairReanimator.Permadeath = val
 HairReanimator.Save.HatsPatchmahub = not val
 end)
 UI.CreateText(parent, "The game must have ragdoll first.", 10, Enum.TextXAlignment.Center)
+pcall(Util.PDCheckConfig, parent)
 UI.CreateSwitch(parent, "Auto Force Respawn when stuck", HairReanimator.AutoForceRespawn).Changed:Connect(function(val)
 HairReanimator.AutoForceRespawn = val
 HairReanimator.Save.HatsAutoForceRespawn = val
@@ -42786,6 +43371,7 @@ HatHairReanimator.Permadeath = val
 HatHairReanimator.Save.HatsPatchmahub = not val
 end)
 UI.CreateText(parent, "The game must have ragdoll first.", 10, Enum.TextXAlignment.Center)
+pcall(Util.PDCheckConfig, parent)
 UI.CreateSwitch(parent, "Auto Force Respawn when stuck", HatHairReanimator.AutoForceRespawn).Changed:Connect(function(val)
 HatHairReanimator.AutoForceRespawn = val
 HatHairReanimator.Save.HatsAutoForceRespawn = val
@@ -45381,6 +45967,7 @@ AccessoriesReanimator.Permadeath = val
 AccessoriesReanimator.Save.HatsPatchmahub = not val
 end)
 UI.CreateText(parent, "The game must have ragdoll first.", 10, Enum.TextXAlignment.Center)
+pcall(Util.PDCheckConfig, parent)
 UI.CreateSwitch(parent, "Auto Force Respawn when stuck", AccessoriesReanimator.AutoForceRespawn).Changed:Connect(function(val)
 AccessoriesReanimator.AutoForceRespawn = val
 AccessoriesReanimator.Save.HatsAutoForceRespawn = val
@@ -47822,6 +48409,7 @@ ToolReanimator.Permadeath = val
 SaveData.Reanimator.ToolsPermadeath = val
 end)
 UI.CreateText(parent, "The game must have ragdoll first.", 10, Enum.TextXAlignment.Center)
+pcall(Util.PDCheckConfig, parent)
 end
 if ToolReanimator.Method == 1 then
 UI.CreateText(parent, "dolteddown's permadeath keeps your real character alive so the tools stay yours. Off = tools are lost when the game respawns you.", 10, Enum.TextXAlignment.Center)
@@ -53997,6 +54585,7 @@ function Animator:Step(t)
 local rig, track, map, speed, weight, looped = self.rig, self.track, self.map, self.speed, self.weight, self.looped
 local jointmap, skipsec = self._jointmap, self._skipsec
 if rig and track then
+looped = looped or track.ForceLoop
 local scale = rig:GetScale()
 t *= speed
 if map then
@@ -54164,6 +54753,134 @@ filetype = "Models/"
 end
 return "UhhhhhhReanim/Content/" .. filetype .. filename
 end
+-- [ASSET TRACK] Missing-file tracking for Movesets / Dances. Lives on Util (no new chunk-level local). Writes through Util.AssetLog (= InitLogsText.Add, installed once the Init Logs exist).
+Util.AssetTrack = (function()
+	local T = {Files = {}, Owners = setmetatable({}, {__mode = "k"}), OwnedFail = 0, Pending = {}, Msg = "Please check the logs for the missing files it needed"}
+	local Files, Owners = T.Files, T.Owners
+	local function kind_of(owner)
+		return owner.TrackKind or (owner.ModuleType == "DANCE" and "Dance" or "Moveset")
+	end
+	local function file_kind(name)
+		local ext = (tostring(name):match("%.(%w+)$") or ""):lower()
+		if ext == "anim" or ext == "anims" then return "animation" end
+		if ext == "mp3" then return "sound" end
+		if ext == "png" or ext == "jpg" or ext == "jpeg" then return "image" end
+		if ext == "rbxm" or ext == "rbxms" then return "model" end
+		return "other"
+	end
+	local function log(line)
+		local f = Util.AssetLog
+		if f then
+			pcall(f, line)
+		elseif #T.Pending < 64 then
+			T.Pending[#T.Pending + 1] = line
+		end
+	end
+	local function rec(path)
+		local f = Files[path]
+		if not f then
+			f = {Mods = setmetatable({}, {__mode = "k"})}
+			Files[path] = f
+		end
+		return f
+	end
+	T.Seen, T.History = {}, {}
+	local function emit(line)
+		if #T.History < 2000 then T.History[#T.History + 1] = line end
+		log(line)
+	end
+	function T.Note(key, line)
+		if T.Seen[key] then return end
+		T.Seen[key] = true
+		emit(line)
+	end
+	local function seen_key(owner, path)
+		return kind_of(owner) .. "|" .. tostring(owner.Name) .. "|" .. tostring(path)
+	end
+	-- Confirmed failures are written at once; the summary follows when nothing is pending. T.Seen survives module reloads, so no line repeats.
+	local function report(owner, o)
+		local kind, owner_name = kind_of(owner), tostring(owner.Name)
+		local tag = "[" .. kind:upper() .. " ASSET] "
+		local total, pending = 0, false
+		for _, path in o.List do
+			local f = Files[path]
+			local reason = f.Bad or (f.Status == "failed" and f.Reason) or nil
+			if reason then
+				total += 1
+				o.Logged[path] = reason
+				local key = seen_key(owner, path)
+				if T.Seen[key] ~= reason then
+					T.Seen[key] = reason
+					local name = o.Files[path]
+					emit("\n[ERROR] " .. tag .. "Missing required file: " .. name .. " (type: " .. file_kind(name) .. " | " .. kind .. ": " .. owner_name .. " | expected: " .. path .. " | reason: " .. reason .. ")")
+				end
+			elseif f.Status ~= "ok" then
+				pending = true
+			end
+		end
+		local sum = seen_key(owner, "summary")
+		if pending or total == 0 or T.Seen[sum] == total then return end
+		T.Seen[sum] = total
+		emit("\n[WARN] " .. tag .. kind .. ": " .. owner_name)
+		emit("\n[WARN] " .. tag .. "Missing files: " .. total)
+	end
+	-- A Moveset / Dance (owner = its module table) needs this file.
+	function T.Want(owner, filename, path)
+		local o = Owners[owner]
+		if not o then
+			o = {Files = {}, List = {}, Logged = {}}
+			Owners[owner] = o
+		end
+		if not o.Files[path] then
+			o.Files[path] = filename
+			o.List[#o.List + 1] = path
+		end
+		local f = rec(path)
+		f.Mods[owner] = true
+		if f.Status == "failed" and o.Logged[path] ~= f.Reason then report(owner, o) end
+	end
+	-- the file is on disk but unusable
+	function T.Bad(owner, filename, path, reason)
+		T.Want(owner, filename, path)
+		rec(path).Bad = reason
+		report(owner, Owners[owner])
+	end
+	function T.IsOwned(path)
+		local f = Files[path]
+		return f ~= nil and next(f.Mods) ~= nil
+	end
+	function T.Begin(path, filename)
+		local f = rec(path)
+		f.Status, f.Name, f.Reason = "pending", filename, nil
+	end
+	-- reason == nil: the file is on disk. Otherwise the download genuinely failed for that reason.
+	function T.Done(path, reason)
+		local f = rec(path)
+		f.Status, f.Reason = reason and "failed" or "ok", reason
+		for owner in f.Mods do
+			local o = Owners[owner]
+			if o then
+				if not reason and not f.Bad and o.Logged[path] then
+					o.Logged[path] = nil
+					T.Seen[seen_key(owner, path)] = nil
+					T.Seen[seen_key(owner, "summary")] = nil
+					local kind = kind_of(owner)
+					emit("\n[LOG] [" .. kind:upper() .. " ASSET] File is now available: " .. tostring(o.Files[path]) .. " (" .. kind .. ": " .. tostring(owner.Name) .. ")")
+				end
+				report(owner, o)
+			end
+		end
+	end
+	-- Writes the owner's current missing files again (the Init Logs are cleared by a module reload).
+	function T.Replay(owner)
+		local o = Owners[owner]
+		if o then
+			table.clear(o.Logged)
+			report(owner, o)
+		end
+	end
+	return T
+end)()
 local _Assetdownloading = {}
 local _Assetdownloadingcount, _Assetdownloadingfail = 0, 0
 local function _UpdateDownloadStatus()
@@ -54184,9 +54901,15 @@ return string.format("%%%02X", string.byte(c))
 end)
 end
 local function AssetDownloadAgent(source, filename, path)
-if isfile(path) then return true end
+local T = Util.AssetTrack
+if isfile(path) then
+local f = T.Files[path]
+if f and f.Status ~= "ok" then T.Done(path) end -- on disk now (manual copy / another download): clears any stale missing-file record
+return true
+end
 if _Assetdownloading[filename] then return false end
 _Assetdownloading[filename] = true
+T.Begin(path, filename) -- "pending": a started download is never reported as missing
 task.spawn(function()
 _Assetdownloadingcount += 1
 _UpdateDownloadStatus()
@@ -54194,24 +54917,40 @@ local s, resp = pcall(request, {
 Method = "GET",
 Url = source,
 })
+local reason -- nil = the file is on disk
 if s and resp and resp.StatusCode == 200 then
+local okW, errW = pcall(writefile, path, resp.Body)
+if not (okW and isfile(path)) then reason = "could not write the file to disk" .. (okW and "" or " (" .. tostring(errW):sub(1, 80) .. ")") end
+elseif not s then
+reason = "request error (" .. tostring(resp):sub(1, 80) .. ")"
+elseif not resp then
+reason = "no response"
+elseif resp.StatusCode == 404 then
+reason = "HTTP 404, not found at the asset source"
+else
+reason = "HTTP " .. tostring(resp.StatusCode)
+end
 _Assetdownloadingcount -= 1
+if not reason then
+T.Done(path)
 _UpdateDownloadStatus()
-pcall(writefile, path, resp.Body)
 task.wait(10)
 else
-_Assetdownloadingcount -= 1
+local owned = T.IsOwned(path) -- a Moveset / Dance asked for this file: its failure goes to the Init Logs + the replacement toast
 _Assetdownloadingfail += 1
+if owned then T.OwnedFail += 1 end
+T.Done(path, reason)
 _UpdateDownloadStatus()
 task.wait(10)
 _Assetdownloadingfail -= 1
+if owned then T.OwnedFail -= 1 end
 _UpdateDownloadStatus()
 end
 _Assetdownloading[filename] = nil
 end)
 return false
 end
-local function AssetDownload(filename)
+local function AssetDownload(filename, owner)
 local source = "https://raw.githubusercontent.com/STEVE-916-create/Uhhhhhh/main/content/" .. EnsureUrlEncode(filename)
 local split = string.split(filename, "@")
 if #split > 1 then
@@ -54222,6 +54961,7 @@ if source:sub(1, 7) == "MARKET/" then
 source = "https://raw.githubusercontent.com/STEVE-916-create/Uhhhhhh-Store/main/" .. EnsureUrlEncode(source:sub(8))
 end
 local path = AssetGetPathFromFilename(filename)
+if owner then Util.AssetTrack.Want(owner, filename, path) end
 if source:sub(1, 8) == "https://" then local g = (getgenv and getgenv()) or _G; if type(g.UhAssetSrc) ~= "table" then g.UhAssetSrc = {} end; g.UhAssetSrc[path] = source end
 return AssetDownloadAgent(source, filename, path)
 end
@@ -54252,15 +54992,355 @@ return id
 end
 return ""
 end
-local function AssetEnsure(list)
+local function AssetEnsure(list, owner)
 local ok = true
 for _,filename in list do
-if not AssetDownload(filename) then
+if not AssetDownload(filename, owner) then
 ok = false
 end
 end
 return ok
 end
+-- [ASSET PLAY] Non-blocking Moveset / Dance playback with fallbacks. Lives on Util (no new chunk-level local).
+Util.AssetPlay = (function()
+	local P = {Slot = {}, Carry = {}, Active = nil}
+	local T = Util.AssetTrack
+	local LENGTH = {Idle = 2, Walk = 1, Run = 0.6, Jump = 0.5, Dance = 2}
+	local WORDS = {idle = "Idle", walk = "Walk", run = "Run", sprint = "Run", jump = "Jump", fall = "Jump"}
+
+	local function category(file)
+		local low = (file:lower():gsub("%.anims?$", ""))
+		local best, at = nil, 0
+		for word, cat in WORDS do
+			local from = 1
+			while true do
+				local i = low:find(word, from, true)
+				if not i then break end
+				if i > at then best, at = cat, i end
+				from = i + 1
+			end
+		end
+		return best
+	end
+
+	-- R6 placeholder track in the same layout AnimLib parses. RootJoint / Neck: Z is up. Limbs: +Z swings the right side forward, -Z the left.
+	local function procedural(cat)
+		local shape = cat or "Idle"
+		local len = LENGTH[shape]
+		local keys = {}
+		for i = 0, 16 do
+			local w = math.pi * 2 * i / 16
+			local s, s2 = math.sin(w), math.sin(w * 2)
+			local poses = {}
+			local function pose(name, rx, ry, rz, x, z)
+				poses[#poses + 1] = {Name = name, Weight = 1, EasingStyle = "Linear", EasingDirection = "InOut",
+					CFrame = CFrame.new(x or 0, 0, z or 0) * CFrame.Angles(rx, ry, rz)}
+			end
+			if shape == "Walk" or shape == "Run" then
+				local run = shape == "Run"
+				local swing = (run and 1.1 or 0.6) * s
+				pose("Torso", run and 0.2 or 0.03, 0, 0.05 * s, 0, (run and 0.12 or 0.06) * math.abs(math.cos(w)))
+				pose("Head", run and -0.12 or 0, 0, -0.04 * s)
+				pose("Right Arm", -0.05, 0, swing)
+				pose("Left Arm", -0.05, 0, swing)
+				pose("Right Leg", 0, 0, -swing)
+				pose("Left Leg", 0, 0, -swing)
+			elseif shape == "Jump" then
+				pose("Torso", 0.05, 0, 0)
+				pose("Head", -0.1, 0, 0)
+				pose("Right Arm", -0.2, 0, 2.6 + 0.08 * s)
+				pose("Left Arm", -0.2, 0, -2.6 - 0.08 * s)
+				pose("Right Leg", 0, 0, 0.35)
+				pose("Left Leg", 0, 0, 0.2)
+			elseif shape == "Dance" then
+				pose("Torso", 0, 0.12 * s, 0.35 * s2, 0.25 * s, -0.12 * math.abs(s2))
+				pose("Head", 0.12 * math.abs(s2), 0, -0.25 * s2)
+				pose("Right Arm", -0.4 * math.abs(s), 0, 1.4 + 1.2 * s2)
+				pose("Left Arm", -0.4 * math.abs(s), 0, -1.4 + 1.2 * s2)
+				pose("Right Leg", -0.1, 0, 0.3 * math.max(0, s2))
+				pose("Left Leg", -0.1, 0, -0.3 * math.max(0, -s2))
+			else
+				pose("Torso", 0, 0, 0, 0, 0.04 * s)
+				pose("Head", 0.04 * s, 0, 0)
+				pose("Right Arm", -0.06 - 0.03 * s, 0, 0.03 * s)
+				pose("Left Arm", -0.06 - 0.03 * s, 0, -0.03 * s)
+				pose("Right Leg", 0, 0, 0)
+				pose("Left Leg", 0, 0, 0)
+			end
+			keys[#keys + 1] = {Time = len * i / 16, Poses = poses}
+		end
+		return {Name = "UhFallback_" .. shape, Time = len, Keyframes = keys, ForceLoop = cat ~= nil and cat ~= "Jump"}
+	end
+
+	local function name_of(entry)
+		return string.split(entry, "@")[1]
+	end
+
+	local function load_track(path)
+		local ok, tr = pcall(AnimLib.Track.fromfile, path)
+		if ok and tr and #tr.Keyframes > 0 then return tr end
+		return nil
+	end
+
+	local function available(m, cat)
+		for _, entry in (m.Assets or {}) do
+			if type(entry) ~= "string" then continue end
+			local name = name_of(entry)
+			if name:sub(-5):lower() == ".anim" and (cat == nil or category(name) == cat) then
+				local tr = load_track(AssetGetPathFromFilename(name))
+				if tr then return tr end
+			end
+		end
+		return nil
+	end
+
+	local function substitute(m, cat, isDance)
+		if isDance then return procedural("Dance") end
+		local other = cat == "Run" and "Walk" or (cat == "Walk" and "Run" or nil)
+		return (other and available(m, other)) or procedural(cat)
+	end
+
+	-- the AnimLib that modules see: same library, but a missing / unreadable .anim yields a stand-in track during playback
+	local Track = setmetatable({}, {__index = AnimLib.Track})
+	function Track.fromfile(path)
+		local ok, tr = pcall(AnimLib.Track.fromfile, path)
+		local s = P.Active
+		if ok and tr and #tr.Keyframes > 0 then
+			local f = T.Files[path]
+			if f then f.Bad = nil end
+			if s then s.Handed += 1 end
+			return tr
+		end
+		if not s then
+			if not ok then error(tr, 0) end
+			return tr
+		end
+		local file = tostring(path):match("[^/]+$") or tostring(path)
+		s.Paths[path] = true
+		if isfile(path) then
+			T.Bad(s.Module, file, path, ok and "the file has no keyframes" or "the file could not be parsed")
+		else
+			T.Want(s.Module, file, path)
+			if not T.Files[path].Status then T.Done(path, "not on disk and never requested (not listed in the module's Assets)") end
+		end
+		s.Handed += 1
+		local kind = s.Dance and "Dance" or "Moveset"
+		T.Note("fallback|" .. kind .. "|" .. tostring(s.Module.Name) .. "|" .. file,
+			"\n[WARN] [" .. kind:upper() .. " ASSET] " .. file .. " is not usable now, playing a fallback instead of the original (" .. kind .. ": " .. tostring(s.Module.Name) .. ")")
+		local cat = nil
+		if s.Dance then cat = "Dance" else cat = category(file) end
+		return substitute(s.Module, cat, s.Dance)
+	end
+	P.AnimLib = setmetatable({Track = Track}, {__index = AnimLib})
+
+	local function reset_joints(char)
+		if typeof(char) ~= "Instance" then return end
+		for _, d in char:GetDescendants() do
+			if d:IsA("Motor6D") then d.Transform = CFrame.identity end
+		end
+	end
+
+	-- last resort when the module's own code cannot animate without its files
+	local function new_driver(m, isDance)
+		local anims, current, clock, air = {}, nil, 0, 0
+		return function(dt, char)
+			local cat = "Dance"
+			if not isDance then
+				cat = "Idle"
+				local hum = char:FindFirstChildOfClass("Humanoid")
+				local root = char:FindFirstChild("HumanoidRootPart")
+				if hum and root then
+					local state = hum:GetState()
+					if state == Enum.HumanoidStateType.Jumping then
+						air = 1
+					elseif state == Enum.HumanoidStateType.Freefall then
+						air += dt
+					else
+						air = 0
+					end
+					local v = root.AssemblyLinearVelocity
+					local speed = Vector3.new(v.X, 0, v.Z).Magnitude
+					if air > 0.12 then
+						cat = "Jump"
+					elseif hum.MoveDirection.Magnitude >= 0.05 or speed >= 1.5 then
+						cat = speed >= 22 and "Run" or "Walk"
+					end
+				end
+			end
+			if cat ~= current then current, clock = cat, 0 end
+			clock += dt
+			local a = anims[cat]
+			if not a then
+				a = AnimLib.Animator.new()
+				if isDance then
+					a.track = available(m, nil) or procedural("Dance")
+				else
+					a.track = available(m, cat) or substitute(m, cat, false)
+				end
+				a.looped = cat ~= "Jump" and a.track.Time > 0
+				anims[cat] = a
+			end
+			a.rig = char
+			a:Step(clock)
+		end
+	end
+
+	local function note_failure(s, what, err)
+		local kind = s.Dance and "Dance" or "Moveset"
+		T.Note(what .. "|" .. kind .. "|" .. tostring(s.Module.Name),
+			"\n[ERROR] [" .. kind:upper() .. " ASSET] " .. what .. " (" .. kind .. ": " .. tostring(s.Module.Name) .. "): " .. tostring(err):sub(1, 200))
+	end
+
+	local function take_over(s, char, why)
+		note_failure(s, "Module cannot animate without its files, generic fallback active", why)
+		pcall(s.Module.Destroy, char)
+		if not s.Dance then pcall(function() Reanimate.KinematicReanimator.ClearTargets() end) end
+		reset_joints(char)
+		s.Probe = false
+		s.Driver = new_driver(s.Module, s.Dance)
+	end
+
+	local function snapshot(char)
+		local out = {}
+		for _, d in char:GetDescendants() do
+			if d:IsA("Motor6D") then
+				out[#out + 1] = d.Transform
+				out[#out + 1] = d.C0
+			end
+		end
+		return out
+	end
+
+	local function changed(a, b)
+		if #a ~= #b then return true end
+		for i = 1, #a do
+			if a[i] ~= b[i] then return true end
+		end
+		return false
+	end
+
+	-- one warning per activation; true once files that were absent at Init have arrived and nothing is still pending
+	local function watch(s)
+		local now = os.clock()
+		if now < s.Next then return false end
+		s.Next = now + 0.25
+		local missing, pending, recovered = false, false, false
+		for path in s.Paths do
+			local f = T.Files[path]
+			if f and (f.Bad or f.Status == "failed") then
+				missing = true
+			elseif f and f.Status == "pending" then
+				pending = true
+			elseif s.Absent[path] and isfile(path) then
+				recovered = true
+			end
+		end
+		if missing and not s.Warned then
+			s.Warned = true
+			pcall(Util.Notify, T.Msg)
+		end
+		return recovered and not pending and not s.Reloaded
+	end
+
+	function P.Init(m, char, isDance)
+		local carry = P.Carry[isDance]
+		P.Carry[isDance] = nil
+		if carry and carry.Module ~= m then carry = nil end
+		local s = {Module = m, Dance = isDance, Handed = 0, Paths = {}, Absent = {}, Next = 0, Errors = 0, Still = 0,
+			Warned = carry ~= nil and carry.Warned, Reloaded = carry ~= nil and carry.Reloaded}
+		P.Slot[isDance] = s
+		local anims, gone = 0, 0
+		if type(m.Assets) == "table" then
+			for _, entry in m.Assets do
+				if type(entry) ~= "string" then continue end
+				local name = name_of(entry)
+				local path = AssetGetPathFromFilename(name)
+				local present = isfile(path)
+				s.Paths[path] = true
+				if not present then s.Absent[path] = true end
+				if name:sub(-5) == ".anim" or name:sub(-6) == ".anims" then
+					anims += 1
+					if not present then gone += 1 end
+				end
+				-- requested once per activation, never waited for
+				if not carry then
+					local ok, err = pcall(AssetDownload, entry, m)
+					if not ok then
+						T.Want(m, name, path)
+						T.Done(path, "download could not start (" .. tostring(err):sub(1, 80) .. ")")
+					end
+				end
+			end
+		end
+		P.Active = s
+		if next(s.Absent) == nil then
+			m.Init(char)
+		else
+			local ok, err = pcall(m.Init, char)
+			if not ok then
+				s.InitFailed = true
+				note_failure(s, "Init failed with files missing", err)
+			end
+		end
+		P.Active = nil
+		s.Probe = s.InitFailed or (anims > 0 and gone == anims and s.Handed == 0)
+	end
+
+	function P.Update(m, dt, char, isDance)
+		local s = P.Slot[isDance]
+		if not s or s.Module ~= m then
+			m.Update(dt, char)
+			return false
+		end
+		local reload = watch(s)
+		if s.Driver then
+			s.Driver(dt, char)
+			return reload
+		end
+		P.Active = s
+		if next(s.Absent) == nil then
+			m.Update(dt, char)
+			P.Active = nil
+			return reload
+		end
+		local before = s.Probe and snapshot(char)
+		local ok, err = pcall(m.Update, dt, char)
+		P.Active = nil
+		if not ok then
+			s.Errors += 1
+			if s.Errors >= 5 then take_over(s, char, err) end
+			return reload
+		end
+		s.Errors = 0
+		if before then
+			if changed(before, snapshot(char)) then
+				s.Probe = false
+			else
+				s.Still += 1
+				if s.Still >= 45 then take_over(s, char, "Update moved no joint") end
+			end
+		end
+		return reload
+	end
+
+	function P.End(isDance, char)
+		local s = P.Slot[isDance]
+		P.Slot[isDance], P.Carry[isDance] = nil, nil
+		if s and (s.Driver or s.Handed > 0) then reset_joints(char) end
+	end
+
+	function P.Reload(isDance, char, keepFlag)
+		local s = P.Slot[isDance]
+		P.End(isDance, char)
+		if s then
+			local reloaded = true
+			if keepFlag then reloaded = s.Reloaded end
+			P.Carry[isDance] = {Module = s.Module, Warned = s.Warned, Reloaded = reloaded}
+		end
+	end
+
+	return P
+end)()
 local function ProtectedChat(content)
 pcall(function()
 TextChatService:FindFirstChildOfClass("ChatInputBarConfiguration").TargetTextChannel:SendAsync(content, Util.RandomString(64))
@@ -55273,7 +56353,7 @@ env.SetOverrideDanceMusic = SetOverrideDanceMusic
 env.GetOverrideDanceMusicTime = GetOverrideDanceMusicTime
 env.SetOverrideDanceMusicTime = SetOverrideDanceMusicTime
 env.SetOverrideDanceMusicSpeed = SetOverrideDanceMusicSpeed
-env.AnimLib = AnimLib
+env.AnimLib = Util.AssetPlay.AnimLib
 env.ContextActions = ContextActions
 env.AssetGetPathFromFilename = AssetGetPathFromFilename
 env.AssetGetContentId = AssetGetContentId
@@ -62219,6 +63299,8 @@ if AS and AS.Holding(ReanimCharacter) then -- Animation Studio owns this rig: no
 if _studioHeld ~= ReanimCharacter then
 _studioHeld = ReanimCharacter
 if _CurrentDance then pcall(_CurrentDance.Destroy, ReanimCharacter); _CurrentDance = nil end
+Util.AssetPlay.End(true, ReanimCharacter)
+Util.AssetPlay.End(false, ReanimCharacter)
 if CurrentMovementStyle and ReanimCharacter:GetAttribute("MovementInit") then
 pcall(CurrentMovementStyle.Destroy, ReanimCharacter) -- the moveset shuts down through its own Destroy (its connections / overrides stop); the selection itself stays untouched
 pcall(function() Reanimate.KinematicReanimator.ClearTargets() end)
@@ -62265,6 +63347,8 @@ pcall(_CurrentDance.Destroy, nil)
 _CurrentDance = nil
 end
 _MovementStyleIndex = nil
+Util.AssetPlay.End(true, nil)
+Util.AssetPlay.End(false, nil)
 end
 if CurrentDance and not table.find(DanceableDances, CurrentDance) then CurrentDance = nil end
 if MovementStyleIndex ~= _MovementStyleIndex then
@@ -62279,6 +63363,8 @@ if CurrentMovementStyle then
 pcall(CurrentMovementStyle.Destroy, ReanimCharacter)
 CurrentMovementStyle = nil
 end
+Util.AssetPlay.End(true, ReanimCharacter)
+Util.AssetPlay.End(false, ReanimCharacter)
 _MovementStyleIndex = MovementStyleIndex
 CurrentMovementStyle = MovementStyles[MovementStyleIndex]
 SetOverrideMovesetMusic(nil)
@@ -62289,10 +63375,11 @@ end
 end
 if CurrentMovementStyle then
 if ReanimCharacter:GetAttribute("MovementInit") then
-CurrentMovementStyle.Update(dt, ReanimCharacter)
+local reloadMoveset = Util.AssetPlay.Update(CurrentMovementStyle, dt, ReanimCharacter, false)
 if CurrentDance ~= _CurrentDance then
 if _CurrentDance then
 pcall(_CurrentDance.Destroy, ReanimCharacter)
+Util.AssetPlay.End(true, ReanimCharacter)
 end
 _CurrentDance = CurrentDance
 ReanimCharacter:SetAttribute("IsDancing", nil)
@@ -62301,33 +63388,39 @@ SetOverrideDanceMusic(nil)
 end
 if _CurrentDance then
 if ReanimCharacter:GetAttribute("IsDancing") then
-_CurrentDance.Update(dt, ReanimCharacter)
+if Util.AssetPlay.Update(_CurrentDance, dt, ReanimCharacter, true) then
+pcall(_CurrentDance.Destroy, ReanimCharacter)
+Util.AssetPlay.Reload(true, ReanimCharacter)
+SetOverrideDanceMusic(nil)
+ReanimCharacter:SetAttribute("IsDancing", nil)
+ReanimCharacter:SetAttribute("DanceInternalName", nil)
+end
 else
-if AssetEnsure(_CurrentDance.Assets) then
 ReanimCharacter:SetAttribute("IsDancing", true)
 ReanimCharacter:SetAttribute("DanceInternalName", _CurrentDance.InternalName)
-_CurrentDance.Init(ReanimCharacter)
-do
-local ud, urc = _CurrentDance, ReanimCharacter
+Util.AssetPlay.Init(_CurrentDance, ReanimCharacter, true)
 end
-else
+end
+if reloadMoveset then -- late files arrived: one clean restart of this activation
+if _CurrentDance and ReanimCharacter:GetAttribute("IsDancing") then
+pcall(_CurrentDance.Destroy, ReanimCharacter)
+Util.AssetPlay.Reload(true, ReanimCharacter, true)
 SetOverrideDanceMusic(nil)
+ReanimCharacter:SetAttribute("IsDancing", nil)
+ReanimCharacter:SetAttribute("DanceInternalName", nil)
 end
-end
+pcall(CurrentMovementStyle.Destroy, ReanimCharacter)
+Util.AssetPlay.Reload(false, ReanimCharacter)
+SetOverrideMovesetMusic(nil)
+pcall(function() Reanimate.KinematicReanimator.ClearTargets() end)
+ReanimCharacter:SetAttribute("MovementInit", nil)
 end
 else
 HatReanimator.HatWeldOverride = {}
-if AssetEnsure(CurrentMovementStyle.Assets) then
 ReanimCharacter:SetAttribute("MovementInit", true)
 ReanimCharacter:SetAttribute("MovesetInternalName", CurrentMovementStyle.InternalName)
 table.clear(HatReanimator.HatCFrameOverride)
-CurrentMovementStyle.Init(ReanimCharacter)
-do
-local um, urc = CurrentMovementStyle, ReanimCharacter
-end
-else
-SetOverrideMovesetMusic(nil)
-end
+Util.AssetPlay.Init(CurrentMovementStyle, ReanimCharacter, false)
 end
 else
 if _CurrentDance then
@@ -62346,13 +63439,15 @@ _MovementStyleIndex = nil
 SetOverrideMovesetMusic(nil)
 SetOverrideDanceMusic(nil)
 if CurrentMovementStyle then
-CurrentMovementStyle.Destroy(nil)
+pcall(CurrentMovementStyle.Destroy, nil)
 CurrentMovementStyle = nil
 end
 if _CurrentDance then
-_CurrentDance.Destroy(nil)
+pcall(_CurrentDance.Destroy, nil)
 _CurrentDance = nil
 end
+Util.AssetPlay.End(true, nil)
+Util.AssetPlay.End(false, nil)
 end
 _oldcharacterreference = ReanimCharacter
 end
@@ -62780,6 +63875,14 @@ end
 end,
 })
 end)()
+Util.AssetLog = function(line) InitLogsText.Add(line) end -- the asset tracker writes its missing-file lines through the existing Init Logs
+do
+local p = Util.AssetTrack and Util.AssetTrack.Pending
+if p then
+for _, line in p do InitLogsText.Add(line) end
+table.clear(p)
+end
+end
 local function _contentgetgithubraw(path)
 InitLogsText.Add("\n[LOG] [GitGET] GET api./" .. path)
 local s, resp = pcall(request, {
@@ -66971,17 +68074,19 @@ seen[m] = true
 local ok = pcall(function()
 local assets = {}
 for _, entry in m.Assets do assets[#assets + 1] = entry end
+local bad = false
 for g = 1, #assets, DL_BATCH do
 local group = table.move(assets, g, math.min(g + DL_BATCH - 1, #assets), 1, {})
-local ready, w = AssetEnsure(group), 0
-while not ready and w < 24 and Util.PreloadRun == run do
+local ready, w = AssetEnsure(group, m), 0
+while not ready and not bad and w < 24 and Util.PreloadRun == run do
 task.wait(0.5)
 w += 1
-ready = AssetEnsure(group)
+ready = AssetEnsure(group, m)
 end
-if not ready then error("assets unavailable", 0) end
+if not ready then bad = true end -- keep requesting the remaining groups (no waiting) so every missing file of this module gets recorded
 if not idle() then return end
 end
+if bad then error("assets unavailable", 0) end
 for _, entry in assets do
 local name = type(entry) == "string" and string.split(entry, "@")[1]
 if name and name:sub(-5) ~= ".anim" and name:sub(-6) ~= ".anims" then
@@ -67023,6 +68128,7 @@ if cur and cur.Hash then SaveData.MovesetHash = cur.Hash end
 Util.MovesetPickedByUser = false
 end
 InitLogsText.Text = "Init Logs -- This is where you check what happened."
+for _, line in Util.AssetTrack.History do InitLogsText.Add(line) end
 ClearModules()
 table.clear(UserModulesListor)
 Util.UINotify("Checking hashes...", 0.05)
@@ -70090,6 +71196,7 @@ local pdLever = UI.CreateSwitch(bsePage, "dolteddown's permadeath", BSE.GetPerma
 pdLever.Changed:Connect(function()
 BSE.SetPermadeath(pdLever.Value)
 end)
+pcall(Util.PDCheckConfig, bsePage)
 UI.CreateText(bsePage, "<font color=\"#AAAAAA\">Torso Offset: the same methods as the Hats Reanimator config. The choice is used when the effect starts its own hat reanimation (a running one keeps its method) and is never saved. Default follows your Hats Reanimator setting. Method 11 is R15 only (R6 falls back to method 7).</font>", 10, CEN)
 local TORSO_OPTS = {"Hats Reanimator setting (default)"}
 for _, n in ipairs(BSE.TorsoNames) do TORSO_OPTS[#TORSO_OPTS + 1] = n end
@@ -71385,6 +72492,42 @@ setPD()
 end)
 setPD()
 end
+pcall(function()
+local PDC = Util.PDCheck
+if not PDC then return end
+local cHost, cRow = rowOf(bse, 190)
+local cCard = glass(cHost)
+label(cCard, "DOLTEDDOWN'S PERMADEATH CHECKER  <font color=\"#DCA648\">" .. PDC.Tag .. "</font>", 10, C.mute, BOLD, LEFT, {Position = UDim2.new(0, 12, 0, 8), Size = UDim2.new(1, -24, 0, 12), RichText = true})
+label(cCard, PDC.Warn, 10, C.mute, MED, LEFT, {Position = UDim2.new(0, 12, 0, 24), Size = UDim2.new(1, -24, 0, 50), TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, TextTruncate = Enum.TextTruncate.None})
+local cBtn = new("TextButton", {AutoButtonColor = false, Text = "Start compatibility check", TextSize = 12, Font = MED, TextColor3 = C.text, BackgroundColor3 = W, BackgroundTransparency = 0.9, BorderSizePixel = 0, Position = UDim2.new(0, 10, 0, 78), Size = UDim2.new(1, -20, 0, 28)}, cCard)
+corner(cBtn, UDim.new(0, 4))
+stroke(cBtn, 0.86)
+feel(cBtn, 0.9, 0.8)
+local cOut = label(cCard, PDC.Text(), 11, C.text, MED, LEFT, {Position = UDim2.new(0, 12, 0, 114), Size = UDim2.new(1, -24, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, TextTruncate = Enum.TextTruncate.None, RichText = true})
+cBtn.Activated:Connect(function()
+if PDC.Active then PDC.Stop() else PDC.Start() end
+end)
+task.spawn(function()
+local lastT, lastH
+while cCard.Parent do
+if bse.Visible then
+local t = PDC.Text()
+if t ~= lastT then
+lastT = t
+cOut.Text = t
+end
+local b = PDC.Active and "Cancel check" or "Start compatibility check"
+if cBtn.Text ~= b then cBtn.Text = b end
+local h = 114 + math.ceil(cOut.AbsoluteSize.Y) + 16
+if h ~= lastH then
+lastH = h
+cRow.Size = UDim2.new(1, 0, 0, h)
+end
+end
+task.wait(calm() and 0.5 or 0.2)
+end
+end)
+end)
 do
 local tHost = rowOf(bse, 56 + 12 * 34 + 4)
 local tCard = glass(tHost)
@@ -72223,29 +73366,47 @@ if src:sub(1, 3) == "\239\187\191" then
 src = src:sub(4)
 writefile(path, src)
 end
-if #scanModules(src) == 0 then
+local modsInfo = scanModules(src)
+if #modsInfo == 0 then
 pcall(delfile, path)
 error("no moveset or dance data in this file", 0)
 end
 local saved = keep(a.Path:match("([^/]+)$") or a.File, src) and 1 or 0
-local wanted = {}
+local Trk = Util.AssetTrack
+local kinds, names = {}, {}
+for _, m in modsInfo do
+kinds[m.Type] = true
+names[#names + 1] = m.Name
+end
+local owner = {Name = table.concat(names, ", "), TrackKind = (kinds.Dance and not kinds.Moveset) and "Dance" or ((kinds.Moveset and not kinds.Dance) and "Moveset" or "Module")}
+local wanted, missing = {}, {}
 for _, n in assetNames(src) do
 local x, target = findAsset(n, a.Path), AssetGetPathFromFilename(n)
-if x and not isfile(target) then wanted[#wanted + 1] = {name = n, target = target, url = x.Url} end
+if not isfile(target) then
+wanted[#wanted + 1] = {name = n, target = target, url = x and x.Url} -- url == nil: not in this store, the main content repo is tried like it is at runtime
+Trk.Want(owner, n, target)
+end
 end
 for i, w in wanted do
 label.Text = "Downloading files " .. i .. "/" .. #wanted .. "..."
-local fail1, t1 = _Assetdownloadingfail, os.clock()
-AssetDownloadAgent(w.url, w.name .. os.clock(), w.target)
+if w.url then AssetDownloadAgent(w.url, w.name .. os.clock(), w.target) else AssetDownload(w.name) end
+local t1 = os.clock()
 while not isfile(w.target) do
-if _Assetdownloadingfail > fail1 or os.clock() - t1 > 90 then error("could not download " .. w.name, 0) end
+local st = Trk.Files[w.target]
+if st and st.Status == "failed" then break end
+if os.clock() - t1 > 90 then Trk.Done(w.target, "no result after 90 seconds") break end
 task.wait(0.2)
 end
+if isfile(w.target) then
 local okR, data = pcall(readfile, w.target)
 if okR and keep(w.name, data) then saved += 1 end
+else
+missing[#missing + 1] = w.name -- recorded with its reason by the tracker; the other files are still processed
+end
 end
 label.Text = "Loading modules..."
 local okL = pcall(ForceModuleReload, false)
+if #missing > 0 then Trk.Replay(owner) end -- the reload cleared the Init Logs: write the missing files again
 local picked, pickedDance
 for _, nm in UserModulesListor[a.File] or {} do
 for _, m in MovementStyles do
@@ -72264,7 +73425,12 @@ elseif pickedDance then
 pcall(Util.Notify, "Dance: " .. pickedDance.Name)
 end
 pcall(Util.Notify, "Saved " .. saved .. " file(s) to NoobyStore. " .. (okL and "Modules reloaded - reload again later if you add or change files by hand." or "Reload modules now to apply them, or later from the Modules page."))
+if #missing > 0 then
+pcall(Util.UINotify, Trk.Msg)
+label.Text = "Installed, files missing: see logs"
+else
 label.Text = "You already have this"
+end
 end)
 if not ok then
 local msg = (tostring(err):gsub("^[^\n]-:%d+: ", ""))
