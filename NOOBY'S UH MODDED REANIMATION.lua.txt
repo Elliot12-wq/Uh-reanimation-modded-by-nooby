@@ -7423,11 +7423,12 @@ cap.TextXAlignment = Enum.TextXAlignment.Right
 cap.TextTruncate = Enum.TextTruncate.AtEnd
 local status = label(13, 0.5, 1, UDim2.new(0.5, 0, 1, -1), UDim2.new(1, -20, 0, 16))
 status.Text = "Loading modules..."
-local ART_SIZE, SITE_SIZE, SITE_ROWS = 10, 8, 16
-local art = label(ART_SIZE, 0.5, 0, UDim2.new(0.5, 0, 0, 13), UDim2.fromOffset(110, 32))
+local ART_SIZE, SITE_SIZE, SITE_ROWS = 10, 7, 18
+local art = label(ART_SIZE, 0.5, 0, UDim2.new(0.5, 0, 0, 13), UDim2.fromOffset(130, 32))
 art.TextYAlignment = Enum.TextYAlignment.Top
 art.TextXAlignment = Enum.TextXAlignment.Center
 art.TextWrapped = false
+art.RichText = true
 local site = label(SITE_SIZE, 0.5, 1, UDim2.new(0.5, 0, 1, -31), UDim2.fromOffset(290, SITE_ROWS * SITE_SIZE + 2))
 site.RichText = true
 site.TextWrapped = false
@@ -7461,19 +7462,13 @@ chargeFill.BorderSizePixel = 0
 chargeFill.BackgroundColor3 = WHITE
 chargeFill.BackgroundTransparency = 1
 chargeFill.ZIndex = 6
--- ASCII loader: big 3-row percent + a construction site where my avatar leads five Robloxians who build the bar as modules load
+-- ASCII loader (remaster): 4x3 percent plate + a 76x18 construction site. My avatar leads five Robloxians; the wall is built as modules load.
+-- Everything is time-based (springs + phase clocks); the scene is recomposed ~14x/s (8x/s on low-end) and the label is only written when its text changed.
 local GLYPH = {
-["0"] = {" _ ", "| |", "|_|"},
-["1"] = {"   ", "  |", "  |"},
-["2"] = {" _ ", " _|", "|_ "},
-["3"] = {" _ ", " _|", " _|"},
-["4"] = {"   ", "|_|", "  |"},
-["5"] = {" _ ", "|_ ", " _|"},
-["6"] = {" _ ", "|_ ", "|_|"},
-["7"] = {" _ ", "  |", "  |"},
-["8"] = {" _ ", "|_|", "|_|"},
-["9"] = {" _ ", "|_|", " _|"},
-["%"] = {"o /", " / ", "/ o"},
+["0"] = {" __ ", "/  \\", "\\__/"}, ["1"] = {"  _ ", " /| ", "  | "}, ["2"] = {" __ ", " __)", "/__ "},
+["3"] = {" __ ", " __)", " __)"}, ["4"] = {" /| ", "/_|_", "  | "}, ["5"] = {" __ ", "|__ ", " __)"},
+["6"] = {" __ ", "/__ ", "\\__)"}, ["7"] = {"___ ", "  / ", " /  "}, ["8"] = {" __ ", "(__)", "(__)"},
+["9"] = {" __ ", "(__|", " __/"}, ["%"] = {"o  /", "  / ", "/  o"},
 }
 local function buildPercent(pct)
 local a, b, c = {}, {}, {}
@@ -7484,44 +7479,32 @@ a[i], b[i], c[i] = g[1], g[2], g[3]
 end
 return table.concat(a, " ") .. "\n" .. table.concat(b, " ") .. "\n" .. table.concat(c, " ")
 end
-local compact = false
+local TICK, WALL, GROUND = 1 / 14, 14, 17
+-- palette: mask letter -> colour; unlisted letters (and "w") use the UI text colour
+local SITE_COLOR = {y = "#F2D33A", Y = "#FFEB78", h = "#C9A227", u = "#8F7A24", k = "#9AA0B8", K = "#454A60",
+e = "#2F6F6A", E = "#4FA59B", p = "#FF9ECB", P = "#FFD6EA", q = "#E0679E", b = "#3F9BD8", B = "#2C6F9E",
+r = "#E8434A", W = "#FFFFFF", g = "#55B455", G = "#3B8A3B", o = "#F29A38", n = "#B98A55", s = "#8B94A3",
+c = "#4FD0D0", v = "#A97BE0", d = "#40425A", m = "#8B94A3"}
+local OPEN = {}
+for k, hex in pairs(SITE_COLOR) do OPEN[k] = '<font color="' .. hex .. '">' end
+local FLIP = {["/"] = "\\", ["\\"] = "/", ["<"] = ">", [">"] = "<", ["("] = ")", [")"] = "(", ["["] = "]", ["]"] = "[", ["{"] = "}", ["}"] = "{", ["`"] = "'", ["'"] = "`"}
+local ESC = {["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;"}
+local cols, compact = 76, false
+local gc, gm = table.create(76 * SITE_ROWS, " "), table.create(76 * SITE_ROWS, "w")
 local function relayout()
 local width = (host.Size.X.Scale == 0 and host.Size.X.Offset > 0) and host.Size.X.Offset or root.AbsoluteSize.X
 local cw = Util.TextSize(string.rep("0", 20), SITE_SIZE, Enum.Font.Code, Vector2.new(4000, 100)).X / 20
 if not (cw > 0) then cw = SITE_SIZE * 0.55 end
-compact = cw * 72 > width - 8
-site.Size = UDim2.fromOffset(math.ceil(cw * (compact and 46 or 72)) + 2, SITE_ROWS * SITE_SIZE + 2)
-end
--- sprites are {art row, colour mask row, ...}; mask: space = see-through, letters index SITE_COLOR
-local SITE_COLOR = {y = "#F2D33A", k = "#7A7A8C", p = "#FF9ECB", b = "#3F9BD8", r = "#E8434A", g = "#55B455",
-o = "#F29A38", n = "#B98A55", s = "#8B94A3", c = "#4FD0D0", v = "#A97BE0", d = "#484A5C", m = "#8B94A3"}
-local LEADER = {" /\\  .@@. /\\ ", " kk  pppp kk ", "/##\\.{**}/##\\", "kkkkyppppkkkk", "<WMWMW@WMWMW>", "yyyyyypyyyyyy", " }| ^   ^ |{ ", " yywkwwwkwyy ", " }|==.w.==|{ ", " yykkkkkkkyy ", "  %@@@@@@@%  ", "  kkkkkkkkk  ", "##%@::[R]@%##", "yykkbbwrwkkyy", "##%@:::::@%##", "yykkbbbbbkkyy", "@@|:::::::|@@", "kkbbbbbbbbbkk", "  |###|###|  ", "  ggggggggg  ", "  [###|###]  ", "  ggggggggg  "}
-local POINT = {{12, 3, {" <=|", " ooo"}}, {13, 4, {"// ", "oo "}}, {12, 5, {"## ", "yy "}}, {11, 6, {"##", "yy"}}}
-local CREW = {
-{{"=========", "nnnnnnnnn", "  _||_ # ", "  vvvv y ", " [____]# ", " vvvvvvy ", " |- -|#  ", " yywyyy  ", "##+++#   ", "yyvvvy   ", "# +++    ", "y vvv    ", "  / \\    ", "  s s    ", " d   b   ", " s   s   "}, {"=========", "nnnnnnnnn", "  _||_ # ", "  vvvv y ", " [____]# ", " vvvvvvy ", " |^ ^|#  ", " yywyyy  ", "##+++#   ", "yyvvvy   ", "# +++    ", "y vvv    ", "  | |    ", "  s s    ", "  d b    ", "  s s    "}},
-{{"[##|##]  ", "nnnnnnn  ", "#_____#  ", "yooooyy  ", "#/_o_\\#  ", "yoooooy  ", " |o o|   ", " yywyy   ", " [===]   ", " rrrrr   ", " |===|   ", " rrrrr   ", " /# #\\   ", " bb bb   ", " d   b   ", " s   s   "}, {"         ", "         ", "[##|##]  ", "nnnnnnn  ", "#/_o_\\#  ", "yoooooy  ", "#|^ ^|#  ", "yyywyyy  ", " [===]   ", " rrrrr   ", " |===|   ", " rrrrr   ", "  |#|    ", "  bbb    ", "  d b    ", "  s s    "}},
-{{"         ", "         ", "  ,^^,~  ", "  rrrrr  ", " /::::\\  ", " rrrrrr  ", " |o.o |  ", " yykyyy  ", " /&&&\\###", " ccccccyy", " |&&&| [#", " ccccc nn", " /  /  [#", " b  b  nn", "d  d     ", "s  s     "}, {"         ", "         ", "  ,^^,~  ", "  rrrrr  ", " /::::\\  ", " rrrrrr  ", " |>.< |  ", " yykyyy  ", "  /&&&\\##", "  cccccyy", "  |&&&|[#", "  ccccnnn", "  / /  [#", "  b b  nn", " d d     ", " s s     "}},
-{{"     [##]", "     ssss", "  ___ // ", "  ggg nn ", " (___)// ", " gggggnn ", " |^ ^|#  ", " yykyyy  ", "##:::##  ", "yyooooy  ", "# :::    ", "y ooo    ", "  | |    ", "  b b    ", " _| |_   ", " ss ss   "}, {"         ", "         ", "  ___    ", "  ggg    ", " (___)   ", " ggggg   ", " |> <|   ", " yykyy   ", "##:::##  ", "yyoooyy  ", "# ::: #\\ ", "y ooo yn ", "  | |  [#", "  b b  ss", " _| |_*##", " ss sswss"}},
-{{"         ", "         ", "  .--.   ", "  ssss   ", " |[==]|  ", " sskkss  ", " |_||_|  ", " ssssss  ", "##%%%##-<", "yycccyysw", "# %%%   *", "y ccc   o", "  || \\\\  ", "  bb bb  ", " _||  _\\ ", " sss  ss "}, {"         ", "         ", "  .--.   ", "  ssss   ", " |[##]|  ", " sskkss  ", " |_||_| '", " ssssss y", "##%%%##=*", "yycccyyso", "# %%%  '*", "y ccc  yo", "  || \\\\ .", "  bb bb o", " _||  _\\ ", " sss  ss "}},
-}
-local MINI = {
-{{"=======", "nnnnnnn", " [_|_] ", " vvvvv ", " |- -| ", " yywyy ", "##+++##", "yyvvvyy", "  d b  ", "  s s  "}, {"=======", "nnnnnnn", " [_|_] ", " vvvvv ", " |^ ^| ", " yywyy ", "##+++##", "yyvvvyy", " d   b ", " s   s "}},
-{{"[#|#]  ", "nnnnn  ", "#/_o\\# ", "yooooy ", "#|o o|#", "yyywyyy", " [===] ", " rrrrr ", "  d b  ", "  s s  "}, {"  [#|#]", "  nnnnn", " #/_o\\#", " yooooy", "#|^ ^|#", "yyywyyy", " [===] ", " rrrrr ", " d   b ", " s   s "}},
-{{"  ,^^,~", "  rrrrr", " |o.o| ", " yykyy ", "/&&&&##", "ccccccy", " |&&|[#", " cccc n", "d  d [#", "s  s nn"}, {"  ,^^,~", "  rrrrr", " |>.<| ", " yykyy ", " /&&&##", " cccccy", " |&&|[#", " ccccnn", " d d [#", " s s nn"}},
-{{"  __[#]", "  ggsss", " (__)/ ", " ggggn ", " |^ ^|#", " yykyyy", "##:::# ", "yyooo  ", " _| |_ ", " ss ss "}, {"  __   ", "  gg   ", " (__)  ", " gggg  ", " |> <| ", " yykyy ", "##:::#\\", "yyoooyn", " _| |[#", " ss sss"}},
-{{" .--.  ", " ssss  ", "|[==]| ", "sskkss ", "##%%#-<", "yyccysw", " %%%  *", " ccc  o", " _| |_ ", " ss ss "}, {" .--. '", " ssss y", "|[##]|*", "sskksso", "##%%#=*", "yyccyso", " %%% '.", " ccc yo", " _| |_ ", " ss ss "}},
-}
-local function composeSite(p, frame)
-local cols = compact and 46 or 72
-local ch, cm = {}, {}
-for y = 0, SITE_ROWS - 1 do
-ch[y], cm[y] = table.create(cols, " "), table.create(cols, "w")
+cols = math.clamp(math.floor((width - 8) / cw), 64, 76)
+compact = cols < 72
+site.Size = UDim2.fromOffset(math.ceil(cw * cols) + 2, SITE_ROWS * SITE_SIZE + 2)
 end
 local function put(x, y, c, k, soft)
-if x >= 0 and x < cols and y >= 0 and y < SITE_ROWS and (not soft or ch[y][x + 1] == " ") then
-ch[y][x + 1] = c
-cm[y][x + 1] = k or "w"
-end
+x, y = math.floor(x + 0.5), math.floor(y + 0.5)
+if x < 0 or x >= cols or y < 0 or y >= SITE_ROWS then return end
+local i = y * cols + x + 1
+if soft and gc[i] ~= " " then return end
+gc[i], gm[i] = c, k or "w"
 end
 local function text(x, y, s, k, soft)
 for i = 1, #s do
@@ -7532,170 +7515,688 @@ end
 local function free(x, y, w)
 if x < 0 or x + w > cols then return false end
 for i = x + 1, x + w do
-if ch[y][i] ~= " " then return false end
+if gc[y * cols + i] ~= " " then return false end
 end
 return true
 end
-local function sprite(x, y, sp)
+local function clearBox(x, y, w, h)
+for yy = math.max(0, y), math.min(SITE_ROWS - 1, y + h - 1) do
+for xx = math.max(0, x), math.min(cols - 1, x + w - 1) do
+local i = yy * cols + xx + 1
+gc[i], gm[i] = " ", "w"
+end
+end
+end
+local function blk(s)
+local t = {}
+for line in (s .. "\n"):gmatch("(.-)\n") do t[#t + 1] = line end
+if #t % 2 == 1 then t[#t] = nil end
+return t
+end
+-- sprite = {art row, mask row, ...}; flip mirrors inside width w
+local function spr(x, y, sp, flip, w)
 for j = 1, #sp, 2 do
-local art_row, mask_row = sp[j], sp[j + 1]
-local row = y + (j - 1) // 2
-for i = 1, #art_row do
-local k = string.sub(mask_row, i, i)
-if k ~= " " then put(x + i - 1, row, string.sub(art_row, i, i), k) end
+local a, m = sp[j], sp[j + 1]
+local ry = y + (j - 1) // 2
+for i = 1, #a do
+local k = string.sub(m, i, i)
+if k ~= "" and k ~= " " then
+local c = string.sub(a, i, i)
+if flip then put(x + w - i, ry, FLIP[c] or c, k) else put(x + i - 1, ry, c, k) end
 end
 end
 end
--- p is the loader's own smoothed module progress, so built columns always match the percentage
+end
+local function mirror(sp)
+local w = 0
+for i = 1, #sp, 2 do w = math.max(w, #sp[i]) end
+local o = {}
+for i = 1, #sp, 2 do
+local a, m = sp[i] .. string.rep(" ", w - #sp[i]), sp[i + 1] .. string.rep(" ", w - #sp[i + 1])
+local ra, rm = {}, {}
+for j = w, 1, -1 do
+local c = string.sub(a, j, j)
+ra[#ra + 1] = FLIP[c] or c
+rm[#rm + 1] = string.sub(m, j, j)
+end
+o[#o + 1] = table.concat(ra)
+o[#o + 1] = table.concat(rm)
+end
+return o, w
+end
+local function spring(s, target, k, z, dt)
+local steps = math.min(8, math.max(1, math.ceil(dt / 0.0167)))
+local h, c = dt / steps, 2 * z * math.sqrt(k)
+for _ = 1, steps do
+s.v = s.v + (k * (target - s.x) - c * s.v) * h
+s.x = s.x + s.v * h
+end
+end
+local function frac(x) return x - math.floor(x) end
+local function smooth(u) u = math.clamp(u, 0, 1) return u * u * (3 - 2 * u) end
+local function rnd(x) return math.floor(x + 0.5) end
+-- particle pool (sparks, dust, petals, confetti, fireworks): no allocation after start-up
+local PN, PA, pnext = 120, table.create(120), 1
+for i = 1, PN do PA[i] = {x = 0, y = 0, vx = 0, vy = 0, life = 0, max = 1, st = ".", k = "o", g = 0, sw = 0} end
+local function spawn(x, y, vx, vy, life, st, k, g, sw)
+for _ = 1, PN do
+local p = PA[pnext]
+pnext = pnext % PN + 1
+if p.life <= 0 then
+p.x, p.y, p.vx, p.vy, p.life, p.max, p.st, p.k, p.g, p.sw = x, y, vx, vy, life, life, st, k, g or 0, sw or 0
+return
+end
+end
+end
+local CONF = "yprcbgo"
+local function sparkBurst(x, y, n, dir)
+for _ = 1, n do spawn(x, y, (math.random() - 0.3) * 10 * dir, -math.random() * 7 - 1, 0.3 + math.random() * 0.3, "*+.", "o", 24) end
+end
+local function dustPuff(x, y)
+for _ = 1, 4 do spawn(x + (math.random() - 0.5) * 3, y, (math.random() - 0.5) * 8, -math.random() * 1.5, 0.55, "o:.", "k", 2) end
+end
+local function firework(cx, cy, n, off)
+for a = 0, n - 1 do
+local ang = a / n * math.pi * 2
+local i = (a + off) % #CONF + 1
+spawn(cx, cy, math.cos(ang) * 11, math.sin(ang) * 5, 0.9, "*+.", string.sub(CONF, i, i), 5)
+end
+end
+-- ===== the leader: my avatar, 21 wide x 13 tall =====
+local EARS = {
+blk([=[
+    /\         /\    
+    KK         KK    
+   /##\       /##\   
+   KeeK       KeeK   
+]=]),
+blk([=[
+   /\          /\    
+   KK          KK    
+   /##\       /##\   
+   KeeK       KeeK   
+]=]),
+blk([=[
+    /\          /\   
+    KK          KK   
+   /##\       /##\   
+   KeeK       KeeK   
+]=]),
+}
+local FLOWER = blk([=[
+ .o. 
+ pPp 
+(*@*)
+pPqPp
+~`*'~
+gpPpg
+]=])
+local HAIR = {
+{{5, 2, string.rep("/\\", 5) .. "/", "YyYyYyYyYyY"}, {3, 3, string.rep("/%\\", 5), string.rep("yhy", 5)}, {2, 4, "<%" .. string.rep("\\/", 6) .. "\\%>", "yh" .. string.rep("Yy", 6) .. "Yhy"}},
+{{5, 2, string.rep("\\/", 5) .. "\\", "yYyYyYyYyYy"}, {3, 3, string.rep("\\%/", 5), string.rep("yhy", 5)}, {2, 4, "<%" .. string.rep("/\\", 6) .. "/%>", "yh" .. string.rep("yY", 6) .. "yhy"}},
+}
+local BAND = blk([=[
+(#############)
+KeeeeeeEeeeeeeK
+]=])
+local CUP = blk([=[
+(#)
+KeK
+|#|
+KeK
+\_/
+KKK
+]=])
+local LEGS = blk([=[
+|####|####|
+GggggGggggG
+|____|____|
+GGGGGGGGGGG
+]=])
+local TAILS = {
+blk([=[
+  _,'
+  KKK
+ <'  
+ KK  
+]=]),
+blk([=[
+  ,-'
+  KKK
+ ('  
+ KK  
+]=]),
+blk([=[
+   _.'
+   KKK
+ ,-'  
+ KK   
+]=]),
+}
+-- arm levels 0..5 for the right arm (shoulder at the sprite's top-left); the left arm is mirrored
+local ARMR = {
+[0] = {dy = 0, sp = blk([=[
+[==]
+hYYh
+|##|
+hyyh
+|%%|
+KeeK
+|__|
+KKKK
+]=])},
+[1] = {dy = 0, sp = blk([=[
+[==] 
+hYYh 
+|##| 
+hyyh 
+ |%%|
+ KeeK
+ |__|
+ KKKK
+]=])},
+[2] = {dy = 0, sp = blk([=[
+[=\    
+hYY    
+ |#\   
+ hyy   
+  \%\  
+  KeK  
+   \_\ 
+   KKK 
+]=])},
+[3] = {dy = 0, sp = blk([=[
+[=%%%%=>
+hYKKKKyy
+'-%%%%-'
+hhKKKKyy
+]=])},
+[4] = {dy = -3, sp = blk([=[
+   /%/
+   KKK
+  /%/ 
+  KeK 
+ /#/  
+ hyy  
+[=/   
+hYh   
+]=])},
+[5] = {dy = -4, sp = blk([=[
+|%%|
+KeeK
+|%%|
+KeeK
+|##|
+hyyh
+|##|
+hyyh
+[==]
+hYYh
+]=])},
+}
+local ARML = {}
+for l = 0, 5 do
+local sp, w = mirror(ARMR[l].sp)
+ARML[l] = {dy = ARMR[l].dy, sp = sp, w = w}
+end
+local function faceRows(eL, eR, mouth, wl, wr)
+return {"\\%|." .. eL .. "....." .. eR .. ".|%/", "yhyukuuuuukuyhy", wl .. "|...'" .. mouth .. "'...|" .. wr, "kkkky" .. "uuukqkuuu" .. "ykkkk"}
+end
+local function drawLeader(lx, st)
+local by = 1 + st.sh
+local bx, hx, hy = lx + st.bdx, lx + st.hdx, by + st.hdy
+spr(bx, by + 11, TAILS[st.tail])
+if st.sh <= 0 then spr(bx + 5, by + 11, LEGS) else spr(bx + 5, 13, {LEGS[3], LEGS[4]}) end
+local f = st.fill
+spr(bx + 8, by + 8, {f .. f .. "[R]", "bbrWr", string.rep(f, 5), "bbbbb", "=====", "BBBBB"})
+local ar, al = ARMR[st.ar], ARML[st.al]
+spr(bx + 16, by + 7 + ar.dy, ar.sp)
+spr(bx + 5 - al.w + 0, by + 7 + al.dy, al.sp)
+spr(bx + 5 + st.cdx, by + 8, CUP)
+spr(bx + 13 + st.cdx, by + 8, CUP)
+spr(bx + 3, by + 7, BAND)
+local fr = faceRows(st.eL, st.eR, st.mouth, st.wl, st.wr)
+spr(hx + 3, hy + 5, {fr[1], fr[2]})
+spr(hx + 1, hy + 6, {fr[3], fr[4]})
+for _, h in ipairs(HAIR[st.hair]) do spr(hx + h[1], hy + h[2], {h[3], h[4]}) end
+spr(hx, hy, EARS[st.ear])
+spr(hx + 6, hy + 1, FLOWER)
+end
+-- ===== the crew: hauler, carrier, placer, hammerer, welder (8 wide x 9 tall, drawn procedurally so every pose stays aligned) =====
+local ROLE = {{"o", "v"}, {"y", "r"}, {"r", "c"}, {"g", "o"}, {"s", "g"}}
+local STAND = {"|# #|", "[] []"}
+local WALKL = {{"/# #|", "_/ []"}, {" |#| ", " [_] "}, {"|# #\\", "[] \\_"}, {" |#| ", " [_] "}}
+local FLAGS = {"~>", "~~>", "~>>"}
+local MSG = {"<HERE!>", "<BUILD!>", "<NEXT!>", "<DONE!>"}
+local function actor(i, bx, by, dir, leg, eL, eR)
+local hc, sc = ROLE[i][1], ROLE[i][2]
+local function q(dx, dy, c, k)
+if dir < 0 then dx = 7 - dx c = FLIP[c] or c end
+put(bx + dx, by + dy, c, k)
+end
+local function qt(dx, dy, s, k)
+for j = 1, #s do
+local c = string.sub(s, j, j)
+if c ~= " " then q(dx + j - 1, dy, c, k) end
+end
+end
+clearBox(bx - 1, by, 10, 9)
+qt(1, 0, ".---.", hc)
+qt(0, 1, "[=====]", hc)
+q(1, 2, "|", "y") q(2, 2, eL or "o", "k") q(3, 2, ".", "y") q(4, 2, eR or "o", "k") q(5, 2, "|", "y")
+qt(2, 3, "\\_/", "y")
+qt(1, 4, "/###\\", sc)
+qt(1, 5, "|###|", sc)
+qt(1, 6, "|###|", sc)
+local lw = (leg and leg > 0) and WALKL[leg] or STAND
+qt(1, 7, lw[1], "b")
+qt(1, 8, lw[2], "k")
+return q, qt, sc
+end
+local function armsDown(q, sc)
+q(0, 4, "/", sc) q(0, 5, "|", sc) q(0, 6, ".", "y")
+q(6, 4, "\\", sc) q(6, 5, "|", sc) q(6, 6, ".", "y")
+end
+local function armsWalk(q, sc, leg)
+if leg == 1 then
+q(6, 4, "\\", sc) q(7, 5, "-", "y") q(0, 4, "/", sc) q(0, 5, "|", sc) q(0, 6, ".", "y")
+elseif leg == 3 then
+q(6, 4, "\\", sc) q(6, 5, "|", sc) q(6, 6, ".", "y") q(0, 4, "/", sc) q(-1, 5, "-", "y")
+else
+armsDown(q, sc)
+end
+end
+local function armsCheer(q, sc)
+q(0, 4, "_", sc) q(0, 3, "\\", sc) q(-1, 2, "y", "y")
+q(6, 4, "_", sc) q(6, 3, "/", sc) q(7, 2, "y", "y")
+end
+-- ===== scene state =====
+local S
+local function resetScene(t)
+S = {t0 = t, ar = {x = 0, v = 0}, al = {x = 0, v = 0}, hd = {x = 0, v = 0}, cx = {x = 8, v = 0}, cy = {x = 1, v = 0},
+pillar = 1, hook = false, pickK = -1, relK = -1, nPlaced = 0, lastNs = 0, dropK = -1, pulse = 0, pulseX = 0,
+doneAt = nil, petalT = 0, fwA = 0, fwB = 0, fwC = 0, cvT = 0, hxp = 60, cxp = 60, weldT = 0,
+st = {sh = 0, bdx = 0, hdx = 0, hdy = 0, cdx = 0, ar = 0, al = 0, ear = 1, hair = 1, tail = 1, fill = ":", eL = "^", eR = "^", mouth = "w", wl = "====", wr = "===="}}
+for i = 1, PN do PA[i].life = 0 end
+end
+local function leaderPose(tt, fin, dirF, dt)
+local st, g = S.st, tt % 12.4
+local tr, tl = 0.4 + 0.5 * math.sin(tt * 1.3), 0.4 + 0.5 * math.sin(tt * 1.3 + 1.5)
+local sh, look, say, eL, eR, mouth = 0, 0, 0, "^", "^", "w"
+if fin >= 0 then
+tr, tl, say, eL, eR, mouth = 5, 5, 4, ">", "<", "D"
+if fin < 0.22 then sh, tr, tl = 1, 0, 0
+elseif fin < 0.6 then sh = -1
+elseif math.floor(fin * 2.5) % 2 == 1 then sh = -1 end
+else
+if g >= 2.4 and g < 2.65 then sh = 1
+elseif g >= 2.65 and g < 5.4 then
+if dirF > 0 then tr, tl = 3, 1.2 else tr, tl = 1.2, 3 end
+look, say = dirF, 1
+elseif g >= 5.9 and g < 6.15 then sh = 1
+elseif g >= 6.15 and g < 8.4 then
+tr, tl, say = 4.5 + 0.7 * math.sin(tt * 7.5), 0, 2
+elseif g >= 8.8 and g < 9.05 then sh = 1
+elseif g >= 9.05 and g < 11.2 then
+tr, tl, say = 2, 2, 3
+end
+if frac(tt / 3.7) < 0.04 then eL, eR = "-", "-" end
+end
+spring(S.ar, tr, 90, 0.75, dt)
+spring(S.al, tl, 90, 0.75, dt)
+spring(S.hd, look + math.sin(tt * 0.9 - 0.7) * 0.9, 30, 0.8, dt)
+st.sh, st.ar, st.al = sh, math.clamp(rnd(S.ar.x), 0, 5), math.clamp(rnd(S.al.x), 0, 5)
+st.bdx = rnd(math.sin(tt * 0.9))
+st.hdx = st.bdx + rnd(S.hd.x)
+st.hdy = (fin < 0 and frac(tt / 3.1) < 0.07) and 1 or 0
+st.cdx = rnd(math.sin(tt * 0.9 - 1.6) * 0.8)
+st.ear = (frac(tt / 4.3) < 0.05) and 2 or ((frac(tt / 6.1 + 0.3) < 0.05) and 3 or 1)
+st.hair = (math.floor(tt * (math.sin(tt * 0.5) > 0.8 and 5 or 2.2)) % 2) + 1
+st.tail = math.floor(tt * 2.6) % 3 + 1
+st.fill = (frac(tt / 3.4) < 0.5) and ":" or ";"
+st.eL, st.eR, st.mouth = eL, eR, mouth
+local tw = frac(tt / 5.3) < 0.05
+st.wl, st.wr = tw and "~===" or "====", tw and "===~" or "===="
+return say
+end
+-- ===== composition =====
+local function composeSite(p, t, dt)
+if not S then resetScene(t) end
+dt = math.clamp(dt, 0.001, 0.25)
+local tt = t - S.t0
 local barW = cols - 4
-local n = math.clamp(math.floor(p * barW + 0.5), 0, barW)
-local done = n >= barW
-local span = 16
-local lx = math.clamp(2 + n - (compact and 12 or 14), 0, cols - span)
--- scaffolding behind the crew
-local braces = {{3, 1, 4}, {4, 2, 3}, {5, 3, 2}, {7, 1, 4}, {8, 2, 3}, {9, 3, 2}}
-for x = 4, cols - 7, 14 do
-for y = 2, 10 do put(x, y, "|", "d") put(x + 5, y, "|", "d") end
-for _, y in ipairs({2, 6, 10}) do text(x + 1, y, "====", "d") end
-for _, b in ipairs(braces) do put(x + b[2], b[1], "\\", "d") put(x + b[3], b[1], "/", "d") end
+local n = math.clamp(rnd(p * barW), 0, barW)
+local fx = 2 + n
+local done = L.target >= 0.999
+if done and not S.doneAt then S.doneAt = tt end
+local fin = done and (tt - S.doneAt) or -1
+for i = 1, cols * SITE_ROWS do gc[i], gm[i] = " ", "w" end
+-- geometry
+local lx = (cols - 21) // 2
+local hxp = lx - 12
+local wxp = math.max(0, hxp - 11)
+local pxp = lx + 24
+local handX = pxp + 8
+local supX = math.max(handX + 3, cols - 14)
+local pillX = lx + 21
+local Tp = 4.5
+-- background: scaffold poles and beams, clouds, flag
+for x = 3, cols - 4, 15 do
+for y = 3, 13 do put(x, y, "|", "d") end
 end
--- worker positions: evenly spread around the leader (wide) or two scaffold tiers (narrow)
-local spots = {}
-if compact then
-local all = {}
-for tier = 0, 1 do
-for i = 0, (cols - lx - span) // 7 - 1 do all[#all + 1] = {lx + span + i * 7, tier} end
-for i = 0, lx // 7 - 1 do all[#all + 1] = {lx - (i + 1) * 7, tier} end
+for x = 3, cols - 19, 15 do
+text(x + 1, 4, string.rep("=", 14), "d")
+text(x + 1, 9, string.rep("=", 14), "d")
 end
-table.sort(all, function(a, b)
-local da, db = math.abs(a[1] + 3 - (lx + 7)), math.abs(b[1] + 3 - (lx + 7))
-if da ~= db then return da < db end
-if a[2] ~= b[2] then return a[2] > b[2] end
-return a[1] < b[1]
-end)
-for i = 1, 5 do spots[i] = all[i] end
-table.sort(spots, function(a, b)
-if a[1] ~= b[1] then return a[1] < b[1] end
-return a[2] < b[2]
-end)
-for _, s in ipairs(spots) do
-if s[2] == 0 then text(s[1], 5, "=#=#=#=", "n") end
+text(4, 2, FLAGS[math.floor(tt * 3) % 3 + 1], "r")
+if not compact then
+text((tt * 0.7) % (cols + 12) - 8, 2, ".-~~-.", "d")
+text((tt * 0.45 + 38) % (cols + 12) - 8, 3, "(~~~~)", "d")
+end
+-- crane clock
+local Tc = 4.6
+local ck = math.max(0, tt - 0.5) / Tc
+local cv, cK = frac(ck), math.floor(ck)
+-- events
+local nPl = math.floor(tt / Tp + 0.79)
+while S.nPlaced < nPl do
+S.nPlaced = S.nPlaced + 1
+S.pillar = math.min(3, S.pillar + 1)
+dustPuff(pillX + 1, 13)
+end
+if fin < 0 and tt > 0.5 then
+if cv >= 0.40 and S.pickK ~= cK then
+S.pickK = cK
+if S.pillar > 0 then S.pillar = S.pillar - 1 S.hook = true else S.hook = false end
+end
+if cv >= 0.86 and S.relK ~= cK then
+S.relK = cK
+if S.hook then
+S.hook = false
+S.pulse, S.pulseX = 0.7, fx
+sparkBurst(fx + 1, 13, 5, 1)
+end
+end
+end
+S.pulse = math.max(0, S.pulse - dt)
+-- gestures
+local dirF = (fx > lx + 10) and 1 or -1
+local say = leaderPose(tt, fin, dirF, dt)
+-- hauler (back layer)
+do
+local by, g0, g1 = 5, 0, cols - 9
+local x, dir, mode, m = S.hxp, 1, "cheer", 0
+local D = math.max(8, g1 - g0)
+local tr = D / 6.5
+local cyc = 2 * tr + 2.4
+if fin < 0 then
+local u = tt % cyc
+if u < 1.2 then x, dir, mode, m = g1, -1, "load", u / 1.2
+elseif u < 1.2 + tr then x, dir, mode = g1 - D * (u - 1.2) / tr, -1, "carry"
+elseif u < 2.4 + tr then x, dir, mode, m = g0, -1, "drop", (u - 1.2 - tr) / 1.2
+else x, dir, mode = g0 + D * (u - 2.4 - tr) / tr, 1, "walk" end
+S.hxp = x
+end
+local trav = (dir > 0) and x or -x
+local leg = (mode == "carry" or mode == "walk") and (math.floor(trav / 1.5) % 4 + 1) or 0
+local bx = rnd(x)
+local q, qt, sc = actor(1, bx, by, dir, leg, mode == "cheer" and "^" or "o", mode == "cheer" and "^" or "o")
+if mode == "cheer" then armsCheer(q, sc)
+elseif mode == "carry" then
+q(6, 4, "\\", sc)
+qt(-1, 3 + ((leg % 2 == 1) and 1 or 0), "[========]", "n")
+elseif mode == "walk" then armsWalk(q, sc, leg)
+elseif mode == "load" then
+if m < 0.5 then
+qt(3, 8, "[=======]", "n") q(6, 5, "\\", sc) q(7, 6, "\\", "y")
+else
+qt(-1, 3, "[========]", "n") q(6, 4, "\\", sc)
 end
 else
-local left, right = lx, cols - lx - span
-local lo, hi = math.max(0, 5 - right // 9), math.min(5, left // 9)
-local nl = math.max(lo, math.min(hi, math.floor(5 * left / (cols - span) + 0.5)))
-for i = 0, nl - 1 do
-local w = left / nl
-spots[#spots + 1] = {math.floor(i * w + (w - 9) / 2), 1}
-end
-for i = 0, 4 - nl do
-local w = right / (5 - nl)
-spots[#spots + 1] = {math.floor(lx + span + i * w + (w - 9) / 2), 1}
-end
-end
--- the five builders: hauler, carrier, placer, hammerer, welder
-for idx, s in ipairs(spots) do
-local pose = (frame // (done and 1 or 2) + idx - 1) % 2 + 1
-if compact then
-sprite(s[1], s[2] == 0 and 0 or 6, MINI[idx][pose])
+if m < 0.5 then
+qt(-1, 3 + math.floor(m * 10), "[========]", "n") q(6, 4, "\\", sc)
 else
-sprite(s[1], 3, CREW[idx][pose])
+qt(3, 8, "[=======]", "n") armsDown(q, sc)
+local ci = math.floor(tt / cyc)
+if S.dropK ~= ci then S.dropK = ci dustPuff(bx + (dir < 0 and 1 or 6), 13) end
 end
 end
--- the leader (my avatar), megaphone raised while directing
-for y = 0, 10 do
-for x = lx, lx + 12 do
-if x < cols then ch[y][x + 1] = " " end
 end
+-- carrier
+do
+local by, u = 5, frac(tt / Tp)
+local x, dir, mode = S.cxp, 1, "cheer"
+if fin < 0 then
+if u < 0.10 then x, dir, mode = supX, -1, "carry0"
+elseif u < 0.50 then x, dir, mode = supX + (handX - supX) * (u - 0.10) / 0.40, -1, "carry"
+elseif u < 0.58 then x, dir, mode = handX, -1, "give"
+elseif u < 0.66 then x, dir, mode = handX, -1, "gave"
+elseif u < 0.94 then x, dir, mode = handX + (supX - handX) * (u - 0.66) / 0.28, 1, "walk"
+else x, dir, mode = supX, 1, "load" end
+S.cxp = x
 end
-sprite(lx, 0, LEADER)
-if (frame // 4) % 2 == 0 or done then
-for _, o in ipairs(POINT) do sprite(lx + o[1], o[2], o[3]) end
-end
-local msg = done and "<DONE!>" or ({"<BUILD!>", "<HERE!>", "<NEXT!>"})[(frame // 8) % 3 + 1]
-for _, at in ipairs({{lx + 13, 0}, {lx - #msg, 0}, {lx + 13, 1}, {lx - #msg, 1}}) do
-if free(at[1], at[2], #msg) then text(at[1], at[2], msg, "o") break end
-end
-if not done then
--- crane lowering the next brick over the frontier, plus sparks
-local fx = math.min(cols - 3, 2 + n)
-for x = fx - 5, fx + 3 do put(x, 0, x % 2 ~= 0 and "=" or "T", "m", true) end
-local drop = frame % 4
-for y = 1, 2 + drop do put(fx, y, "|", "m", true) end
-local clear = true
-for x = math.max(0, fx - 1), math.min(cols, fx + 3) - 1 do
-local k = cm[3 + drop][x + 1]
-if ch[3 + drop][x + 1] ~= " " and k ~= "d" and k ~= "m" then clear = false end
-end
-if clear then text(fx - 1, 3 + drop, "[##]", "n") end
-local sparks = {{0, 10, "*"}, {1, 9, "'"}, {-1, 9, "`"}, {2, 10, "."}, {1, 10, "+"}, {-2, 8, ","}}
-for i, s in ipairs(sparks) do
-if (i - 1 + frame) % 3 ~= 0 then put(fx + s[1], s[2], s[3], "o", true) end
-end
+local trav = (dir > 0) and x or -x
+local leg = (mode == "carry" or mode == "walk") and (math.floor(trav / 1.5) % 4 + 1) or 0
+local bx = rnd(x)
+local q, qt, sc = actor(2, bx, by, dir, leg, mode == "cheer" and "^" or "o", mode == "cheer" and "^" or "o")
+if mode == "cheer" then armsCheer(q, sc)
+elseif mode == "carry" or mode == "carry0" then
+for r = 3, 5 do qt(4, r, "[#]", "n") end
+elseif mode == "give" then
+for r = 3, 5 do qt(5, r, "[#]", "n") end
+q(4, 5, "=", "y")
+elseif mode == "gave" then
+q(6, 5, "-", "y") q(7, 5, "-", "y") q(0, 4, "/", sc) q(0, 5, "|", sc)
+elseif mode == "walk" then armsWalk(q, sc, leg)
 else
--- confetti
-for i = 0, 33 do
-local x = (i * 13 + frame * (1 + i % 3)) % cols
-local y = (i * 5 + frame) % 11
-local a, b = i % 5 + 1, i % 6 + 1
-put(x, y, string.sub("*+.'~", a, a), string.sub("yprcbg", b, b), true)
+q(6, 5, "\\", sc) q(7, 6, "\\", "y") q(0, 4, "/", sc) q(0, 5, "|", sc)
 end
 end
--- the progress bar being built: finished bricks up to n, blueprint beyond it
-local built = {"_o__", "[##]", "#][#", "===="}
-local ghost = {" .  ", ": . ", "+ - ", "-  -"}
-for r = 0, 3 do
-local y = 11 + r
-put(1, y, r < 3 and "|" or "+", "s")
-put(cols - 2, y, r < 3 and "|" or "+", "s")
+-- placer (faces the pillar to place, turns to the carrier to receive)
+do
+local by, u = 5, frac(tt / Tp)
+local dir, mode, m = -1, "idle", 0
+if fin >= 0 then dir, mode = 1, "cheer"
+elseif u < 0.30 then
+m = u / 0.30
+mode = (m < 0.7) and "place" or "tamp"
+elseif u < 0.46 then mode = "wipe"
+elseif u < 0.58 then dir, mode = 1, "reach"
+elseif u < 0.78 then dir, mode, m = 1, "hold", (u - 0.58) / 0.20
+else dir, mode, m = -1, "lift", (u - 0.78) / 0.22 end
+local q, qt, sc = actor(3, pxp, by, dir, 0, mode == "cheer" and "^" or "o", mode == "cheer" and "^" or "o")
+if mode == "cheer" then armsCheer(q, sc)
+elseif mode == "place" then
+local row = (m < 0.2) and 3 or (3 + math.floor(smooth((m - 0.2) / 0.5) * 4))
+q(6, 4, "\\", sc) qt(5, row, "[#]", "n") q(5, row + 1, "y", "y")
+elseif mode == "tamp" then
+q(6, 4, "\\", sc) q(7, 5 + ((math.floor(tt * 10) % 2 == 0) and 1 or 0), "=", "s") q(7, 6, "y", "y")
+elseif mode == "wipe" then
+q(6, 4, "/", sc) q(6, 3, "y", "y") q(7, 2, "'", "c") q(0, 4, "/", sc) q(0, 5, "|", sc)
+elseif mode == "reach" then
+q(6, 5, "-", sc) q(7, 5, "=", "y") q(0, 4, "/", sc) q(0, 5, "|", sc)
+elseif mode == "hold" then
+q(6, 4, "\\", sc) qt(5, 5, "[#]", "n") q(0, 4, "/", sc) q(0, 5, "|", sc)
+else
+q(6, 4, "\\", sc) qt(5, 5 - math.floor(smooth(m) * 2), "[#]", "n") q(0, 4, "/", sc) q(0, 5, "|", sc)
+end
+end
+-- hammerer: three strikes (raise, hold, strike, rebound, settle) then a brow wipe
+do
+local by, cyc = 5, 3 * 1.25 + 1.1
+local ph = tt % cyc
+local ci = math.floor(tt / cyc)
+local pose, u, ns = "rest", 0, ci * 3 + 3
+if fin < 0 and ph < 3.75 then
+local j = math.floor(ph / 1.25)
+u = (ph - j * 1.25) / 1.25
+ns = ci * 3 + j + (u >= 0.5 and 1 or 0)
+pose = (u < 0.2) and "mid" or ((u < 0.5) and "up" or ((u < 0.58) and "down" or "mid"))
+elseif fin >= 0 then pose = "cheer" end
+local q, qt, sc = actor(4, hxp, by, 1, 0, pose == "down" and ">" or (pose == "cheer" and "^" or "o"), pose == "down" and "<" or (pose == "cheer" and "^" or "o"))
+if pose == "cheer" then armsCheer(q, sc)
+else
+q(0, 4, "/", sc) q(0, 5, "|", sc) q(0, 6, ".", "y")
+if pose == "up" then
+q(6, 4, "/", sc) q(7, 3, "y", "y") q(7, 2, "|", "n") q(7, 1, "|", "n") q(7, 0, "T", "s")
+elseif pose == "down" then
+q(6, 4, "\\", sc) q(7, 5, "y", "y") q(7, 6, "|", "n") q(7, 7, "T", "s")
+elseif pose == "mid" then
+q(6, 4, "-", sc) q(7, 4, "y", "y") q(7, 3, "|", "n") q(7, 2, "T", "s")
+else
+q(6, 4, "/", sc) q(6, 3, "y", "y") q(7, 2, "'", "c")
+end
+end
+if ns > S.lastNs then
+S.lastNs = ns
+if fin < 0 then
+sparkBurst(hxp + 9, by + 6, 5, 1)
+dustPuff(hxp + 9, 13)
+end
+end
+end
+-- welder: visor down, arc and sparks, then lift the visor and look over the seam
+do
+local by, ph = 5, tt % 6.0
+local weld = fin < 0 and ph >= 0.9 and ph < 4.6
+local q, qt, sc = actor(5, wxp, by, 1, 0, fin >= 0 and "^" or "o", fin >= 0 and "^" or "o")
+if fin >= 0 then armsCheer(q, sc)
+else
+q(0, 4, "/", sc) q(0, 5, "|", sc) q(0, 6, ".", "y")
+if weld then
+qt(1, 2, "[###]", "s")
+q(6, 4, "-", sc) q(7, 4, "=", "s") q(7, 5, "\\", "s")
+if math.floor(tt * 14) % 3 ~= 0 then put(wxp + 8, by + 6, "*", (math.floor(tt * 14) % 2 == 0) and "W" or "c") end
+S.weldT = S.weldT + dt
+if S.weldT >= 0.07 then
+S.weldT = 0
+sparkBurst(wxp + 9, by + 6, 2, 1)
+end
+elseif ph < 0.9 then
+q(6, 4, "/", sc) q(6, 3, "y", "y") q(7, 2, "=", "s")
+else
+q(6, 4, "-", sc) q(7, 4, "y", "y") q(7, 5, "\\", "s")
+end
+end
+end
+-- static props: supply pile, anvil, welding frame, brick pillar
+text(supX + 7, 12, "[##]", "n")
+text(supX + 6, 13, "[##][##]", "n")
+text(hxp + 8, 12, "[=]", "s")
+text(hxp + 8, 13, "|_|", "s")
+text(wxp + 8, 11, "[=", "s")
+for y = 12, 13 do text(wxp + 8, y, "||", "s") end
+-- placer's pillar
+for r = 0, S.pillar - 1 do text(pillX, 13 - r, "[#]", "n") end
+-- the leader (my avatar): clear his box first so the scaffold never cuts through him
+clearBox(lx, 0, 21, 14)
+drawLeader(lx, S.st)
+if S.st.ear == 1 and frac(tt / 0.9) < 0.07 then
+spawn(lx + S.st.hdx + 8, 4, 2 + math.random() * 2, 1, 1.8, "*'.", "p", 3, 2)
+end
+if say > 0 then
+local msg = MSG[say]
+local flash = (say == 4 and math.floor(tt * 8) % 2 == 0) and "y" or "o"
+local lw = lx + S.st.bdx
+for _, at in ipairs({{lw + 22, 2}, {lw - #msg - 1, 2}}) do
+if free(at[1], at[2], #msg) then text(at[1], at[2], msg, flash) break end
+end
+end
+-- crane: trolley follows the frontier, lifts a brick off the pillar and sets it into the wall
+do
+local tx, ty = fx, 1
+if fin < 0 then
+if cv < 0.50 then tx = pillX + 1 else tx = fx end
+if cv >= 0.22 and cv < 0.40 then ty = 12 - S.pillar
+elseif cv >= 0.74 and cv < 0.88 then ty = 12 end
+end
+spring(S.cx, tx, 36, 1.0, dt)
+spring(S.cy, ty, 70, 1.0, dt)
+local cx = math.clamp(rnd(S.cx.x), 1, cols - 2)
+local cy = math.clamp(rnd(S.cy.x), 1, 12)
+text(0, 0, string.rep("=", cols), "d", true)
+text(cx - 1, 0, "[T]", "m", true)
+for y = 1, cy do put(cx, y, "|", "m", true) end
+put(cx, cy + 1, "V", "m", true)
+if S.hook and fin < 0 then text(cx - 1, cy + 2, "[##]", "n", true) end
+end
+-- the progress wall: finished courses up to the frontier, blueprint beyond it
+local BR = {"[##]", "##][", "[##]"}
+local GH = {". . ", " .  ", ". . "}
+for r = 0, 2 do
+local y = WALL + r
+put(1, y, "|", "s") put(cols - 2, y, "|", "s")
 for i = 0, barW - 1 do
 local at = i % 4 + 1
 if i < n then
-put(2 + i, y, string.sub(built[r + 1], at, at), r == 3 and "s" or ((r == 0 and i == n - 1) and "o" or "w"))
+local k = (r == 0) and ((S.pulse > 0 and fx - (2 + i) <= 4) and "y" or "o") or ((r == 1) and "n" or "s")
+if fin >= 0 and r == 0 then k = (math.floor(tt * 8 + i / 6) % 2 == 0) and "y" or "o" end
+put(2 + i, y, string.sub(BR[r + 1], at, at), k)
 else
-put(2 + i, y, string.sub(ghost[r + 1], at, at), "k")
+put(2 + i, y, string.sub(GH[r + 1], at, at), "d")
 end
 end
 end
 if n > 0 and n < barW then
-for r = 0, 3 do put(2 + n - 1, 11 + r, r < 3 and "]" or "=", "y") end
+for r = 0, 2 do put(fx - 1, WALL + r, "]", "y") end
 end
--- ground: debris and spare material
 local debris = {[0] = ".", [3] = ",", [5] = "_", [8] = "'", [11] = "."}
-for x = 0, cols - 1 do
-put(x, 15, debris[(x * 7 + 3) % 13] or (x % 2 ~= 0 and "_" or " "), "k")
+for x = 0, cols - 1 do put(x, GROUND, debris[(x * 7 + 3) % 13] or (x % 2 ~= 0 and "_" or " "), "k") end
+-- celebration: fireworks and confetti
+if fin >= 0 then
+if fin > 0.05 and S.fwA == 0 then S.fwA = 1 firework(lx + 10, 5, 14, 0) end
+if fin > 0.2 and S.fwB == 0 then S.fwB = 1 firework(lx - 14, 6, 12, 2) firework(lx + 34, 6, 12, 4) end
+if fin > 0.4 and S.fwC == 0 then S.fwC = 1 firework(lx + 3, 3, 10, 1) firework(lx + 19, 3, 10, 5) end
+S.cvT = S.cvT + dt
+if S.cvT >= 0.07 and fin < 2 then
+S.cvT = 0
+local i = math.random(1, #CONF)
+spawn(math.random() * cols, 0, (math.random() - 0.5) * 3, 3 + math.random() * 3, 1.6, "*+.'~", string.sub(CONF, i, i), 1, 3)
 end
-if n < barW - 12 then
-text(cols - 12, 15, "[##][##]/=T", "n")
-elseif n > 12 then
-text(1, 15, "T=\\[##][##]", "n")
+end
+-- particles
+for i = 1, PN do
+local pt = PA[i]
+if pt.life > 0 then
+pt.life = pt.life - dt
+pt.vy = pt.vy + pt.g * dt
+pt.x = pt.x + (pt.vx + (pt.sw > 0 and math.sin(tt * 6 + i) * pt.sw or 0)) * dt
+pt.y = pt.y + pt.vy * dt
+if pt.life > 0 then
+local a = math.clamp(math.floor((1 - pt.life / pt.max) * #pt.st) + 1, 1, #pt.st)
+put(pt.x, pt.y, string.sub(pt.st, a, a), pt.k)
+end
+end
 end
 -- RichText: one <font> tag per run of equally coloured characters
 local out = table.create(SITE_ROWS)
-for y = 0, SITE_ROWS - 1 do
-local r, c = ch[y], cm[y]
 local parts, run, colour = {}, {}, "w"
 local function flush()
 if #run == 0 then return end
 local s = table.concat(run)
-s = s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
-local hex = SITE_COLOR[colour]
-parts[#parts + 1] = hex and ('<font color="' .. hex .. '">' .. s .. "</font>") or s
+s = s:gsub("[&<>]", ESC)
+local tag = OPEN[colour]
+parts[#parts + 1] = tag and (tag .. s .. "</font>") or s
 table.clear(run)
 end
+for y = 0, SITE_ROWS - 1 do
+colour = "w"
+local base = y * cols
 for x = 1, cols do
-if r[x] ~= " " and c[x] ~= colour then
+local c, k = gc[base + x], gm[base + x]
+if c ~= " " and k ~= colour then
 flush()
-colour = c[x]
+colour = k
 end
-run[#run + 1] = r[x]
+run[#run + 1] = c
 end
 flush()
 out[y + 1] = table.concat(parts)
+table.clear(parts)
 end
 return table.concat(out, "\n")
 end
+
 local tri = FX.NewTriangle3D(root, {
 Interactive = true, ZIndex = 2, Ring = true, Track = true, RingSize = 40,
 HitSize = UDim2.fromOffset(64, 40),
@@ -7735,13 +8236,27 @@ relayout()
 L.artKey = nil
 end
 local pct = math.floor(L.p * 100 + 0.5)
-local built = math.floor(L.p * (compact and 42 or 68) + 0.5)
-local frame = math.floor(t * 6) % 24
-local key = built * 100000 + pct * 100 + frame
-if key ~= L.artKey then
-L.artKey = key
-art.Text = buildPercent(pct)
-site.Text = composeSite(L.p, frame)
+L.acc = (L.acc or 0) + dt
+if L.artKey == nil or L.acc >= ((FX.IsLowEnd and FX.IsLowEnd()) and 0.125 or TICK) then
+local sdt = L.acc
+L.acc = 0
+L.artKey = 0
+if pct ~= L.lastPct then
+L.lastPct = pct
+L.popT = 0.22
+end
+L.popT = math.max(0, (L.popT or 0) - sdt)
+local pt = buildPercent(pct)
+if L.popT > 0 then pt = '<font color="#FFFFFF">' .. pt .. "</font>" end
+if pt ~= L.artTxt then
+L.artTxt = pt
+art.Text = pt
+end
+local st = composeSite(L.p, t, sdt)
+if st ~= L.siteTxt then
+L.siteTxt = st
+site.Text = st
+end
 end
 L.detT = (L.detT or 0) - dt
 if L.detT <= 0 then
@@ -7771,6 +8286,8 @@ L.Visible = true
 showToken = showToken + 1
 L.p, L.target = 0, 0
 L.artKey = nil
+S = nil
+L.acc, L.siteTxt, L.artTxt, L.lastPct = nil, nil, nil, nil
 root.Visible = true
 tri:SetActive(true)
 tri.scaleBase = 1
