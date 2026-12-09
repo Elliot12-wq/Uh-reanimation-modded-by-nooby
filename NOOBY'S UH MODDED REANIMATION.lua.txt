@@ -20882,7 +20882,7 @@ local origChat = setmetatable({}, {__mode = "k"})
 local lastScan = 0
 local origBg = setmetatable({}, {__mode = "k"})
 local origStroke = setmetatable({}, {__mode = "k"})
-local barBg, barGlyph, barLogo = {}, {}, nil
+local barBg, barGlyph = {}, {}
 local function pal()
 local ok, p = pcall(Util.Color.Palette, os.clock())
 return ok and p or nil
@@ -20901,37 +20901,50 @@ if not c then return false end
 local r = c.CornerRadius
 return r.Scale >= 0.4 or r.Offset >= d.AbsoluteSize.Y / 2 - 1
 end
+local function restore(t, prop)
+for d, c in pairs(t) do
+pcall(function() d[prop] = c end)
+t[d] = nil
+end
+end
+local function release(d)
+if origBg[d] ~= nil then local c = origBg[d]; origBg[d] = nil; pcall(function() d.BackgroundColor3 = c end) end
+if origIcon[d] ~= nil then local c = origIcon[d]; origIcon[d] = nil; pcall(function() d.ImageColor3 = c end) end
+local st = d:FindFirstChildOfClass("UIStroke")
+if st and origStroke[st] ~= nil then local c = origStroke[st]; origStroke[st] = nil; pcall(function() st.Color = c end) end
+end
 local function scanBar()
-barBg, barGlyph, barLogo = {}, {}, nil
+barBg, barGlyph = {}, {}
 local root = CoreGui:FindFirstChild("TopBarApp")
 if not root then return end
-local logoX = math.huge
+local logo, logoX = nil, math.huge
 local all = root:GetDescendants()
+local bgs = {}
 for _, d in ipairs(all) do
 if d:IsA("GuiObject") and d.Visible then
 local sz = d.AbsoluteSize
 if sz.Y >= 20 and sz.Y <= 64 and d.AbsolutePosition.Y < 120 and d.BackgroundTransparency < 1 and isRound(d) then
-barBg[#barBg + 1] = d
+bgs[#bgs + 1] = d
 if math.abs(sz.X - sz.Y) <= 2 and d.AbsolutePosition.X < logoX then
 logoX = d.AbsolutePosition.X
-barLogo = d
+logo = d
 end
 end
 end
+end
+local function isLogo(d)
+return logo ~= nil and (d == logo or d:IsDescendantOf(logo))
+end
+for _, d in ipairs(bgs) do
+if isLogo(d) then release(d) else barBg[#barBg + 1] = d end
 end
 for _, d in ipairs(all) do
 if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Visible and d.Image ~= "" and d.ScaleType ~= Enum.ScaleType.Slice then
 local sz = d.AbsoluteSize
 if sz.X > 0 and sz.X <= 48 and sz.Y <= 48 and d.AbsolutePosition.Y < 120 and d.BackgroundTransparency >= 1 then
-barGlyph[#barGlyph + 1] = d
+if isLogo(d) then release(d) else barGlyph[#barGlyph + 1] = d end
 end
 end
-end
-end
-local function restore(t, prop)
-for d, c in pairs(t) do
-pcall(function() d[prop] = c end)
-t[d] = nil
 end
 end
 local function stepIcon(iconOn, bgOn)
@@ -20952,7 +20965,7 @@ if iconOn then
 for _, d in ipairs(barGlyph) do
 if d.Parent then
 if origIcon[d] == nil then origIcon[d] = d.ImageColor3 end
-d.ImageColor3 = (barLogo and d:IsDescendantOf(barLogo)) and p.Bg or p.Accent
+d.ImageColor3 = p.Accent
 end
 end
 else
@@ -20962,11 +20975,7 @@ if bgOn then
 for _, d in ipairs(barBg) do
 if d.Parent then
 if origBg[d] == nil then origBg[d] = d.BackgroundColor3 end
-d.BackgroundColor3 = (d == barLogo) and p.Accent or p.Bg
-if d == barLogo and iconOn and (d:IsA("ImageLabel") or d:IsA("ImageButton")) then
-if origIcon[d] == nil then origIcon[d] = d.ImageColor3 end
-d.ImageColor3 = p.Bg
-end
+d.BackgroundColor3 = p.Bg
 local st = d:FindFirstChildOfClass("UIStroke")
 if st then
 if origStroke[st] == nil then origStroke[st] = st.Color end
@@ -21017,36 +21026,7 @@ setChat(bub, "BubbleDuration", C.BubbleDur)
 setChat(bub, "MaxDistance", C.BubbleDist)
 setChat(bub, "TailVisible", C.BubbleTail)
 end
-local rot0 = setmetatable({}, {__mode = "k"})
-local glyphScale
-FX.Audio.Add("RobloxLogo", function(A, dt, off)
-local d = barLogo
-if not (d and d.Parent) then
-if off or os.clock() - lastScan < 3 then return end
-lastScan = os.clock()
-scanBar()
-d = barLogo
-if not (d and d.Parent) then return end
-end
-if rot0[d] == nil then rot0[d] = d.Rotation end
-local r = off and rot0[d] or (rot0[d] + A.sway * (2 + 8 * A.energy))
-if d.Rotation ~= r then d.Rotation = r end
-if not (glyphScale and glyphScale.Parent and glyphScale.Parent:IsDescendantOf(d)) then
-glyphScale = nil
-for _, g in ipairs(barGlyph) do
-if g.Parent and g ~= d and g:IsDescendantOf(d) then
-glyphScale = g:FindFirstChild("LT_Beat") or Instance.new("UIScale")
-glyphScale.Name = "LT_Beat"
-glyphScale.Parent = g
-break
-end
-end
-end
-if glyphScale then
-local sc = off and 1 or (1 + 0.12 * A.kick + 0.06 * A.beat + 0.03 * A.energy)
-if glyphScale.Scale ~= sc then glyphScale.Scale = sc end
-end
-end)
+
 function RV.Apply()
 pcall(stepIcon, FX.Cfg.RbxIconTheme == true, FX.Cfg.RbxBarTheme == true)
 pcall(stepChat, FX.Cfg.ChatStyle == true)
@@ -21244,9 +21224,9 @@ UI.CreateSwitch(Canvas, "Haptic Feedback (vibrate on phones)", FX.Cfg.Haptics).C
 FX.SetCfg("Haptics", val)
 if val then pcall(FX.Haptic, 0.55, 0.045) end
 end)
-section("ROBLOX ICON / TOP BAR")
-sw("Theme-colored top bar icons (Roblox, menu, chat)", "RbxIconTheme")
-sw("Theme-colored top bar background (Roblox button + menu/chat pill)", "RbxBarTheme")
+section("TOP BAR (MENU / CHAT)")
+sw("Theme-colored top bar icons (menu, chat)", "RbxIconTheme")
+sw("Theme-colored top bar background (menu/chat pill)", "RbxBarTheme")
 section("CHAT")
 sw("Chat styling (follows the UI theme)", "ChatStyle")
 sl("Chat text size", "ChatTextSize", 8, 24, 1)
