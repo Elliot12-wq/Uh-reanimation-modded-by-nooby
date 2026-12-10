@@ -9755,7 +9755,7 @@ if P.LocalPlayer then P.LocalPlayer.OnTeleport:Connect(function() pcall(saveNow)
 end)
 end
 Util.FastExec.Bind(SaveData)
-for _, d in {"UhhhhhhReanim/Assets", "UhhhhhhReanim/Modules", "UhhhhhhReanim/Muzik", "UhhhhhhReanim/BuiltinModules", "UhhhhhhReanim/Content", "UhhhhhhReanim/Content/Anims", "UhhhhhhReanim/Content/Sounds", "UhhhhhhReanim/Content/Images", "UhhhhhhReanim/Content/Models", "UhhhhhhReanim/Content/Unknown", "UhhhhhhReanim/Plugins", "UhhhhhhReanim/FlingMethods"} do
+for _, d in {"UhhhhhhReanim/Assets", "UhhhhhhReanim/Modules", "UhhhhhhReanim/Full contents", "UhhhhhhReanim/Muzik", "UhhhhhhReanim/BuiltinModules", "UhhhhhhReanim/Content", "UhhhhhhReanim/Content/Anims", "UhhhhhhReanim/Content/Sounds", "UhhhhhhReanim/Content/Images", "UhhhhhhReanim/Content/Models", "UhhhhhhReanim/Content/Unknown", "UhhhhhhReanim/Plugins", "UhhhhhhReanim/FlingMethods"} do
 Util.FS.Folder(d) -- only creates what is missing
 end
 do
@@ -23066,11 +23066,10 @@ motor.C1 = c1
 motor.MaxVelocity = 0
 local lastwritten, cleanwritten = nil, nil
 Util.LinkDestroyI2C(motor, RunService.PreRender:Connect(function()
-local scale = char:GetScale()
 local cur = motor.Transform
 if lastwritten ~= nil and cur == lastwritten then cur = cleanwritten end
-motor:SetAttribute("Transform", Util.ScaleCFrame(cur, 1 / scale))
-local out = Util.ScaleCFrame(motor:GetAttribute("Transform") or CFrame.identity, scale)
+-- [STABILITY] was SetAttribute("Transform", cur scaled by 1/s) + GetAttribute scaled back by s every frame per motor: the same pose, two attribute calls, no reader
+local out = cur
 cleanwritten = out
 local ax = Util.CharAxis
 if name ~= "RootJoint" and ax and not (ax.W == 1 and ax.H == 1 and ax.D == 1) then
@@ -24127,16 +24126,25 @@ RCRootPart.Velocity = Vector3.new(0, 50, 0)
 RCRootPart.RotVelocity = Vector3.zero
 end
 end))
+local RCParts = {} -- [STABILITY] direct BasePart children, kept by events (was a fresh RC:GetChildren() table every physics step)
+for _,v in RC:GetChildren() do
+if v:IsA("BasePart") then RCParts[#RCParts + 1] = v end
+end
+Util.LinkDestroyI2C(RC, RC.ChildAdded:Connect(function(v)
+if v:IsA("BasePart") and not table.find(RCParts, v) then RCParts[#RCParts + 1] = v end
+end))
+Util.LinkDestroyI2C(RC, RC.ChildRemoved:Connect(function(v)
+local i = table.find(RCParts, v)
+if i then table.remove(RCParts, i) end
+end))
 Util.LinkDestroyI2C(RC, RunService.PreSimulation:Connect(function(dt)
 local RCHumanoidState = RCHumanoid:GetState().Name
 local clip = not table.find(noclipStates, RCHumanoidState)
 local rootSolid = not Reanimate.Noclip
-for _,v in RC:GetChildren() do
-if v:IsA("BasePart") then
+for _,v in RCParts do
 local want = clip or (rootSolid and v == RCRootPart)
 if v.CanCollide ~= want then
 v.CanCollide = want
-end
 end
 end
 end))
@@ -28130,10 +28138,16 @@ return function(Env, R)
 		return table.concat(out)
 	end
 	local function url_enc(s) return (s:gsub("[^%w%-%._~]", function(c) return string.format("%%%02X", c:byte()) end)) end
-	local function content_path(file) -- same folder layout as the main script's AssetGetPathFromFilename
+	local function content_path(file) -- same resolution as the main script's AssetGetPathFromFilename: Full contents, then the old Content/<type>/ folder, else Full contents (where the main script now downloads)
+		local full = "UhhhhhhReanim/Full contents/" .. file
 		local e = file:lower():match("%.(%w+)$")
 		local d = (e == "png" and "Images") or ((e == "rbxm" or e == "rbxms") and "Models") or ((e == "anim" or e == "anims") and "Anims") or "Unknown"
-		return "UhhhhhhReanim/Content/" .. d .. "/" .. file
+		local legacy = "UhhhhhhReanim/Content/" .. d .. "/" .. file
+		local okF, inFull = pcall(function() return isfile and isfile(full) end)
+		if okF and inFull then return full end
+		local okL, inLegacy = pcall(function() return isfile and isfile(legacy) end)
+		if okL and inLegacy then return legacy end
+		return full
 	end
 	local Auto, autoN = {}, 0
 	local function auto_spec(key, model)
@@ -28144,7 +28158,7 @@ return function(Env, R)
 		if autoN >= 128 then why("auto_spec_cap"); return nil end
 		autoN += 1
 		s = {file = file, path = content_path(file), url = MB and (MB .. url_enc(file)) or nil, model = model or nil}
-		if model then s.match = file:sub(1, -6):lower(); s.dirs = {"UhhhhhhReanim/Content/Unknown", "UhhhhhhReanim/Content/Models"} end
+		if model then s.match = file:sub(1, -6):lower(); s.dirs = {"UhhhhhhReanim/Full contents", "UhhhhhhReanim/Content/Unknown", "UhhhhhhReanim/Content/Models"} end
 		Auto[file] = s
 		return s
 	end
@@ -30177,7 +30191,7 @@ end
 	function X.SetEnabled(b) X.Enabled = b == true; genv.UhVfxEnabled = X.Enabled end
 
 	-- model manifest: explicit keys here; every other .rbxm resolves by convention (key = file name without extension) from the main script's cache or Env.VfxModelBase
-	X.RegisterModel("SpokenFor", {file = "Spokenfor.rbxm", path = "UhhhhhhReanim/Content/Models/Spokenfor.rbxm", match = "spoken", dirs = {"UhhhhhhReanim/Content/Unknown", "UhhhhhhReanim/Content/Models"}, url = MB and (MB .. "Spokenfor.rbxm") or nil})
+	X.RegisterModel("SpokenFor", {file = "Spokenfor.rbxm", path = "UhhhhhhReanim/Content/Models/Spokenfor.rbxm", match = "spoken", dirs = {"UhhhhhhReanim/Full contents", "UhhhhhhReanim/Content/Unknown", "UhhhhhhReanim/Content/Models"}, url = MB and (MB .. "Spokenfor.rbxm") or nil})
 
 	genv.CCVfx = X -- adapters in Sukuna / sans / any module reach the layer through this (module files have no Env)
 	task.spawn(function() -- assets the main script stored before this module existed (or before it was reloaded): genv.UhVfxReg[file] = {path, source url, content id}, replayed one at a time so weak devices do not stall
@@ -30258,18 +30272,22 @@ end)
 do
 -- [PERF] anti-fling: Stepped fires at the same point as PreSimulation, so the third identical pass is gone; O(1) set bookkeeping,
 -- swap-remove (the old table.remove inside the loop skipped entries) and a Parent check instead of IsDescendantOf per part per pass.
+-- [STABILITY] every entry belongs to the character it was collected from. Removed / respawned / leaving characters are usually only parented to nil, so their
+-- parts keep Parent == the old model and the per-part Parent check never dropped them: the list (and the old characters it kept alive) grew with every
+-- respawn of every other player for the whole session. A character now releases all of its entries and connections at once when it goes away.
 local AFParts, AFPartN, AFHums, AFHumN, AFSeen = {}, 0, {}, 0, {}
+local AFIn, AFChars = {}, {} -- AFIn[v]: v is stored in AFParts / AFHums (never stored twice); AFChars[character]: that character's connections
 local AFZero = Vector3.zero
 local OnStepped = function()
 local i = 1
 while i <= AFPartN do
 local v = AFParts[i]
-if v.Parent then
+if AFSeen[v] and v.Parent then
 if v.CanCollide then v.CanCollide = false end
 v.AssemblyLinearVelocity, v.AssemblyAngularVelocity = AFZero, AFZero
 i += 1
 else
-AFSeen[v] = nil
+AFSeen[v], AFIn[v] = nil, nil
 AFParts[i] = AFParts[AFPartN]
 AFParts[AFPartN] = nil
 AFPartN -= 1
@@ -30278,11 +30296,11 @@ end
 i = 1
 while i <= AFHumN do
 local v = AFHums[i]
-if v.Parent then
+if AFSeen[v] and v.Parent then
 if v.EvaluateStateMachine then v.EvaluateStateMachine = false end
 i += 1
 else
-AFSeen[v] = nil
+AFSeen[v], AFIn[v] = nil, nil
 AFHums[i] = AFHums[AFHumN]
 AFHums[AFHumN] = nil
 AFHumN -= 1
@@ -30296,17 +30314,40 @@ if AFSeen[v] then return end
 if v:IsA("BasePart") then
 v.CanCollide = false
 AFSeen[v] = true
+if not AFIn[v] then
+AFIn[v] = true
 AFPartN += 1
 AFParts[AFPartN] = v
+end
 elseif v:IsA("Humanoid") then
 v.EvaluateStateMachine = false
 AFSeen[v] = true
+if not AFIn[v] then
+AFIn[v] = true
 AFHumN += 1
 AFHums[AFHumN] = v
 end
 end
+end
+local OnRemoving = function(v)
+AFSeen[v] = nil
+end
+local DropCharacter = function(character)
+local conns = character and AFChars[character]
+if not conns then return end
+AFChars[character] = nil
+for _, c in conns do pcall(function() c:Disconnect() end) end
+for _, v in character:GetDescendants() do AFSeen[v] = nil end
+end
 local OnCharacter = function(character)
-character.DescendantAdded:Connect(OnBasePart)
+if AFChars[character] then return end
+local conns = {}
+AFChars[character] = conns
+conns[1] = character.DescendantAdded:Connect(OnBasePart)
+conns[2] = character.DescendantRemoving:Connect(OnRemoving)
+conns[3] = character.AncestryChanged:Connect(function()
+if not character.Parent then DropCharacter(character) end
+end)
 for _,v in character:GetDescendants() do
 OnBasePart(v)
 end
@@ -30314,9 +30355,13 @@ end
 local OnPlayer = function(player)
 if player == Player then return end
 player.CharacterAdded:Connect(OnCharacter)
+player.CharacterRemoving:Connect(DropCharacter)
 if player.Character then OnCharacter(player.Character) end
 end
 Players.PlayerAdded:Connect(OnPlayer)
+Players.PlayerRemoving:Connect(function(player)
+if player ~= Player then DropCharacter(player.Character) end
+end)
 for _,player in Players:GetPlayers() do
 OnPlayer(player)
 end
@@ -34517,6 +34562,7 @@ end
 end
 end
 local lastspawn = 0
+local LimbDescConn = nil -- [STABILITY] the current character's DescendantAdded hook; the previous one is released on respawn and on stop
 local OnLimbCharacter = function(character)
 local camcfr = Camera.CFrame
 RunService.PreRender:Once(function()
@@ -34537,7 +34583,8 @@ if map.HY then HJ.Release(map) end
 map.RG, map.RT = nil, nil
 if VelInterp then VelInterp.Reset(map) end
 end
-character.DescendantAdded:Connect(CharOnDesc)
+if LimbDescConn then LimbDescConn:Disconnect() end
+LimbDescConn = character.DescendantAdded:Connect(CharOnDesc)
 for _,v in character:GetDescendants() do
 task.spawn(CharOnDesc, v)
 end
@@ -34709,7 +34756,7 @@ Reanimate.Starting = false
 local rebuildWindowStart, rebuildCount, lastRebuild, rebuildGaveUp = 0, 0, 0, false
 local function FrameStep()
 RunService.PreSimulation:Wait()
-workspace.FallenPartsDestroyHeight = 0/0
+if workspace.FallenPartsDestroyHeight == workspace.FallenPartsDestroyHeight then workspace.FallenPartsDestroyHeight = 0/0 end
 do
 local rc = Reanimate.Character
 if rc and not rc:IsDescendantOf(workspace) then
@@ -34785,8 +34832,9 @@ end
 end
 local wantT = ReanimOkay and 1 or Reanimate.PlaceholderTransparency
 local limbSet = LOPT.limbs
-for _,v in ReanimCharacter:GetChildren() do
-if limbSet[v.Name] and v:IsA("BasePart") and v.Transparency ~= wantT then
+for limbName in limbSet do
+local v = lookup(ReanimCharacter, limbName)
+if v and v:IsA("BasePart") and v.Transparency ~= wantT then
 v.Transparency = wantT
 end
 end
@@ -34926,6 +34974,7 @@ end
 table.clear(LimbReanimator.FlingTargets)
 table.clear(LimbReanimator._TempNotFling)
 CharConn:Disconnect()
+if LimbDescConn then LimbDescConn:Disconnect() LimbDescConn = nil end
 if LimbReanimator.IJRun then
 LimbReanimator.IJRun.Release()
 LimbReanimator.IJRun = nil
@@ -36928,6 +36977,12 @@ do
 	end
 	function HO.Guard(handle)
 		if typeof(handle) ~= "Instance" or HO.Guards[handle] then return end
+		for h, conn in HO.Guards do
+			if not h:IsDescendantOf(workspace) then
+				pcall(function() conn:Disconnect() end)
+				HO.Guards[h] = nil
+			end
+		end
 		local gen = HO.Gen
 		HO.Guards[handle] = handle.ChildAdded:Connect(function(c)
 			if gen ~= HO.Gen or not Reanimate.Current then return end
@@ -40471,7 +40526,7 @@ local letitgo = 0
 local stuckSince = nil
 while not Reanimate.Stopping do
 RunService.PreSimulation:Wait()
-workspace.FallenPartsDestroyHeight = 0/0
+if workspace.FallenPartsDestroyHeight == workspace.FallenPartsDestroyHeight then workspace.FallenPartsDestroyHeight = 0/0 end
 SetSimulationRadius()
 debug.profilebegin("Uhhhhhh > CharacterCheck")
 local ReanimOkay = false
@@ -43298,7 +43353,7 @@ local letitgo = 0
 local stuckSince = nil
 while not Reanimate.Stopping do
 RunService.PreSimulation:Wait()
-workspace.FallenPartsDestroyHeight = 0/0
+if workspace.FallenPartsDestroyHeight == workspace.FallenPartsDestroyHeight then workspace.FallenPartsDestroyHeight = 0/0 end
 SetSimulationRadius()
 debug.profilebegin("Uhhhhhh > CharacterCheck")
 local ReanimOkay = false
@@ -45883,7 +45938,7 @@ local letitgo = 0
 local stuckSince = nil
 while not Reanimate.Stopping do
 RunService.PreSimulation:Wait()
-workspace.FallenPartsDestroyHeight = 0/0
+if workspace.FallenPartsDestroyHeight == workspace.FallenPartsDestroyHeight then workspace.FallenPartsDestroyHeight = 0/0 end
 SetSimulationRadius()
 debug.profilebegin("Uhhhhhh > CharacterCheck")
 local ReanimOkay = false
@@ -48421,7 +48476,7 @@ local letitgo = 0
 local stuckSince = nil
 while not Reanimate.Stopping do
 RunService.PreSimulation:Wait()
-workspace.FallenPartsDestroyHeight = 0/0
+if workspace.FallenPartsDestroyHeight == workspace.FallenPartsDestroyHeight then workspace.FallenPartsDestroyHeight = 0/0 end
 SetSimulationRadius()
 debug.profilebegin("Uhhhhhh > CharacterCheck")
 local ReanimOkay = false
@@ -49700,7 +49755,7 @@ local nextsummary, stuckSince = 0, nil
 while not Reanimate.Stopping do
 RunService.PreSimulation:Wait()
 if workspace.FallenPartsDestroyHeight == workspace.FallenPartsDestroyHeight then
-workspace.FallenPartsDestroyHeight = 0/0
+if workspace.FallenPartsDestroyHeight == workspace.FallenPartsDestroyHeight then workspace.FallenPartsDestroyHeight = 0/0 end
 end
 if Util.FX.SimDue() then
 pcall(function() Player.SimulationRadius = Util.PlayerCount() * 1000 end)
@@ -50115,7 +50170,7 @@ local nextsummary = 0
 local stuckSince = nil
 while not Reanimate.Stopping do
 RunService.PreSimulation:Wait()
-workspace.FallenPartsDestroyHeight = 0/0
+if workspace.FallenPartsDestroyHeight == workspace.FallenPartsDestroyHeight then workspace.FallenPartsDestroyHeight = 0/0 end
 if Util.FX.SimDue() then
 pcall(function()
 local r = Util.PlayerCount() * 1000
@@ -55252,7 +55307,93 @@ end
 end
 AnimLib.Animator = Animator
 end
-local function AssetGetPathFromFilename(filename)
+-- [FULL CONTENTS] UhhhhhhReanim/Full contents: one flat drop-in folder for .mp3 / .anim / .anims / .rbxm / .rbxms / .png / .lua / .txt (module source). Top level only, listed once per module reload (Refresh); state lives on Util (no new chunk-level local).
+Util.FullContents = {Dir = "UhhhhhhReanim/Full contents", Index = nil, Resolved = {}}
+function Util.FullContents.Refresh()
+	local FC = Util.FullContents
+	local idx = {}
+	local ok, files = pcall(listfiles, FC.Dir)
+	if ok and type(files) == "table" then
+		for _, f in files do
+			local nm = tostring(f):gsub("\\", "/"):match("[^/]+$")
+			if nm and nm ~= "" then idx[nm:lower()] = FC.Dir .. "/" .. nm end
+		end
+	end
+	FC.Index, FC.Resolved, FC.Sniff = idx, {}, {}
+	return idx
+end
+-- a top-level .txt only counts as a module when its source declares a MOVESET / DANCE ModuleType and returns something; plain notes are ignored. Cached per Refresh.
+function Util.FullContents.LooksLikeModule(path)
+	local FC = Util.FullContents
+	FC.Sniff = FC.Sniff or {}
+	if FC.Sniff[path] ~= nil then return FC.Sniff[path] end
+	local okR, src = pcall(readfile, path)
+	local good = false
+	if okR and type(src) == "string" and src ~= "" then
+		src = src:gsub("^\239\187\191", "")
+		good = (src:find("ModuleType%s*=%s*[\"']MOVESET[\"']") or src:find("ModuleType%s*=%s*[\"']DANCE[\"']")) ~= nil and src:find("return", 1, true) ~= nil
+	end
+	FC.Sniff[path] = good
+	return good
+end
+-- creates the Full contents folder and a README.txt inside it; an existing README.txt is left untouched
+Util.FullContents.ReadmeText = table.concat({
+	"FULL CONTENTS - drop everything here",
+	"=====================================",
+	"",
+	"Put ALL of your files straight into this folder (no sub-folders needed):",
+	"",
+	"  Moveset / Dance modules : .lua or .txt",
+	"  Animations              : .anim  .anims",
+	"  Sounds                  : .mp3",
+	"  Images                  : .png",
+	"  Models                  : .rbxm  .rbxms",
+	"",
+	"Your moveset or dance (.lua or .txt) and every file it uses can sit side by side here.",
+	"There is no need to sort them into separate folders.",
+	"",
+	"Everything in this folder is scanned automatically. Modules are loaded when the script starts,",
+	"or when you press Reload Modules / Reload User Modules, and the assets are found by file name.",
+	"",
+	"Notes:",
+	"  - Only this top-level folder is scanned; files inside sub-folders are ignored.",
+	"  - File extensions are not case-sensitive (MyMoveset.LUA works too).",
+	"  - A .txt file is only loaded as a module when it contains real Moveset / Dance module code.",
+	"    Ordinary text notes (like this README) are ignored.",
+	"  - If the same file name also exists in UhhhhhhReanim/Modules, the copy in this folder is used.",
+}, "\n")
+function Util.FullContents.EnsureReadme()
+	local FC = Util.FullContents
+	pcall(function()
+		if type(isfolder) ~= "function" or type(makefolder) ~= "function" or type(isfile) ~= "function" or type(writefile) ~= "function" then return end
+		if not isfolder("UhhhhhhReanim") then makefolder("UhhhhhhReanim") end
+		if not isfolder(FC.Dir) then makefolder(FC.Dir) end
+		local rp = FC.Dir .. "/README.txt"
+		if not isfile(rp) then writefile(rp, FC.ReadmeText) end
+	end)
+end
+-- user module files: top-level .lua and module-source .txt of Full contents first (sorted), then every file of UhhhhhhReanim/Modules/ that Full contents does not shadow (same file name: the Full contents copy wins). Returns paths, modulesFolderListed
+function Util.FullContents.UserModules()
+	local FC = Util.FullContents
+	local out, seen = {}, {}
+	for key, path in FC.Index or FC.Refresh() do
+		local ext = key:sub(-4)
+		if ext == ".lua" or ext == ".txt" then
+			local okF, isF = pcall(isfile, path)
+			if okF and isF and (ext == ".lua" or FC.LooksLikeModule(path)) then seen[key] = true; table.insert(out, path) end
+		end
+	end
+	table.sort(out)
+	local okList, listed = pcall(listfiles, "UhhhhhhReanim/Modules/")
+	if not okList or type(listed) ~= "table" then return out, false end
+	for _, path in listed do
+		local okF, isF = pcall(isfile, path)
+		if okF and isF and not seen[(tostring(path):match("[^/\\]+$") or ""):lower()] then table.insert(out, path) end
+	end
+	return out, true
+end
+-- old per-type layout (UhhhhhhReanim/Content/<Sounds|Anims|Images|Models|Unknown>/); still read, and still the target of the repo-update cleanup
+function Util.AssetLegacyPath(filename)
 local filetype = "Unknown/"
 if filename:sub(-4, -1) == ".mp3" then
 filetype = "Sounds/"
@@ -55264,6 +55405,17 @@ elseif filename:sub(-4, -1) == ".rbxm" or filename:sub(-5, -1) == ".rbxms" then
 filetype = "Models/"
 end
 return "UhhhhhhReanim/Content/" .. filetype .. filename
+end
+-- Full contents first, then the old Content folder; an asset found in neither resolves to Full contents, so new downloads land there
+local function AssetGetPathFromFilename(filename)
+local FC = Util.FullContents
+local hit = (FC.Index or FC.Refresh())[filename:lower()] or FC.Resolved[filename]
+if hit then return hit end
+local full = FC.Dir .. "/" .. filename
+if Util.FS.IsFile(full) == true then FC.Resolved[filename] = full; return full end
+local legacy = Util.AssetLegacyPath(filename)
+if Util.FS.IsFile(legacy) == true then FC.Resolved[filename] = legacy; return legacy end
+return full
 end
 -- [ASSET TRACK] Missing-file tracking for Movesets / Dances. Lives on Util (no new chunk-level local). Writes through Util.AssetLog (= InitLogsText.Add, installed once the Init Logs exist).
 Util.AssetTrack = (function()
@@ -68643,6 +68795,8 @@ InitLogsText.Text = "Init Logs -- This is where you check what happened."
 for _, line in Util.AssetTrack.History do InitLogsText.Add(line) end
 ClearModules()
 table.clear(UserModulesListor)
+Util.FullContents.EnsureReadme()
+Util.FullContents.Refresh()
 Util.UINotify("Checking hashes...", 0.05)
 InitLogsText.Add("\n[LOG] Checking SHA1 hashes...")
 local filesofbuiltins = {"v_moveset1.lua", "v_moveset2.lua", "v_moveset3.lua", "v_dance1.lua", "v_dance2.lua", "d_limbmap.lua", "d_hatsmap.lua"}
@@ -68674,7 +68828,7 @@ InitLogsText.Add("\n[LOG] BuiltinModules/" .. file.name .. " has been updated on
 Util.StaleBuiltins[file.name] = true
 end
 else
-local path = AssetGetPathFromFilename(file.name)
+local path = Util.AssetLegacyPath(file.name)
 if isfile(path) then
 InitLogsText.Add("\n[LOG] Downloaded Asset " .. file.name .. " removed because outdated.")
 delfile(path)
@@ -69061,21 +69215,14 @@ end
 end, true)
 Util.UINotify("Loading modules...", 0.8)
 InitLogsText.Add("\n[LOG] Loading user modules...")
-local userfiles = {}
-local okList, listed = pcall(listfiles, "UhhhhhhReanim/Modules/")
-if not okList or type(listed) ~= "table" then
-InitLogsText.Add("\n[WARN] Could not list UhhhhhhReanim/Modules/ (folder missing?), skipping user modules.")
-listed = {}
+local userfiles, okList = Util.FullContents.UserModules()
+if not okList then
+InitLogsText.Add("\n[WARN] Could not list UhhhhhhReanim/Modules/ (folder missing?), loading only Full contents modules.")
 end
-for _,path in listed do
-local okFile, isF = pcall(isfile, path)
-if okFile and isF then
-table.insert(userfiles, path)
-end
-end
+InitLogsText.Add("\n[LOG] " .. #userfiles .. " user module file(s) found in Full contents + Modules.")
 if Util.ModuleProgress then Util.ModuleProgress.Total = Util.ModuleProgress.Total + #userfiles end
 RunPhase(userfiles, function(i, path)
-local x = path:sub(23)
+local x = path:match("[^/\\]+$") or path
 local data = nil
 xpcall(function()
 InitLogsText.Add("\n[LOG] Reading local USER " .. x .. "...")
@@ -69086,7 +69233,8 @@ end)
 return data
 end, function(i, path, data)
 if type(data) ~= "string" or data == "" then return end
-local x = path:sub(23)
+data = data:gsub("^\239\187\191", "")
+local x = path:match("[^/\\]+$") or path
 xpcall(function()
 local blocked = Util.Security and Util.Security.GateModule(path, data)
 if blocked then
@@ -73472,9 +73620,9 @@ LocalPage.Visible = false
 local function RefreshUserModules()
 Util.ClearAllChildrenGui(LocalPage.List)
 local _, file2name, file2aitemu = GetMarketList()
-for _,path in listfiles("UhhhhhhReanim/Modules/") do
+for _,path in (Util.FullContents.UserModules()) do
 if isfile(path) then
-local x = path:sub(23)
+local x = path:match("[^/\\]+$") or path
 local item = UI.CreateItemListItem(LocalPage.List)
 local name = file2name[x] or x
 UI.CreateText(item, name .. " &gt;", 20, Enum.TextXAlignment.Left)
