@@ -4844,8 +4844,8 @@ end
 
     -- ===== dock tabs (Home / Menu / Players / Music / Settings / Effect): every glyph has its own flourish =====
     -- [REMASTER v648] selecting a tab plays that tab's signature on its glyph (Home lifts off, Menu flips, Players nods, Music beats twice, Settings winds up and spins, Effect
-    -- twinkles); the label follows a beat later, a sonar ring leaves the glyph, the glass fills upward from the tab's underside and a liquid bead stretches from the previous tab to
-    -- the new one while the indicator grows out of its centre. Hover lifts / tilts the glyph, a press squeezes it and the release rebounds. On Ultra the selected glyph keeps a very
+    -- twinkles); the label follows a beat later, a sonar ring leaves the glyph, the dock's own capsule (TabFX) carries the selection from the
+    -- previous tab to the new one. Hover lifts / tilts the glyph, a press squeezes it and the release rebounds. On Ultra the selected glyph keeps a very
     -- slow idle loop. Engine-side tweens on the existing tab children; Ultra / High only, off in Low End UI Mode / Transitions off. Driven by the same k values FX.GlassTab already gets.
     local DKB = Back or Quint
     local DK_HOVER = {Home = {-2, 0, 1.08}, Menu = {-1, 0, 1.1}, Players = {0, -8, 1.06}, Music = {0, -6, 1.14}, Settings = {0, 40, 1.08}, ["Be someone's effect"] = {0, 45, 1.12}}
@@ -4999,56 +4999,6 @@ end
         {w = 0, {sc, 0.34, DKB, EOut, {Scale = 1}}},
       }
     end
-    -- indicator geometry in the pill's own scale units (so UI scaling never matters)
-    local function dk_rect(pill, bar)
-      local pa, ps = pill.AbsolutePosition, pill.AbsoluteSize
-      if ps.X <= 0 or ps.Y <= 0 then return nil end
-      local ba, bs = bar.AbsolutePosition, bar.AbsoluteSize
-      if bs.X <= 0 then return nil end
-      return {x = (ba.X - pa.X) / ps.X, w = bs.X / ps.X, y = (ba.Y + bs.Y - pa.Y) / ps.Y, h = math.max(bs.Y, 2) / ps.Y}
-    end
-    -- one pooled bead: it stretches from the old indicator to span both tabs, then contracts onto the new one (small overshoot) and fades; the real indicator has grown by then
-    local function dk_bead(pill, ra, rb, color)
-      local bd = MO.bd
-      if not bd or not bd.f.Parent then
-        local f = Util.Instance("Frame", pill)
-        f.Name = "GlassBead"
-        f.AnchorPoint = Vector2.new(0, 1)
-        f.BackgroundColor3 = Color3.new(1, 1, 1)
-        f.BackgroundTransparency = 1
-        f.BorderSizePixel = 0
-        f.ZIndex = 9
-        f.Active = false
-        f.Interactable = false
-        f.Visible = false
-        local fc = Util.Instance("UICorner", f)
-        fc.CornerRadius = UDim.new(1, 0)
-        local fg = Util.Instance("UIGradient", f)
-        fg.Transparency = NS({{0, 0.75}, {0.18, 0}, {0.82, 0}, {1, 0.75}})
-        bd = {f = f, tok = 0}
-        MO.bd = bd
-      end
-      local f = bd.f
-      if f.Parent ~= pill then f.Parent = pill end
-      bd.tok += 1
-      local my = bd.tok
-      f.BackgroundColor3 = color
-      f.Position = UDim2.new(ra.x, 0, ra.y, 0)
-      f.Size = UDim2.new(ra.w, 0, ra.h, 0)
-      f.BackgroundTransparency = 0.1
-      f.Visible = true
-      local lo, hi = math.min(ra.x, rb.x), math.max(ra.x + ra.w, rb.x + rb.w)
-      tween(f, 0.17, QUART, EOut, {Position = UDim2.new(lo, 0, rb.y, 0), Size = UDim2.new(hi - lo, 0, rb.h * 1.9, 0)})
-      task.delay(0.15 / spd(), function()
-        if bd.tok == my and f.Parent then tween(f, 0.38, DKB, EOut, {Position = UDim2.new(rb.x, 0, rb.y, 0), Size = UDim2.new(rb.w, 0, rb.h, 0)}) end
-      end)
-      task.delay(0.55 / spd(), function()
-        if bd.tok == my and f.Parent then tween(f, 0.3, SINE, EInOut, {BackgroundTransparency = 1}) end
-      end)
-      task.delay(0.9 / spd(), function()
-        if bd.tok == my and f.Parent then f.Visible = false end
-      end)
-    end
     -- one sonar ring per tab, leaves the glyph on selection
     local function dk_ping(b, d)
       local p = d.ping
@@ -5092,18 +5042,6 @@ end
       local my = d.tok
       MO.sel = b
       d.idleAt = os.clock() + 1.4
-      local from = nil
-      if full and MO.from and MO.from ~= b and os.clock() - (MO.fromAt or 0) < 0.8 then from = MO.from end
-      -- geometry first: the destination indicator is squeezed right below
-      local pill = b.Parent and b.Parent.Parent
-      local ra, rb, df
-      if from and pill and pill:IsA("GuiObject") then
-        df = dk_of(from)
-        if df then
-          ra = dk_rect(pill, df.bar)
-          rb = dk_rect(pill, d.bar)
-        end
-      end
       dk_run(d, dk_sig(d, key), 1, my)
       -- the label follows a beat after the glyph
       local lbl = d.lbl
@@ -5118,24 +5056,13 @@ end
         u.Size = UDim2.fromScale(1, 0.16)
         tween(u, 0.6, DKB, EOut, {Size = UDim2.fromScale(1, 0.62)})
       end
-      if not full then return end
-      pcall(dk_ping, b, d)
-      -- the indicator grows out of its centre once the bead is on its way
-      local bar = d.bar
-      d.btok += 1
-      local bt = d.btok
-      bar.Size = UDim2.new(0.18, 0, d.bsz.Y.Scale, d.bsz.Y.Offset)
-      task.delay(0.2 / spd(), function()
-        if d.btok == bt and bar.Parent then tween(bar, 0.42, DKB, EOut, {Size = d.bsz}) end
-      end)
-      if ra and rb then pcall(dk_bead, pill, ra, rb, bar.BackgroundColor3) end
+      if full then pcall(dk_ping, b, d) end
     end
     -- the tab lost its selection (c = the class it moved to: rest / hover / press)
     local function dk_out(b, d, key, c)
       d.tok += 1
       d.btok += 1
       local my = d.tok
-      MO.from, MO.fromAt = b, os.clock()
       if MO.sel == b then MO.sel = nil end
       if MO.idl and MO.idl.b == b then dk_idle_stop(true) end
       tween(d.bar, 0.12, Quad, EOut, {Size = d.bsz})
@@ -31816,6 +31743,7 @@ return cf
 end
 end
 local LimbReanimator = {}
+Reanimate.LimbReanimator = LimbReanimator -- [BSE] Be someone's effect (limb mode) starts / reuses it through the reanimation manager
 LimbReanimator.Name = "Limbs"
 LimbReanimator.HiderKey = "Limbs"
 SaveData.Reanimator.LimbMode = SaveData.Reanimator.LimbMode or 0
@@ -50943,14 +50871,18 @@ return cf
 end
 function Reanimate.SafeLimbPose(map, v, RC, RootPart, tcf)
 local cf, exact = Reanimate.LimbPoseCFrame(map, v, RC, RootPart, tcf)
+-- [BSE] Be someone's effect (limb mode): a limb placed in a formation is far from its animated joint by design, so the joint-reach clamp, head motion and building offsets do not apply to it
+local LE = Util.LimbEffect
+local bseLimb = LE ~= nil and LE.On and LE.RA == Reanimate.Current and LE.World[map.RPart1] ~= nil
+if bseLimb then exact = true end
 cf = Reanimate.SanitizeLimbPose(map, v, cf, exact)
 local HMo = Reanimate.HeadMotion -- Dynamic Head Movement: additive neck rotation on the finished head pose, shared by every limb variant
-if HMo and HMo.On and map.RPart1 == "Head" and map.RPart0 == "Torso" then
+if HMo and HMo.On and not bseLimb and map.RPart1 == "Head" and map.RPart0 == "Torso" then
 local okHM, hcf = pcall(HMo.LimbHead, v, cf)
 if okHM and typeof(hcf) == "CFrame" then cf = hcf end
 end
 local LB = Util.LimbBlocks -- Building Limb Blocks: offsets are layered on the finished pose (Limb Reanimator only, only while Building Mode is on)
-if LB then
+if LB and not bseLimb then
 local okLB, ncf = pcall(LB.LimbPose, map, v, RC, RootPart, tcf, cf)
 if okLB and typeof(ncf) == "CFrame" then return ncf end
 end
@@ -50983,8 +50915,17 @@ p1 = RC:FindFirstChild(n1)
 e.p1 = p1
 end
 if not (p0 and p1) then return CFrame.identity end
+-- [BSE] Be someone's effect (limb mode): the formation world pose stands in for the animated fake limb (and for its parent when that one is placed too). The mapping below (type 1 / 2, C0 / C1 / Offset) stays the existing one.
+local LE, w0, w1 = Util.LimbEffect, nil, nil
+if LE and LE.Armed and LE.RA == Reanimate.Current then
+LE.SeenAt[n1] = os.clock()
+if LE.On then
+w1 = LE.World[n1]
+if w1 and n0 ~= "ROOT" then w0 = LE.World[n0] end
+end
+end
 local rel, auth
-if tcf then
+if tcf and not w1 then
 if n0 == "ROOT" then
 if n1 == "Torso" then rel, auth = p0.CFrame:ToObjectSpace(tcf), true end
 else
@@ -51005,7 +50946,7 @@ end
 local t = map.Type
 if t == 1 then
 if rel then return rel, auth end
-return p0.CFrame:ToObjectSpace(p1.CFrame)
+return (w0 or p0.CFrame):ToObjectSpace(w1 or p1.CFrame)
 elseif t == 2 then
 local mc0, mc1 = map.C0, map.C1
 if e.c0Src ~= mc0 then
@@ -51019,7 +50960,7 @@ local transform
 if rel then
 transform = e.c0i * rel * e.c1
 else
-transform = (p0.CFrame * e.c0):ToObjectSpace(p1.CFrame * e.c1)
+transform = ((w0 or p0.CFrame) * e.c0):ToObjectSpace((w1 or p1.CFrame) * e.c1)
 end
 local offset = map.Offset
 if offset then
@@ -51056,6 +50997,8 @@ if C.Confirm == nil then C.Confirm = true end
 if C.Extra == nil then C.Extra = false end
 if C.Tools == nil then C.Tools = true end
 if C.Limbs == nil then C.Limbs = false end
+C.NonLimbBlocks = C.NonLimbBlocks == true
+if C.NonLimbBlocks and C.Limbs then C.LimbsHeld, C.Limbs = true, false end
 C.TorsoOffset = (C.TorsoOffset == 2 or C.TorsoOffset == 3) and C.TorsoOffset or 1
 C.WingAnim = C.WingAnim == 2 and 2 or 1
 C.TailAnim = C.TailAnim == 2 and 2 or 1
@@ -52887,7 +52830,7 @@ end)
 task.spawn(U.Worker, S)
 end
 function U.Start()
-if C.Limbs then return U.StartLimbs() end
+if C.Limbs and not C.NonLimbBlocks then return U.StartLimbs() end
 local ok, err = pcall(U.Init)
 if not ok then
 warn("[Unanchored Reanimation] failed to start: " .. tostring(err))
@@ -53361,7 +53304,7 @@ local ch = Player.Character
 return ch and (ch:FindFirstChild("UpperTorso") or ch:FindFirstChild("Torso") or ch:FindFirstChild("HumanoidRootPart")) or nil
 end
 function U.StartExtra()
-local lim = U.LimbFlag == true
+local lim = U.LimbFlag == true and not C.NonLimbBlocks
 if not C.Extra and not lim then return end
 local ok, err = pcall(U.Init, true, lim and "limbs" or nil)
 if not ok then
@@ -53397,16 +53340,57 @@ UI.CreateText(parent, "^^^ ON: while this reanimator runs, loose unanchored part
 if C.Extra then U.Options(parent) end
 end
 function U.HiderActive() return C.Limbs == true end
+-- ===== Universal Non-Limb Blocks =====
+function U.Blocking() return C.NonLimbBlocks == true end
+function U.BlockNote()
+local now = os.clock()
+if U.BlockNoteAt and now - U.BlockNoteAt < 2 then return end
+U.BlockNoteAt = now
+pcall(Util.UINotify, "Universal Non-Limb Blocks: Limb reanimation is blocked. Please use Hats, Tools, Accessories, Unanchored, or Hair Reanimation instead.")
+end
+function U.SetNonLimbBlocks(on)
+C.NonLimbBlocks = on == true
+if U.PageSwitch then U.PageSwitch.Value = C.NonLimbBlocks end
+if not C.NonLimbBlocks then
+if C.LimbsHeld then C.Limbs = true end
+C.LimbsHeld = nil
+return
+end
+local cur = Reanimate.Current
+local limbRun = cur ~= nil and (Reanimate.LimbBlocked(cur) or (cur == U and (C.Limbs or (U.Run ~= nil and U.Run.LimbRun == true))))
+if C.Limbs then C.LimbsHeld, C.Limbs = true, false end
+if limbRun then
+U.BlockNote()
+task.spawn(function()
+local t0 = os.clock()
+while C.NonLimbBlocks and Reanimate.Current == cur and os.clock() - t0 < 120 do
+if Util.ModDeanimate() then break end
+task.wait(0.5)
+end
+end)
+end
+end
 function U.Config(parent)
 UI.CreateText(parent, "Unanchored Reanimation: no tools, hats, reset or respawn. Finds loose unanchored parts near you, only moves them once the engine confirms you simulate them, and turns them into Wings, a Tail and a Halo.", 10, Enum.TextXAlignment.Center)
 local function refresh() task.defer(function() pcall(Util.RefreshReanimatorConfig) end) end
 UI.CreateSwitch(parent, "Use unanchored parts as tools", C.Tools).Changed:Connect(function(v)
 C.Tools = v
 end)
-UI.CreateSwitch(parent, "Use unanchored parts as limbs", C.Limbs).Changed:Connect(function(v)
+local limbsSwitch = UI.CreateSwitch(parent, "Use unanchored parts as limbs", C.Limbs)
+limbsSwitch.Changed:Connect(function(v)
+if v and C.NonLimbBlocks then
+U.BlockNote()
+limbsSwitch.Value = false
+return
+end
 C.Limbs = v
 refresh()
 end)
+UI.CreateSwitch(parent, "Universal Non-Limb Blocks", C.NonLimbBlocks).Changed:Connect(function(v)
+U.SetNonLimbBlocks(v)
+refresh()
+end)
+UI.CreateText(parent, "^^^ ON: limb-based reanimators and unanchored limbs are blocked. Wings / Tail / Halo, tools and Part Finder keep working.", 10, Enum.TextXAlignment.Center)
 if C.Limbs then Reanimate.LimbHider.Switches(parent, "Unanchored") end
 UI.CreateDropdown(parent, "Torso Offset", {"Nooby's Method", "RootPart Streamed", "RootPart in Sky/Void"}, C.TorsoOffset).Changed:Connect(function(v)
 C.TorsoOffset = (v == 2 or v == 3) and v or 1
@@ -53489,6 +53473,20 @@ local ReanimMethods = {
 }
 local ReanimMethodNames = {}
 for i, m in ReanimMethods do ReanimMethodNames[i] = m[2] end
+-- limb-based = LimbReanimator is on the method's __index chain
+function Reanimate.LimbBlocked(m)
+if not Reanimate.UnanchoredReanimator.Blocking() then return false end
+while type(m) == "table" do
+if m == LimbReanimator then return true end
+local mt = getmetatable(m)
+m = mt and mt.__index
+end
+return false
+end
+if Reanimate.LimbBlocked(ReanimMethods[SaveData.SelectedReanimator][1]) then
+SaveData.SelectedReanimator = 5
+Reanimate.UnanchoredReanimator.BlockNote()
+end
 local ReanimateMethodSelect = UI.CreateDropdown(MainPage, "Reanimator", ReanimMethodNames, SaveData.SelectedReanimator)
 local ReanimatorConfigTitle = UI.CreateText(MainPage, "-=+ " .. ReanimMethodNames[SaveData.SelectedReanimator] .. " Config +=-", 15, Enum.TextXAlignment.Center)
 local SelectedReanimator = ReanimMethods[SaveData.SelectedReanimator][1]
@@ -53496,6 +53494,11 @@ local ReanimatorConfigCanvas = UI.CreateCanvas(MainPage)
 local LastReanimSel = SaveData.SelectedReanimator
 ReanimateMethodSelect.Changed:Connect(function(value)
 local picked = ReanimMethods[value][1]
+if Reanimate.LimbBlocked(picked) then
+Reanimate.UnanchoredReanimator.BlockNote()
+ReanimateMethodSelect.Value = LastReanimSel
+return
+end
 if picked.CanSelect then
 local okSel, msgSel = picked.CanSelect()
 if not okSel then
@@ -53534,6 +53537,12 @@ ReanimateText.Text = "Running: NONE"
 task.wait(1)
 ReanimateStartButtonText.Text = "Reanimate"
 else
+if Reanimate.LimbBlocked(SelectedReanimator) then
+Reanimate.UnanchoredReanimator.BlockNote()
+ReanimateMethodSelect.Value = 5
+ReanimateStartButton.Interactable = true
+return
+end
 if SelectedReanimator.CanStart then
 local okStart, msgStart = SelectedReanimator.CanStart()
 if not okStart then
@@ -53591,12 +53600,16 @@ return true
 end
 -- [BSE] start a specific reanimator through the SAME path as the Reanimate button (used by "Be someone's effect"); returns true once it is running
 Util.ModReanimate = function(reanimator)
-if not reanimator or Reanimate.Current or Reanimate.Starting or Reanimate.Stopping or not ReanimateStartButton.Interactable then return false end
+if not reanimator or Reanimate.Current or Reanimate.Starting or Reanimate.Stopping or not ReanimateStartButton.Interactable then return false, "the Reanimate button is still busy - wait a moment and pick the player again." end
+if Reanimate.LimbBlocked(reanimator) then
+Reanimate.UnanchoredReanimator.BlockNote()
+return false, "Universal Non-Limb Blocks is ON."
+end
 if reanimator.CanStart then
 local okStart, msgStart = reanimator.CanStart()
 if not okStart then
 pcall(Util.UINotify, msgStart)
-return false
+return false, msgStart
 end
 end
 ReanimateStartButton.Interactable = false
@@ -53612,7 +53625,7 @@ if not Util.MapsPresent() then
 ReanimateStartButtonText.Text = "Reanimate"
 pcall(Util.UINotify, "Maps failed to download. Check your connection / the Init Logs.")
 ReanimateStartButton.Interactable = true
-return false
+return false, "maps failed to download - check your connection / the Init Logs."
 end
 ReanimateStartButtonText.Text = "Starting..."
 end
@@ -53627,13 +53640,13 @@ repeat task.wait() until not Reanimate.Starting or os.clock() - t0 > 120
 if Reanimate.Starting then
 ReanimateStartButtonText.Text = "* Deanimate *"
 ReanimateStartButton.Interactable = true
-return false
+return false, "the reanimator did not finish starting within 120 seconds - check the console for an error."
 end
 if Reanimate.Current == reanimator then reanimator.Running = true end
 task.wait(1)
 ReanimateStartButtonText.Text = Reanimate.Current and "* Deanimate *" or "Reanimate"
 ReanimateStartButton.Interactable = true
-return Reanimate.Current == reanimator
+return Reanimate.Current == reanimator, "it was stopped while starting."
 end
 UI.CreateButton(MainPage, "Show Reanimate Hitboxes", 15).Activated:Connect(function()
 if not Reanimate.Character then return end
@@ -57818,7 +57831,57 @@ local S = {
 	Mode = "real", RefPlr = nil, RefMode = nil, RefPart = nil, RefHum = nil, RefAt = 0, RefPos = nil, Yaw = nil, PrevPos = nil, PrevT = 0,
 	FriendCF = nil, Dt = 1 / 60, CurMap = nil, Warn15 = false, -- Friend formation: smoothed companion root, frame time, current hat map, one-shot warning
 }
+S.UseLimbs, S.Limb, S.RA = false, false, nil -- "Use Limb Reanimation": the preference (this session only, OFF by default), the mode of the running effect, the reanimator it started / reuses
 BSE.State = S
+
+-- ---------------------------------------------------------------- limb mode ("Use Limb Reanimation")
+-- The same formation engine runs on your own reanimated limbs instead of hats. LE is the whole interface to the Limb Reanimator: while LE.On, its pose code
+-- (Reanimate.LimbPoseCFrame / SafeLimbPose) takes World[<limb name>] - a world CFrame for Head / Torso / Left Arm / Right Arm / Left Leg / Right Leg - in place
+-- of the animated fake limb's pose, so joint mapping, hiding, replication and respawn handling stay the Limb Reanimator's own. LE.SeenAt records which limbs
+-- it posed recently (those are the available limb elements). Hats, HatCFrameOverride and HatReanimator.GetHatMap are not used in this mode.
+local LE = {Armed = false, On = false, RA = nil, World = {}, SeenAt = {}, Order = {"Torso", "Head", "Left Arm", "Right Arm", "Left Leg", "Right Leg"}}
+LE.Unit = 2 -- an R6 limb is up to 2 studs long: the formation spacing unit (hats use their own size)
+LE.Align = CFrame.Angles(math.pi / 2, 0, 0) -- limbs are long on Y, hat handles are compact: lay a limb along the formation's travel direction (cosmetic; Friend does not use it)
+LE.Fresh = 0.75 -- a limb is available while the Limb Reanimator posed it within this many seconds
+Util.LimbEffect = LE
+
+-- the available limbs as a map-like list ({Limb = name, LimbMode = true} per element); a new table only when the set changes
+function LE.Map()
+	local now, hl = os.clock(), Reanimate.HiddenLimbs
+	local LH, hid = Reanimate.LimbHider, nil
+	if LH then
+		pcall(LH.Sync)
+		if LH.Any then hid = LH.HideName end
+	end
+	local names = {}
+	if not (hl and hl.Torso) then
+		for _, name in ipairs(LE.Order) do
+			local at = LE.SeenAt[name]
+			if at and now - at <= LE.Fresh and not (hl and hl[name]) and not (hid and hid[name]) then names[#names + 1] = name end
+		end
+	end
+	local sig = table.concat(names, "|")
+	if sig ~= S.LimbSig then
+		S.LimbSig = sig
+		local map = {}
+		for i, name in ipairs(names) do map[i] = {Limb = name, LimbMode = true} end
+		S.LimbMapRef = map
+	end
+	return S.LimbMapRef, #names
+end
+function LE.Remove()
+	LE.On = false
+	table.clear(LE.World)
+	S.Count, S.MapRef, S.LimbSig, S.LimbMapRef = 0, nil, nil, nil
+end
+function LE.Sync(map, n)
+	if map ~= S.MapRef or n ~= S.Count then
+		table.clear(LE.World)
+		S.MapRef, S.Count = map, n
+		table.clear(S.From)
+		S.Blend = 1
+	end
+end
 
 local function say(t)
 	pcall(Util.UINotify or Util.Notify, t)
@@ -58212,7 +58275,9 @@ local function layFriend(n, t, unit, base, out)
 	for k = 1, n do
 		local m = map and map[k]
 		local limb = rig and m and m.Limb and rig:FindFirstChild(m.Limb)
-		if rootCF and limb and limb:IsA("BasePart") and m.C0 and m.C1 then
+		if rootCF and limb and limb:IsA("BasePart") and m.LimbMode then
+			out[k] = fc * rootCF:ToObjectSpace(limb.CFrame)
+		elseif rootCF and limb and limb:IsA("BasePart") and m.C0 and m.C1 then
 			local hat = limb.CFrame * Util.ApplyAxis(Util.ScaleCFrame(m.C0, scale)) * Util.ScaleCFrame(m.C1, m.Scale or 1):Inverse()
 			out[k] = fc * rootCF:ToObjectSpace(hat)
 		else
@@ -58402,6 +58467,7 @@ function BSE.PDRelease()
 end
 -- live status line of the Hats Reanimator's permadeath (only while the running hat reanimation actually uses it)
 function BSE.PermadeathStatus()
+	if S.Limb then return nil end
 	local ok, st = pcall(function()
 		if HatReanimator.HasPermadeath or (S.PDApplied and S.PDSet) then return HatReanimator.Status and HatReanimator.Status.Permadeath end
 	end)
@@ -58448,7 +58514,7 @@ function BSE.TorsoRelease()
 end
 -- status line: what the running session uses / when a pending selection takes effect (nil = nothing to report)
 function BSE.TorsoStatus()
-	if S.Torso == nil then return nil end
+	if S.Torso == nil or S.Limb or S.UseLimbs then return nil end
 	if S.TorsoApplied then return "Torso Offset: " .. BSE.TorsoName(S.Torso) .. " (this hat reanimation)" end
 	if S.Active or S.Busy then
 		return "Torso Offset: " .. BSE.TorsoName(S.Torso) .. " - applies the next time the effect starts the hat reanimation (the running one keeps its own)"
@@ -58490,7 +58556,7 @@ function BSE.RespawnTpRelease()
 	HatReanimator.RespawnPosOverride = nil
 end
 function BSE.RespawnTpStatus()
-	if S.RespTp == nil then return nil end
+	if S.RespTp == nil or S.Limb or S.UseLimbs then return nil end
 	if S.RespTpApplied then return "respawntp: " .. BSE.RespawnTpName(S.RespTp) .. " (this hat reanimation)" end
 	if S.Active or S.Busy then
 		return "respawntp: " .. BSE.RespawnTpName(S.RespTp) .. " - applies the next time the effect starts the hat reanimation (the running one keeps its own)"
@@ -58526,15 +58592,24 @@ local function doStop(reason)
 		pcall(function() c:Disconnect() end)
 	end
 	table.clear(S.Conns)
-	removeEntries()
+	if S.Limb then LE.Remove() else removeEntries() end
+	LE.Armed, LE.RA = false, nil
+	table.clear(LE.SeenAt)
 	unlockMoveset()
 	pcall(BSE.PDRelease)
 	pcall(BSE.TorsoRelease)
 	pcall(BSE.RespawnTpRelease)
 	pcall(BSE.FXRelease)
 	restoreView()
+	local stoppedRA = S.RA or HatReanimator
 	local deanimate = S.StartedReanim
+	local relock = S.RelockLimbs
+	S.RelockLimbs = nil
+	local function restoreBlock()
+		if relock then pcall(Reanimate.UnanchoredReanimator.SetNonLimbBlocks, true) end
+	end
 	S.Active, S.Target, S.Lost, S.StartedReanim, S.Warned, S.DownAt = false, nil, nil, false, false, nil
+	S.Limb, S.RA = false, nil
 	S.Mode, S.RefPlr, S.RefMode, S.RefPart, S.RefHum, S.Yaw, S.PrevPos = "real", nil, nil, nil, nil, nil, nil
 	table.clear(S.From)
 	table.clear(S.Last)
@@ -58542,18 +58617,20 @@ local function doStop(reason)
 	S.Blend, S.CycleAt = 1, nil
 	S.Status = (reason and reason ~= "") and reason or "Idle - pick a player to begin"
 	if reason and reason ~= "" then say(reason) end
-	if deanimate and Reanimate.Current == HatReanimator then
+	if deanimate and Reanimate.Current == stoppedRA then
 		-- the effect started the hat reanimation itself, so it hands it back through the normal deanimate path (hats are released by the existing lifecycle)
 		task.spawn(function()
 			local t0 = os.clock()
-			while Reanimate.Current == HatReanimator and os.clock() - t0 < 15 do
+			while Reanimate.Current == stoppedRA and os.clock() - t0 < 15 do
 				local okD, did = pcall(Util.ModDeanimate)
 				if okD and did then break end
 				task.wait(0.25)
 			end
+			restoreBlock()
 			S.Stopping = false
 		end)
 	else
+		restoreBlock()
 		S.Stopping = false
 	end
 end
@@ -58570,6 +58647,12 @@ end
 
 -- ---------------------------------------------------------------- once-a-second housekeeping
 local function slow()
+	if S.Limb then
+		S.Unit, S.Owned, S.Total = LE.Unit, 0, 0
+		local fx = Util.FX
+		S.Low = (fx and fx.IsLowEnd and fx.IsLowEnd()) and true or false
+		return
+	end
 	local sizes, owned, total = {}, 0, 0
 	local ch = Player.Character
 	if ch then
@@ -58663,14 +58746,15 @@ local function step(dt)
 	if not S.Active then return end
 	if SCREENGUI.Parent == nil then BSE.Stop("Script unloaded - effect stopped.") return end
 	holdView()
-	if Reanimate.Current ~= HatReanimator or not HatReanimator.Running then
+	local RA = S.RA or HatReanimator
+	if Reanimate.Current ~= RA or not RA.Running then
 		if Reanimate.Starting then S.DownAt = nil return end
 		-- Running is only set a moment after Starting clears and a respawn / restart can flip these flags briefly: only a state that stays down
 		-- (or an explicit deanimate / another reanimator) ends the effect
 		local nowc = os.clock()
 		S.DownAt = S.DownAt or nowc
-		if nowc - S.DownAt < 1.5 and not Reanimate.Stopping and Reanimate.Current == HatReanimator then return end
-		BSE.Stop("Hat reanimation stopped - effect stopped.")
+		if nowc - S.DownAt < 1.5 and not Reanimate.Stopping and Reanimate.Current == RA then return end
+		BSE.Stop(S.Limb and "Limb reanimation stopped - effect stopped." or "Hat reanimation stopped - effect stopped.")
 		return
 	end
 	S.DownAt = nil
@@ -58751,7 +58835,7 @@ local function step(dt)
 		for i = 1, S.Count do S.From[i] = S.Last[i] end
 		S.Blend = 0
 	end
-	if ticked then
+	if ticked and not S.Limb then
 		if HatReanimator.HatSpin then
 			S.Status = "Following " .. plr.DisplayName .. " (Hat Spin is ON in the Hats config - it scrambles formations)"
 		elseif S.Status:find("Hat Spin", 1, true) then
@@ -58759,19 +58843,32 @@ local function step(dt)
 		end
 	end
 	if S.Low and S.Frame % 2 == 1 and S.Count > 0 then return end -- Low End UI Mode: update every other frame
-	local map = HatReanimator.GetHatMap and HatReanimator.GetHatMap()
-	local n = type(map) == "table" and #map or 0
-	if n == 0 then
-		S.Status = "Waiting for the Hats Reanimator to map your hats..."
-		if S.Count > 0 then removeEntries() end
-		return
+	local map, n
+	if S.Limb then
+		-- limb mode: the available limbs are the elements; while none is posed the last formation pose is held (no flash back to the animated pose)
+		map, n = LE.Map()
+		if n == 0 then
+			S.Status = "Waiting for limb reanimation..."
+			return
+		end
+	else
+		map = HatReanimator.GetHatMap and HatReanimator.GetHatMap()
+		n = type(map) == "table" and #map or 0
+		if n == 0 then
+			S.Status = "Waiting for the Hats Reanimator to map your hats..."
+			if S.Count > 0 then removeEntries() end
+			return
+		end
 	end
 	if S.Status:sub(1, 7) == "Waiting" then S.Status = "Following " .. plr.DisplayName end
-	if not syncEntries(map, n) then return end
+	if S.Limb then LE.Sync(map, n) elseif not syncEntries(map, n) then return end
 	local cur = S.Cur
 	S.CurMap, S.Dt = map, dt
 	BUILD[S.Formation](n, now, S.Unit, base, cur)
 	if S.Formation ~= "Friend" then S.FriendCF = nil end
+	if S.Limb and S.Formation ~= "Friend" then
+		for i = 1, n do cur[i] = cur[i] * LE.Align end
+	end
 	if S.Blend < 1 then
 		S.Blend = math.min(1, S.Blend + dt / 0.5)
 		local a = S.Blend * S.Blend * (3 - 2 * S.Blend)
@@ -58781,9 +58878,10 @@ local function step(dt)
 		end
 	end
 	local last, ents = S.Last, S.Entries
+	if S.Limb then LE.On = true end
 	for i = 1, n do
 		local cf = cur[i]
-		ents[i].C0 = cf
+		if S.Limb then LE.World[map[i].Limb] = cf else ents[i].C0 = cf end
 		last[i] = cf
 	end
 end
@@ -58812,8 +58910,8 @@ local function activate(plr)
 		holdView() -- the engine hands the camera to your new Humanoid on spawn: give it back to the selected player at once
 		local tok = S.Token
 		task.delay(3, function()
-			if tok == S.Token and S.Active and not Reanimate.Starting and not (Reanimate.Current == HatReanimator and HatReanimator.Running) then
-				BSE.Stop("Your character respawned and the hat reanimation is no longer running - effect stopped.")
+			if tok == S.Token and S.Active and not Reanimate.Starting and not (Reanimate.Current == (S.RA or HatReanimator) and (S.RA or HatReanimator).Running) then
+				BSE.Stop("Your character respawned and the " .. (S.Limb and "limb" or "hat") .. " reanimation is no longer running - effect stopped.")
 			end
 		end)
 	end)
@@ -58828,7 +58926,61 @@ local function activate(plr)
 	c[#c + 1] = RunService.PreSimulation:Connect(guard)
 end
 
+-- limb mode: starts / reuses the existing Limb Reanimator ("Limbs") through the same manager path as the Reanimate button. The hat reanimator, HatCFrameOverride and the
+-- hat-only options (permadeath, Torso Offset, respawntp, Hat Fling / Hat Spin) are never touched. Yields - runs inside BSE.Start.
+function LE.Start(plr)
+	local LR = Reanimate.LimbReanimator
+	if not LR then return false, "The Limb Reanimator is not available." end
+	local reuse = Reanimate.Current == LR and LR.Running == true
+	if not reuse and (Reanimate.Current or Reanimate.Starting or Reanimate.Stopping) then
+		local cur = Reanimate.Current
+		return false, "Another reanimation is running" .. ((cur and cur.Name) and (" (" .. tostring(cur.Name) .. ")") or "") .. ". Deanimate it first, then pick a player."
+	end
+	S.RA, LE.RA = LR, LR
+	table.clear(LE.World)
+	table.clear(LE.SeenAt)
+	LE.On, LE.Armed = false, true
+	lockMoveset()
+	say("Neutral moveset selected. Movesets and dances are disabled while this effect runs.")
+	if not reuse then
+		say("Starting limb reanimation...")
+		S.Status = "Starting limb reanimation..."
+		S.StartedReanim = true
+		-- "Universal Non-Limb Blocks" makes the manager refuse the Limb Reanimator. Picking limb mode here overrides it for this run only (doStop turns it back on).
+		local UX = Reanimate.UnanchoredReanimator
+		if UX and UX.Blocking() then
+			S.RelockLimbs = true
+			UX.SetNonLimbBlocks(false)
+			say("Universal Non-Limb Blocks is off while this effect runs. Starting limb reanimation...")
+		end
+		local okStart, why
+		if Util.ModReanimate then okStart, why = Util.ModReanimate(LR) end
+		if S.Cancel then return false, S.Cancel end
+		if not okStart or Reanimate.Current ~= LR then
+			return false, "Could not start the limb reanimation" .. (why and (": " .. tostring(why)) or ".")
+		end
+	end
+	S.Status = "Waiting for limb reanimation..."
+	local waited, n = 0, 0
+	while waited < 10 do
+		local _, c = LE.Map()
+		n = c
+		if n > 0 then break end
+		task.wait(0.1)
+		waited += 0.1
+		if S.Cancel then return false, S.Cancel end
+	end
+	if n == 0 then return false, "No usable limbs were found." end
+	if not available(plr) then
+		return false, plr.DisplayName .. " is no longer available."
+	end
+	activate(plr)
+	say("Limb reanimation running. Effect formation activated: " .. S.Formation .. ".")
+	return true
+end
+
 local function startFlow(plr)
+	if S.Limb then return LE.Start(plr) end
 	local reuse = Reanimate.Current == HatReanimator and HatReanimator.Running == true
 	if not reuse and (Reanimate.Current or Reanimate.Starting or Reanimate.Stopping) then
 		local cur = Reanimate.Current
@@ -58907,10 +59059,11 @@ function BSE.Start(plr, formation)
 		for i = 1, S.Count do S.From[i] = S.Last[i] end
 		S.Blend = 0
 		S.Status = "Following " .. plr.DisplayName
-		say("Selected " .. plr.DisplayName .. " (@" .. plr.Name .. "). The hat reanimation keeps running.")
+		say("Selected " .. plr.DisplayName .. " (@" .. plr.Name .. "). " .. (S.Limb and "The limb" or "The hat") .. " reanimation keeps running.")
 		return true
 	end
 	S.Busy, S.Cancel = true, nil
+	S.Limb = S.UseLimbs and true or false -- fixed for this run: the mode cannot change while the effect runs
 	say("Selected " .. plr.DisplayName .. " (@" .. plr.Name .. ").")
 	S.Target = plr
 	S.Status = "Starting..."
@@ -58931,6 +59084,25 @@ function BSE.Start(plr, formation)
 		return false
 	end
 	return true
+end
+
+-- "Use Limb Reanimation" (OFF = Hat Reanimation, the original behavior). Session only, never saved. The mode cannot change while an effect is running, starting or
+-- stopping: stop the effect first, so the effect only ever owns one reanimator.
+function BSE.GetLimbMode() return S.UseLimbs end
+function BSE.SetLimbMode(on)
+	on = on and true or false
+	if S.UseLimbs == on then return on end
+	if S.Active or S.Busy then
+		say("Stop Be someone's effect before changing the reanimation mode.")
+		return S.UseLimbs
+	end
+	if S.Stopping then
+		say("Be someone's effect is still stopping - wait a moment before changing the reanimation mode.")
+		return S.UseLimbs
+	end
+	S.UseLimbs = on
+	say(on and "Limb reanimation selected for the next effect." or "Hat reanimation selected for the next effect.")
+	return on
 end
 
 function BSE.SetFormation(name, auto)
@@ -70385,6 +70557,14 @@ local ack = UI.CreateSwitch(page, "I have read the warning above", LB.Ack)
 UI.CreateSeparator(page)
 local status = UI.CreateText(page, "...", 11, Enum.TextXAlignment.Left)
 local power = UI.CreateSwitch(page, "Building Mode", false)
+Reanimate.UnanchoredReanimator.PageSwitch = UI.CreateSwitch(page, "Universal Non-Limb Blocks", Reanimate.UnanchoredReanimator.Blocking())
+Reanimate.UnanchoredReanimator.PageSwitch.Changed:Connect(function(v)
+local U = Reanimate.UnanchoredReanimator
+if v == U.Blocking() then return end
+U.SetNonLimbBlocks(v)
+task.defer(function() pcall(Util.RefreshReanimatorConfig) end)
+end)
+UI.CreateText(page, "<font color=\"#AAAAAA\">^^^ ON: limb reanimators are blocked, so use Hats Reanimation for Building Mode.</font>", 10, C)
 local sel = UI.CreateDropdown(page, "Selected Limb", LB.Limbs, 1)
 local gzSel = UI.CreateDropdown(page, "3D Gizmo", {"Move arrows", "Rotate rings", "Off"}, 1)
 local sl, loading, guard = {}, false, false
@@ -71851,6 +72031,12 @@ local viewLever = UI.CreateSwitch(bsePage, "View selected player", S.View)
 viewLever.Changed:Connect(function()
 BSE.SetView(viewLever.Value)
 end)
+UI.CreateText(bsePage, "<font color=\"#AAAAAA\">Use your reanimated character limbs instead of hats for Be someone's Effect.</font>", 10, CEN)
+local limbLever = UI.CreateSwitch(bsePage, "Use Limb Reanimation", S.UseLimbs)
+limbLever.Changed:Connect(function()
+local nowMode = BSE.SetLimbMode(limbLever.Value)
+if limbLever.Value ~= nowMode then limbLever.Value = nowMode end
+end)
 UI.CreateText(bsePage, "<font color=\"#AAAAAA\">dolteddown's permadeath keeps your real character alive while the hats run. It is used when the effect starts its own hat reanimation. Needs replicatesignal; the game must have ragdoll first.</font>", 10, CEN)
 local pdLever = UI.CreateSwitch(bsePage, "dolteddown's permadeath", BSE.GetPermadeath())
 pdLever.Changed:Connect(function()
@@ -71968,7 +72154,7 @@ lines[1] = "Target: none | Formation: " .. esc(S.Formation)
 end
 lines[1] = lines[1] .. (S.AutoCycle and (" | Auto cycle: ON, every " .. S.CycleDelay .. "s") or " | Auto cycle: OFF")
 if S.Active then
-lines[2] = "Hats used: " .. S.Count .. " | network-owned: " .. S.Owned .. "/" .. S.Total .. ". Other players only see hats the engine reports as owned by you."
+lines[2] = S.Limb and ("Limbs used: " .. S.Count .. " | Limb Reanimator. Other players only see limbs where the Limb Reanimator replicates them.") or ("Hats used: " .. S.Count .. " | network-owned: " .. S.Owned .. "/" .. S.Total .. ". Other players only see hats the engine reports as owned by you.")
 end
 local pdSt = S.Active and BSE.PermadeathStatus()
 if pdSt then lines[#lines + 1] = "dolteddown's permadeath: " .. esc(pdSt) end
@@ -71984,6 +72170,7 @@ end
 local fi = table.find(BSE.Formations, S.Formation)
 if fi and fSel.Value ~= fi then fSel.Value = fi end
 if viewLever.Value ~= S.View then viewLever.Value = S.View end
+if limbLever.Value ~= S.UseLimbs then limbLever.Value = S.UseLimbs end
 if cycLever.Value ~= S.AutoCycle then cycLever.Value = S.AutoCycle end
 local di = table.find(BSE.CycleDelays, S.CycleDelay)
 if di and dSel.Value ~= di then dSel.Value = di end
@@ -73119,6 +73306,32 @@ tw(b, 0.25, {BackgroundTransparency = on and 0.7 or 0.93, TextColor3 = on and W 
 end
 end
 setChips()
+local setLimb
+do
+local lmHost = rowOf(bse, 64)
+local lmCard = glass(lmHost)
+label(lmCard, "USE LIMB REANIMATION", 10, C.mute, BOLD, LEFT, {Position = UDim2.new(0, 12, 0, 8), Size = UDim2.new(1, -80, 0, 12)})
+local lmSub = label(lmCard, "", 10, C.mute, MED, LEFT, {Position = UDim2.new(0, 12, 0, 24), Size = UDim2.new(1, -80, 0, 34), TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, TextTruncate = Enum.TextTruncate.None})
+local lmBtn = new("TextButton", {AutoButtonColor = false, Text = "", BackgroundColor3 = W, BackgroundTransparency = 0.9, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(46, 24)}, lmCard)
+corner(lmBtn, UDim.new(0, 4))
+stroke(lmBtn, 0.8)
+local lmKnob = new("Frame", {BackgroundColor3 = W, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 3, 0.5, 0), Size = UDim2.fromOffset(18, 18)}, lmBtn)
+corner(lmKnob, UDim.new(0, 4))
+setLimb = function()
+local on = S and S.UseLimbs or false
+tw(lmBtn, 0.2, {BackgroundColor3 = on and C.green or W, BackgroundTransparency = on and 0.35 or 0.9})
+tw(lmKnob, 0.2, {Position = on and UDim2.new(1, -21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)})
+local txt = "Use your reanimated character limbs instead of hats for Be someone's Effect."
+if S and (S.Active or S.Busy or S.Stopping) then txt = txt .. " (locked while the effect runs)" end
+if lmSub.Text ~= txt then lmSub.Text = txt end
+end
+lmBtn.Activated:Connect(function()
+if not BSE then return end
+BSE.SetLimbMode(not BSE.GetLimbMode())
+setLimb()
+end)
+setLimb()
+end
 local setPD, setTorso, setRespTp
 do
 local pdHost = rowOf(bse, 64)
@@ -73328,11 +73541,12 @@ else
 stTarget.Text = "Target: none  |  Formation: " .. S.Formation
 end
 if S.Active then
-stHats.Text = "Hats used: " .. S.Count .. "  |  network-owned: " .. S.Owned .. "/" .. S.Total .. ". Other players only see hats the engine reports as owned by you."
+stHats.Text = S.Limb and ("Limbs used: " .. S.Count .. "  |  Limb Reanimator. Other players only see limbs where the Limb Reanimator replicates them.") or ("Hats used: " .. S.Count .. "  |  network-owned: " .. S.Owned .. "/" .. S.Total .. ". Other players only see hats the engine reports as owned by you.")
 else
 stHats.Text = "Pick a player below to begin. Movesets and dances are switched off only while the effect runs."
 end
 setChips()
+pcall(setLimb)
 pcall(setPD)
 pcall(setTorso)
 pcall(setRespTp)
@@ -73423,25 +73637,128 @@ BackgroundColor3 = FX.Matte.Panel, BackgroundTransparency = 0, BorderSizePixel =
 corner(pillF, UDim.new(0, 4))
 local dockStroke = stroke(pillF, 0.3, FX.Matte.Border)
 pcall(FX.GlassSurface, pillF, {Kind = "float"})
-local dockRow = new("Frame", {Name = "Row", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 6}, pillF)
+local dockRow = new("Frame", {Name = "Row", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 7}, pillF)
 new("UIPadding", {PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 3), PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 3)}, dockRow)
 new("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder}, dockRow)
 local KEYS = {"Home", "Menu", "Players", "Music", "Settings", "Be someone's effect"}
 local ICON = {Home = "\u{25B2}", Menu = "\u{2630}", Players = "\u{263A}", Music = "\u{266A}", Settings = "\u{2699}", ["Be someone's effect"] = "\u{2726}"}
 local TAB_LABEL = {["Be someone's effect"] = "Effect"}
 local dockBtns, activeKey, parts = {}, nil, {}
+-- sliding capsule + floating label. HOLD = seconds the label stays after a switch (0 = stays on the selected tab, the reference video fades it out)
+local TabFX = {HOLD = 0, TIME = 0.36, H = 30, SQUASH = 8, STRETCH = 0.45, L = 1, R = 1, seq = 0}
+TabFX.cap = new("Frame", {Name = "TabCapsule", AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = FX.Matte.Active, BorderSizePixel = 0, Interactable = false, Visible = false, ZIndex = 6}, pillF)
+corner(TabFX.cap, UDim.new(1, 0))
+-- parented to the window, not the dock, so the dock's ClipsDescendants cannot cut it off
+TabFX.chip = new("Frame", {Name = "TabLabel", AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(48, 16), BackgroundColor3 = C.text, BackgroundTransparency = 1, BorderSizePixel = 0, Interactable = false, Visible = false, ZIndex = 8}, UIMainWindow)
+corner(TabFX.chip, UDim.new(1, 0))
+TabFX.text = label(TabFX.chip, "", 10, FX.Matte.Panel, BOLD, CENTER, {Size = UDim2.fromScale(1, 1), TextTransparency = 1, TextTruncate = Enum.TextTruncate.None, ZIndex = 9})
+TabFX.p = new("NumberValue", {Name = "TabGlide"}, dock)
+function TabFX.place(lift)
+local l, r = TabFX.L, TabFX.R
+local extra = math.abs(r - l)
+local s, w = ((l + r) / 2 - 0.5) / #KEYS, (1 + extra) / #KEYS
+-- pure UDim math against the row's 3 px side padding: holds at any resolution / UIScale, no AbsolutePosition reads
+TabFX.cap.Position = UDim2.new(s, 3 - 6 * s, 0.5, 0)
+TabFX.cap.Size = UDim2.new(w, -10 - 6 * w, 0, TabFX.H - TabFX.SQUASH * extra)
+TabFX.chip.Position = UDim2.new(s, 9 - 18 * s, 1, -48 + (lift or 0))
+end
+-- one linear 0..1 tween drives both capsule edges: the leading edge springs ahead, the trailing edge catches up (stretch, then settle)
+function TabFX.step(p)
+local to = TabFX.to
+if not to then return end
+local lo, hi = math.min(TabFX.fromL, TabFX.fromR), math.max(TabFX.fromL, TabFX.fromR)
+local mid, q = (lo + hi) / 2, p - 1
+if TabFX.glass then
+local right = to >= mid
+local lead0, trail0 = right and hi or lo, right and lo or hi
+local lead = lead0 + (to - lead0) * (1 + 2.2 * q ^ 3 + 1.2 * q ^ 2)
+lead = right and math.min(lead, to + 0.12) or math.max(lead, to - 0.12)
+local e = p < 0.5 and 4 * p ^ 3 or 1 - (2 - 2 * p) ^ 3 / 2
+local trail = trail0 + (to - trail0) * e
+if math.abs(lead - trail) > TabFX.STRETCH then trail = lead - math.sign(lead - trail) * TabFX.STRETCH end
+TabFX.L, TabFX.R = lead, trail
+else
+local c = mid + (to - mid) * (1 + q ^ 3)
+TabFX.L, TabFX.R = c, c
+end
+TabFX.place(math.sin(math.pi * p) * 2)
+end
+TabFX.p.Changed:Connect(TabFX.step)
+function TabFX.alpha(on, t)
+tw(TabFX.chip, t, {BackgroundTransparency = on and 0 or 1})
+tw(TabFX.text, t, {TextTransparency = on and 0 or 1})
+end
+function TabFX.select(key)
+local i = table.find(KEYS, key)
+if not i then return end
+TabFX.seq += 1
+local my = TabFX.seq
+local lv = FX.Perf and FX.Perf.Level or 1
+local first = not TabFX.cap.Visible
+if TabFX.tween then TabFX.tween:Cancel() TabFX.tween = nil end
+TabFX.glass = lv <= 3 and not (FX.Cfg and FX.Cfg.GlassMotion == false)
+TabFX.fromL, TabFX.fromR, TabFX.to = TabFX.L, TabFX.R, i
+TabFX.cap.Visible = true
+local snap = first or calm() or lv >= 5
+if snap then
+TabFX.to = nil
+TabFX.L, TabFX.R = i, i
+TabFX.place()
+else
+TabFX.p.Value = 0
+TabFX.tween = tw(TabFX.p, TabFX.TIME, {Value = 1}, Enum.EasingStyle.Linear)
+end
+local name = TAB_LABEL[key] or key
+local okSize, sz = pcall(function() return game:GetService("TextService"):GetTextSize(name, 10, BOLD, Vector2.new(200, 16)) end)
+local size = UDim2.fromOffset((okSize and math.ceil(sz.X) or #name * 6) + 16, 16)
+local function show()
+if TabFX.seq ~= my then return end
+TabFX.text.Text = name
+TabFX.alpha(true, 0.16)
+end
+if snap then
+TabFX.chip.Size = size
+show()
+else
+tw(TabFX.chip, 0.3, {Size = size}, Enum.EasingStyle.Back)
+tw(TabFX.chip, 0.07, {BackgroundTransparency = 0.12})
+tw(TabFX.text, 0.07, {TextTransparency = 1})
+task.delay(0.08 / math.max(0.2, (FX.Cfg and FX.Cfg.UIAnimSpeed) or 1), show)
+end
+if TabFX.HOLD > 0 then
+task.delay(TabFX.HOLD, function() if TabFX.seq == my then TabFX.alpha(false, 0.2) end end)
+end
+end
+-- follows the dock; hidden under the intro; rises and fades in when it comes back
+function TabFX.sync()
+local on = dock.Visible and not CracktroFrame.Visible
+if on and not TabFX.chip.Visible and TabFX.cap.Visible and not calm() then
+TabFX.place()
+local rest = TabFX.chip.Position
+TabFX.chip.Position = rest + UDim2.fromOffset(0, 5)
+tw(TabFX.chip, 0.3, {Position = rest}, Enum.EasingStyle.Back)
+if TabFX.HOLD == 0 then
+TabFX.chip.BackgroundTransparency, TabFX.text.TextTransparency = 1, 1
+TabFX.alpha(true, 0.2)
+end
+end
+TabFX.chip.Visible = on
+end
 local function paint(key)
 local d = parts[key]
 if not d then return end
 local on = key == activeKey
 local k = d.dn and (on and 0.8 or 0.62) or (on and 1 or (d.hov and 0.5 or 0.18))
-local okg, glassed = pcall(FX.GlassTab, d.b, k, 0.14)
-local bgT = (okg and glassed) and 1 or (d.dn and 0.82 or (on and (d.hov and 0.85 or 0.89) or (d.hov and 0.94 or 1)))
-local c = (on or d.hov) and C.text or C.mute
-tw(d.b, 0.12, {BackgroundTransparency = bgT})
-tw(d.ico, 0.12, {TextColor3 = c})
-tw(d.lbl, 0.12, {TextColor3 = c})
-tw(d.bar, 0.12, {BackgroundTransparency = on and 0 or 1})
+pcall(FX.GlassTab, d.b, k, 0.14)
+-- GlassTab still drives the icon flourishes; its per-button plate would be a second, teleporting highlight
+local plate = d.b:FindFirstChild("GlassPlate")
+if plate and plate ~= d.plate then
+d.plate = plate
+plate.Visible = false
+plate:GetPropertyChangedSignal("Visible"):Connect(function() if plate.Visible then plate.Visible = false end end)
+end
+tw(d.ico, 0.16, {TextColor3 = (on or d.hov) and C.text or C.mute})
+tw(d.ico, 0.3, {TextSize = on and 18 or 15}, Enum.EasingStyle.Back)
 end
 local function setActive(key)
 if key == activeKey then return end
@@ -73449,12 +73766,13 @@ local prev = activeKey
 activeKey = key
 paint(prev)
 paint(key)
+TabFX.select(key)
 end
 for i, key in ipairs(KEYS) do
 local b = new("TextButton", {Name = key, AutoButtonColor = false, Text = "", BackgroundColor3 = W, BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true, Size = UDim2.new(1 / #KEYS, -2, 1, 0), LayoutOrder = i, ZIndex = 6}, dockRow)
 corner(b, UDim.new(0, 3))
-local ico = label(b, ICON[key], 14, C.mute, BOLD, CENTER, {Position = UDim2.new(0, 0, 0, 3), Size = UDim2.new(1, 0, 0, 16), TextTruncate = Enum.TextTruncate.None, ZIndex = 7})
-local lbl = label(b, TAB_LABEL[key] or key, 9, C.mute, MED, CENTER, {Position = UDim2.new(0, 0, 0, 19), Size = UDim2.new(1, 0, 0, 12), TextTruncate = Enum.TextTruncate.None, ZIndex = 7})
+local ico = label(b, ICON[key], 15, C.mute, BOLD, CENTER, {Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 0, 34), TextTruncate = Enum.TextTruncate.None, ZIndex = 7})
+local lbl = label(b, TAB_LABEL[key] or key, 9, C.mute, MED, CENTER, {Position = UDim2.new(0, 0, 0, 19), Size = UDim2.new(1, 0, 0, 12), TextTruncate = Enum.TextTruncate.None, Visible = false, ZIndex = 7})
 local bar = new("Frame", {Name = "Indicator", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 0), Size = UDim2.new(1, -10, 0, 2), BackgroundColor3 = C.blue, BackgroundTransparency = 1, BorderSizePixel = 0, Interactable = false, ZIndex = 7}, b)
 local d = {b = b, ico = ico, lbl = lbl, bar = bar, hov = false, dn = false}
 parts[key] = d
@@ -73463,7 +73781,8 @@ b.MouseLeave:Connect(function() d.hov, d.dn = false, false paint(key) end)
 b.MouseButton1Down:Connect(function() d.dn = true paint(key) end)
 b.MouseButton1Up:Connect(function() d.dn = false paint(key) end)
 b.Activated:Connect(function()
-if CracktroFrame.Visible then return end
+if CracktroFrame.Visible or Nav.Busy then return end
+setActive(key) -- glide straight to the target; the poll waits for navigation to finish
 Nav.Go(key)
 end)
 dockBtns[key] = b
@@ -73478,7 +73797,9 @@ local function syncDock()
 local v = WindowContent.Visible
 if v and not dock.Visible then pcall(popDock) end
 dock.Visible = v
+TabFX.sync()
 end
+CracktroFrame:GetPropertyChangedSignal("Visible"):Connect(TabFX.sync)
 WindowContent:GetPropertyChangedSignal("Visible"):Connect(syncDock)
 syncDock()
 Nav.Targets = {
@@ -73542,10 +73863,10 @@ end
 task.spawn(function()
 while dock.Parent do
 pcall(function()
-setActive(Nav.CurrentKey())
+if not Nav.Busy then setActive(Nav.CurrentKey()) end
 local ac = FX.GetColor and FX.GetColor()
 if typeof(ac) == "Color3" then
-for _, d in pairs(parts) do d.bar.BackgroundColor3 = ac end
+TabFX.cap.BackgroundColor3 = FX.Matte.Active:Lerp(ac, 0.14)
 end
 end)
 task.wait(0.2)
