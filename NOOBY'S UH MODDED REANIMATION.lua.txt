@@ -13413,7 +13413,7 @@ local x = parent.AbsoluteSize.X
 local ct, ts, fnt = Text.ContentText, Text.TextSize, Text.Font
 if ct == lastCT and ts == lastTS and fnt == lastFont and x == lastX then return end
 lastCT, lastTS, lastFont, lastX = ct, ts, fnt, x
-local size = Util.TextSize(ct, ts, fnt, Vector2.new(x - margin * 2, math.huge))
+local size = Util.TextSize(ct, ts, fnt, Vector2.new(Text.TextWrapped and x - margin * 2 or math.huge, math.huge))
 busy = true
 Container.Size = UDim2.new(1, 0, 0, size.Y + margin)
 busy = false
@@ -14499,6 +14499,7 @@ IsLoaded = function() return IsUhhhhhhFullyLoaded end,
 })
 local MainPage = UI.CreatePage()
 Util.MainPageRef = MainPage
+Util.TutT = {cat = {}} -- [TUTORIAL] real GUI instances the walkthrough points at
 MainPage.Interactable = false
 do
 Util.FCMarks = {}
@@ -31343,8 +31344,25 @@ return true
 end
 Util.Fling.Debug = true
 Util.Fling.GlueState = nil
-Util.Fling.UseGlue = function()
-if not Reanimate.UsePhysicsRepRootPart then return false end
+-- PhysicsRepRootRef ("Physics Glue") per fling method, indexed like Util.Fling.Names.
+-- Every method glues the flinging part onto the target's part EXCEPT 4 = Fling 1 (Nameless / Source) and 7 = Alt-fling (Nameless Admin alt).
+Util.Fling.GlueModes = {}
+for i = 1, #Util.Fling.Names do Util.Fling.GlueModes[i] = true end
+Util.Fling.GlueModes[4] = false
+Util.Fling.GlueModes[7] = false
+-- true: the glue methods use PhysicsRepRootRef even when the "Use Physics Glue" switch is off (executor support is still checked)
+-- false: the switch is the master again and a glue method only glues while it is on
+Util.Fling.GlueIgnoresSwitch = true
+-- ref: a method number, a fling record (the Mode it started with), or nil (the currently selected method)
+Util.Fling.ModeGlue = function(ref)
+local mode = ref
+if type(ref) == "table" then mode = ref.Mode end
+if type(mode) ~= "number" then mode = Util.Fling.Method end
+return Util.Fling.GlueModes[mode] == true
+end
+-- executor support + the "Use Physics Glue" switch (ignoreswitch skips the switch), independent of the fling method
+Util.Fling.GlueAvailable = function(ignoreswitch)
+if not ignoreswitch and not Reanimate.UsePhysicsRepRootPart then return false end
 if Util.Fling.GlueState == nil then
 local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
 if not root then return true end
@@ -31357,6 +31375,10 @@ end
 end
 return Util.Fling.GlueState
 end
+Util.Fling.UseGlue = function(ref)
+if not Util.Fling.ModeGlue(ref) then return false end
+return Util.Fling.GlueAvailable(Util.Fling.GlueIgnoresSwitch)
+end
 Util.Fling.ReportStart = function(ft)
 if not Util.Fling.Debug then return end
 task.spawn(function()
@@ -31365,7 +31387,7 @@ local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootP
 local owned = root and root.ReceiveAge == 0
 Util.Notify(string.format(
 "fling start: method=%s glue=%s rootOwned=%s",
-tostring(ft.Mode), tostring(Util.Fling.UseGlue()), tostring(owned)
+tostring(ft.Mode), tostring(Util.Fling.UseGlue(ft)), tostring(owned)
 ))
 end)
 end)
@@ -35370,7 +35392,7 @@ local function UpdateTransforms(ReanimCharacter, RootPart, rootcf, rootvel, flin
 if flingtarget or not RootPart:IsGrounded() then
 if flingtarget then
 Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
-pcall(function() sethiddenproperty(RootPart, "PhysicsRepRootRef", Util.PredictionFlingPart(flingtarget.Target)) end)
+pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.ModeGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
 LOPT.refDirty = true
 else
 RootPart.CFrame = rootcf + Vector3.new(0, 0, math.random(0, 1) * 0.005)
@@ -40992,7 +41014,7 @@ flingtarget, flingcf = Util.Fling.Step(HatReanimator.FlingTargets, t, Util.Fling
 end
 if flingtarget then
 Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
-pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue() and Util.PredictionFlingPart(flingtarget.Target) or nil)
+pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
 HatReanimator.PDRequest(Humanoid, Enum.HumanoidStateType.Freefall)
 elseif #HatReanimator.FlingTargets == 0 then
 break
@@ -41493,7 +41515,7 @@ end
 end
 local blacklist = {}
 if flingtarget then
-local flingpart = Util.Fling.UseGlue() and Util.PredictionFlingPart(flingtarget.Target) or nil
+local flingpart = Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil
 if HatReanimator.FlingMethod == 1 then
 local biggest = nil
 local biggesthat = nil
@@ -43841,7 +43863,7 @@ flingtarget, flingcf = Util.Fling.Step(HairReanimator.FlingTargets, t, Util.Flin
 end
 if flingtarget then
 Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
-pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue() and Util.PredictionFlingPart(flingtarget.Target) or nil)
+pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
 HatReanimator.PDRequest(Humanoid, Enum.HumanoidStateType.Freefall)
 elseif #HairReanimator.FlingTargets == 0 then
 break
@@ -44318,7 +44340,7 @@ end
 end
 local blacklist = {}
 if flingtarget then
-local flingpart = Util.Fling.UseGlue() and Util.PredictionFlingPart(flingtarget.Target) or nil
+local flingpart = Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil
 if HairReanimator.FlingMethod == 1 then
 local biggest = nil
 local biggesthat = nil
@@ -46426,7 +46448,7 @@ flingtarget, flingcf = Util.Fling.Step(HatHairReanimator.FlingTargets, t, Util.F
 end
 if flingtarget then
 Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
-pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue() and Util.PredictionFlingPart(flingtarget.Target) or nil)
+pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
 HatReanimator.PDRequest(Humanoid, Enum.HumanoidStateType.Freefall)
 elseif #HatHairReanimator.FlingTargets == 0 then
 break
@@ -46903,7 +46925,7 @@ end
 end
 local blacklist = {}
 if flingtarget then
-local flingpart = Util.Fling.UseGlue() and Util.PredictionFlingPart(flingtarget.Target) or nil
+local flingpart = Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil
 if HatHairReanimator.FlingMethod == 1 then
 local biggest = nil
 local biggesthat = nil
@@ -48964,7 +48986,7 @@ flingtarget, flingcf = Util.Fling.Step(AccessoriesReanimator.FlingTargets, t, Ut
 end
 if flingtarget then
 Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
-pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue() and Util.PredictionFlingPart(flingtarget.Target) or nil)
+pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
 HatReanimator.PDRequest(Humanoid, Enum.HumanoidStateType.Freefall)
 elseif #AccessoriesReanimator.FlingTargets == 0 then
 break
@@ -49450,7 +49472,7 @@ end
 end
 local blacklist = {}
 if flingtarget then
-local flingpart = Util.Fling.UseGlue() and Util.PredictionFlingPart(flingtarget.Target) or nil
+local flingpart = Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil
 if AccessoriesReanimator.FlingMethod == 1 then
 local biggest = nil
 local biggesthat = nil
@@ -49792,7 +49814,7 @@ end
 local h = pick.Handle
 h.CanCollide, h.Massless = true, true
 Util.Fling.ApplyRoot(h, ft, flingcf)
-pcall(sethiddenproperty, h, "PhysicsRepRootRef", Util.Fling.UseGlue() and Util.PredictionFlingPart(ft.Target) or nil)
+pcall(sethiddenproperty, h, "PhysicsRepRootRef", Util.Fling.UseGlue(ft) and Util.PredictionFlingPart(ft.Target) or nil)
 ToolReanimator.FlingPick = pick
 return pick
 end
@@ -50292,7 +50314,7 @@ end
 local function SetRepRoot(c, part, now)
 local want = nil
 -- only a part that exists for everyone is a valid physics root: never the client-only reanimated rig, never our own handle, never something outside the workspace
-if typeof(part) == "Instance" and part:IsA("BasePart") and part ~= c.Handle and part:IsDescendantOf(workspace) and not (Reanimate.Character and part:IsDescendantOf(Reanimate.Character)) and Util.Fling.UseGlue() then want = part end
+if typeof(part) == "Instance" and part:IsA("BasePart") and part ~= c.Handle and part:IsDescendantOf(workspace) and not (Reanimate.Character and part:IsDescendantOf(Reanimate.Character)) and Util.Fling.GlueAvailable() then want = part end
 if c.RepRef ~= want or c.RepRefAt == nil or (want ~= nil and now - c.RepRefAt > 0.5) or now - c.RepRefAt > 2 then
 c.RepRef, c.RepRefAt = want, now
 pcall(sethiddenproperty, c.Handle, "PhysicsRepRootRef", want)
@@ -51072,7 +51094,7 @@ if ft then
 home = home or r.CFrame
 r.CanCollide = true
 Util.Fling.ApplyRoot(r, ft, flingcf)
-pcall(sethiddenproperty, r, "PhysicsRepRootRef", Util.Fling.UseGlue() and Util.PredictionFlingPart(ft.Target) or nil)
+pcall(sethiddenproperty, r, "PhysicsRepRootRef", Util.Fling.UseGlue(ft) and Util.PredictionFlingPart(ft.Target) or nil)
 Util.Fling.ApplyHumanoid(h, ft, 0)
 end
 end
@@ -53874,7 +53896,7 @@ local function update(rig, root, rootcf, rootvel, ft, fcf)
 if ft or not root:IsGrounded() then
 if ft then
 Util.Fling.ApplyRoot(root, ft, fcf)
-pcall(sethiddenproperty, root, "PhysicsRepRootRef", Util.Fling.UseGlue() and Util.PredictionFlingPart(ft.Target) or nil)
+pcall(sethiddenproperty, root, "PhysicsRepRootRef", Util.Fling.UseGlue(ft) and Util.PredictionFlingPart(ft.Target) or nil)
 refDirty = true
 else
 root.CFrame = rootcf + Vector3.new(0, 0, math.random(0, 1) * 0.005)
@@ -54286,10 +54308,16 @@ if Reanimate.LimbBlocked(ReanimMethods[SaveData.SelectedReanimator][1]) then
 SaveData.SelectedReanimator = 5
 Reanimate.UnanchoredReanimator.BlockNote()
 end
-local ReanimateMethodSelect = UI.CreateDropdown(MainPage, "Reanimator", ReanimMethodNames, SaveData.SelectedReanimator)
+local ReanimateMethodSelect
+do
+local sel, lbl = UI.CreateDropdown(MainPage, "Reanimator", ReanimMethodNames, SaveData.SelectedReanimator)
+ReanimateMethodSelect = sel
+Util.TutT.select, Util.TutT.dropdown, Util.TutT.methodNames = sel, lbl.Parent, ReanimMethodNames
+end
 local ReanimatorConfigTitle = UI.CreateText(MainPage, "-=+ " .. ReanimMethodNames[SaveData.SelectedReanimator] .. " Config +=-", 15, Enum.TextXAlignment.Center)
 local SelectedReanimator = ReanimMethods[SaveData.SelectedReanimator][1]
 local ReanimatorConfigCanvas = UI.CreateCanvas(MainPage)
+Util.TutT.cfgTitle, Util.TutT.cfgCanvas = ReanimatorConfigTitle, ReanimatorConfigCanvas
 local LastReanimSel = SaveData.SelectedReanimator
 ReanimateMethodSelect.Changed:Connect(function(value)
 local picked = ReanimMethods[value][1]
@@ -54321,6 +54349,8 @@ end
 UI.CreateText(MainPage, " ", 5, Enum.TextXAlignment.Center)
 local ReanimateText = UI.CreateText(MainPage, "Running: NONE", 15, Enum.TextXAlignment.Center)
 local ReanimateStartButton, ReanimateStartButtonText = UI.CreateButton(MainPage, "Reanimate", 20)
+Util.TutT.status, Util.TutT.statusLabel = ReanimateText, ReanimateText
+Util.TutT.start, Util.TutT.startText = ReanimateStartButton, ReanimateStartButtonText
 ReanimateStartButton.Activated:Connect(function()
 ReanimateStartButton.Interactable = false
 if Reanimate.Current then
@@ -54450,18 +54480,20 @@ ReanimateStartButtonText.Text = Reanimate.Current and "* Deanimate *" or "Reanim
 ReanimateStartButton.Interactable = true
 return Reanimate.Current == reanimator, "it was stopped while starting."
 end
-UI.CreateButton(MainPage, "Show Reanimate Hitboxes", 15).Activated:Connect(function()
+Util.TutT.hitboxes = UI.CreateButton(MainPage, "Show Reanimate Hitboxes", 15)
+Util.TutT.hitboxes.Activated:Connect(function()
 if not Reanimate.Character then return end
 ReanimateShowHitboxes()
 end)
-UI.CreateButton(MainPage, "Refresh Reanimate Character", 10).Activated:Connect(function()
+Util.TutT.refresh = UI.CreateButton(MainPage, "Refresh Reanimate Character", 10)
+Util.TutT.refresh.Activated:Connect(function()
 if not Reanimate.Character then return end
 Reanimate.CreateCharacter()
 end)
 end
 UI.CreateSeparator(MainPage)
 do
-UI.CreateText(MainPage, "Reanimate Character Settings", 15, Enum.TextXAlignment.Center)
+Util.TutT.charSettings = UI.CreateText(MainPage, "Reanimate Character Settings", 15, Enum.TextXAlignment.Center)
 UI.CreateSwitch(MainPage, "Infinite Jump", Reanimate.InfiniteJump).Changed:Connect(function(val)
 Reanimate.InfiniteJump = val
 SaveData.NoInfiniteJump = not val
@@ -72740,6 +72772,7 @@ end)
 return true
 end
 local Hub = newPage()
+Util.TutT.hub = Hub
 UI.CreateButton(Hub, "&lt; Back", 20).Activated:Connect(closePage)
 UI.CreateText(Hub, "<b>FEATURE CENTER</b>", 15, Enum.TextXAlignment.Center)
 UI.CreateText(Hub, "<font color=\"#AAAAAA\">Every setting, grouped by what it does.</font>", 10, Enum.TextXAlignment.Center)
@@ -73081,6 +73114,7 @@ table.insert(moves, {obj, page})
 end
 pcall(function() Util.Search.Titles[page] = c[2] end)
 local hubBtn = UI.CreateButton(Hub, c[2] .. " &gt;", 20)
+Util.TutT.cat[c[1]] = hubBtn
 hubBtn.Activated:Connect(function()
 openCat(page)
 end)
@@ -73101,8 +73135,9 @@ UI.CreateText(bugPage, "If you ever had bugs, please tell them in the discord se
 UI.CreateSeparator(bugPage)
 UI.CreateText(bugPage, "<font color=\"#AAAAAA\">Discord invite</font>", 10, CENTER)
 local inviteUrl = Util.DiscordInvite()
-UI.CreateText(bugPage, "<font color=\"#8EA1FF\"><b>" .. (inviteUrl or "Invite is not configured yet") .. "</b></font>", 15, CENTER)
+Util.TutT.bugInvite = UI.CreateText(bugPage, "<font color=\"#8EA1FF\"><b>" .. (inviteUrl or "Invite is not configured yet") .. "</b></font>", 15, CENTER)
 local copyBtn, copyLabel = UI.CreateButton(bugPage, "Copy Invite", 20)
+Util.TutT.bugCopy = copyBtn
 local copyT
 copyBtn.Activated:Connect(function()
 local ok, res = pcall(Util.OpenDiscord) -- copies the invite to the clipboard and shows a notification (the invite itself if the executor has no clipboard)
@@ -73114,8 +73149,9 @@ if copyLabel.Parent then copyLabel.Text = "Copy Invite" end
 end)
 end
 end)
-UI.CreateText(bugPage, "<font color=\"#AAAAAA\">Tap Copy Invite, then paste the link into your browser or Discord to join.</font>", 10, CENTER)
-UI.CreateButton(Hub, "I have a bug issue &gt;", 20).Activated:Connect(function()
+Util.TutT.bugHow = UI.CreateText(bugPage, "<font color=\"#AAAAAA\">Tap Copy Invite, then paste the link into your browser or Discord to join.</font>", 10, CENTER)
+Util.TutT.bugBtn = UI.CreateButton(Hub, "I have a bug issue &gt;", 20)
+Util.TutT.bugBtn.Activated:Connect(function()
 openCat(bugPage)
 end)
 UI.CreateText(Hub, "<font color=\"#AAAAAA\">Found a bug? Join the Discord server and tell us so we can fix it.</font>", 10, CENTER)
@@ -73151,6 +73187,7 @@ end,
 OpenHub = function() if #Stack == 0 then openPage(Hub) end end,
 }
 local fcBtn = UI.CreateButton(MainPage, "Feature Center &gt;", 20)
+Util.TutT.fcBtn = fcBtn
 fcBtn.Activated:Connect(function()
 if #Stack == 0 then openPage(Hub) end
 end)
@@ -74476,6 +74513,8 @@ Util.Shell = (function()
 			task.wait(0.3)
 		end
 	end)
+	S.NavItems, S.ToggleBtn = items, toggle -- [TUTORIAL]
+	S.Part = {all = all, people = people, player = player, lib = lib, catCard = catCard, main = main, qs = qs, short = short}
 	return S
 end)()
 
@@ -74704,6 +74743,838 @@ end
 
 end, function(e)
 warn("[NovolineUI] " .. tostring(e))
+end)
+-- [TUTORIAL] interactive GUI walkthrough: spotlight + glowing highlight + animated arrow that point at the REAL GUI instances (registered in Util.TutT / Util.Shell / Util.FC).
+-- Event driven: positions follow the target through AbsolutePosition / AbsoluteSize signals, one reused overlay, no Heartbeat / RenderStepped loop, everything disconnects on Exit.
+xpcall(function()
+local Shell, FX, T = Util.Shell, Util.FX, Util.TutT
+local FC = Util.FC or {Categories = function() return {} end, Depth = function() return 0 end, Open = function() end, Close = function() return false end, OpenHub = function() end, Page = function() end}
+if not (Shell and T and Shell.NavItems) then warn("[Tutorial] the GUI parts it points at were not found, tutorial disabled") return end
+T.cat = T.cat or {}
+local WHITE, ACC = Color3.new(1, 1, 1), Color3.fromHex("#8EA1FF")
+local CARD, CHIP, ON, INK, SUB = Color3.fromHex("#101012"), Color3.fromHex("#1D1D21"), Color3.fromHex("#F2F2F4"), Color3.fromHex("#121214"), Color3.fromHex("#A8A8B0")
+local FONT = "rbxasset://fonts/families/Montserrat.json"
+local BOLD, MED = Enum.FontWeight.Bold, Enum.FontWeight.Medium
+local ORDER = {"gui", "reanim", "fc", "music", "settings", "bug"}
+local TITLES = {gui = "GUI Navigation", reanim = "Learning How To Reanimate", fc = "Feature Center", music = "Music", settings = "Settings", bug = "Bug Support"}
+local MENU = {gui = "GUI Navigation", reanim = "Reanimation Tutorial", fc = "Feature Center", music = "Music", settings = "Settings", bug = "Bug Support"}
+local A = {open = false, mode = nil, ch = nil, steps = {}, i = 0, token = 0, session = 0, conns = {}, wconns = {}, tws = {}, menuFn = {}}
+local BUILD = {}
+local goStep, openMenu, startChapter, closeAll, place, queuePlace, prevStep, nextStep, skipSection, jumpBug, welcome
+
+-- ---------- helpers ----------
+local function ts()
+	local t = SaveData.Tutorial
+	if type(t) ~= "table" then t = {} SaveData.Tutorial = t end
+	if type(t.done) ~= "table" then t.done = {} end
+	if type(t.skipped) ~= "table" then t.skipped = {} end
+	return t
+end
+local function flush() pcall(function() if Util.SaveFlush then task.defer(Util.SaveFlush) end end) end
+local function say(m) pcall(Util.Notify, m) end
+local function new(class, parent, props)
+	local o = Util.Instance(class, parent)
+	for k, v in props do o[k] = v end
+	return o
+end
+local function tw(o, t, props, style)
+	local on = not FX.Settings or FX.Settings.Transitions ~= false
+	local tween = TweenService:Create(o, TweenInfo.new(on and t or 0, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props)
+	tween:Play()
+	return tween
+end
+local function esc(s) return (tostring(s or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")) end
+local function clean(s)
+	s = tostring(s or ""):gsub("<[^>]*>", "")
+	s = s:gsub("&gt;", ">"):gsub("&lt;", "<"):gsub("&amp;", "&"):gsub("%s+", " ")
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+local function firstText(c)
+	for _, d in ipairs(c:GetDescendants()) do
+		if d:IsA("TextLabel") or d:IsA("TextButton") then
+			local t = clean(d.Text)
+			if t ~= "" and t ~= "ON" and t ~= "OFF" then return t, d.Text end
+		end
+	end
+	return "", ""
+end
+local function isCtl(c) return c:FindFirstChildWhichIsA("TextButton", true) ~= nil end
+-- the first few real controls of a page / canvas, each with the grey description line the script itself shows under it
+local function rows(parent, maxN, skipFn)
+	local out = {}
+	if not parent then return out end
+	local list = {}
+	for _, c in ipairs(parent:GetChildren()) do
+		if c:IsA("GuiObject") and c.Visible then list[#list + 1] = c end
+	end
+	table.sort(list, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
+	for i, c in ipairs(list) do
+		if isCtl(c) then
+			local name = firstText(c)
+			if name ~= "" and not name:find("^< ?Back") and not name:find("^Back") and not name:find("^TUTORIAL") and not (skipFn and skipFn(name)) then
+				local desc
+				local d = list[i + 1]
+				if d and not isCtl(d) then
+					local t, raw = firstText(d)
+					if t ~= "" and (raw:find("AAAAAA", 1, true) or #t >= 30) then desc = t end
+				end
+				out[#out + 1] = {obj = c, name = (name:gsub("%s*>$", "")), desc = desc}
+				if #out >= maxN then break end
+			end
+		end
+	end
+	return out
+end
+local function shown(o)
+	if not o or not o.Parent then return false end
+	local p = o
+	while p and p ~= UIMainFrame do
+		if p:IsA("GuiObject") and not p.Visible then return false end
+		p = p.Parent
+	end
+	return p == UIMainFrame and o.AbsoluteSize.X > 2 and o.AbsoluteSize.Y > 2
+end
+local function scroller(o)
+	local p = o.Parent
+	while p and p ~= UIMainFrame do
+		if p:IsA("ScrollingFrame") then return p end
+		p = p.Parent
+	end
+end
+-- brings the target into the visible part of its scrolling page (measures the real movement, so UIScale / scaled pages stay correct)
+local function reveal(tg, my)
+	local sf = scroller(tg)
+	if not sf then return end
+	local est = 1
+	for _ = 1, 5 do
+		if my ~= A.token or not tg.Parent then return end
+		local tp, ts_, sp, ss = tg.AbsolutePosition, tg.AbsoluteSize, sf.AbsolutePosition, sf.AbsoluteSize
+		local top, bot = tp.Y - sp.Y, tp.Y + ts_.Y - sp.Y
+		local d
+		if ts_.Y > ss.Y * 0.76 then
+			if top >= 0 and top <= ss.Y * 0.25 then return end
+			d = top - ss.Y * 0.1
+		else
+			if top >= ss.Y * 0.12 and bot <= ss.Y * 0.88 then return end
+			d = (tp.Y + ts_.Y / 2) - (sp.Y + ss.Y / 2)
+		end
+		local old = sf.CanvasPosition.Y
+		sf.CanvasPosition = Vector2.new(sf.CanvasPosition.X, math.max(0, old + d / est))
+		task.wait(0.06)
+		local moved = tp.Y - tg.AbsolutePosition.Y
+		local applied = sf.CanvasPosition.Y - old
+		if math.abs(applied) < 0.5 or math.abs(moved) < 0.5 then return end
+		est = moved / applied
+		if est <= 0.05 then est = 1 end
+	end
+end
+
+-- ---------- navigation helpers (they drive the real GUI, never the reanimator) ----------
+local function ensureTab(name)
+	if not Shell.attached then return end
+	if not Shell.open or (name and Shell.current ~= name) then
+		Shell.Show(name or Shell.current)
+		task.wait(0.55)
+	end
+end
+local function fcMain(my)
+	ensureTab("Scripts")
+	local t0 = os.clock()
+	while my == A.token and os.clock() - t0 < 6 do
+		if FC.Depth() == 0 and MainPage.Visible and MainPage.Interactable then return true end
+		if FC.Depth() > 0 then FC.Close() end
+		task.wait(0.15)
+	end
+end
+-- key == nil: the Feature Center hub; otherwise the category / page with that key
+local function fcTo(key, my)
+	ensureTab("Scripts")
+	local t0 = os.clock()
+	while my == A.token and os.clock() - t0 < 6 do
+		local d = FC.Depth()
+		local pg = key and FC.Page(key)
+		if key == nil then
+			if d == 1 and T.hub and T.hub.Visible and T.hub.Interactable then return true end
+			if d == 0 then FC.OpenHub() elseif d >= 2 then FC.Close() end
+		else
+			if not pg then return false end
+			if d == 2 and pg.Visible and pg.Interactable then return true end
+			if d == 0 then FC.OpenHub() elseif d == 1 then FC.Open(key) elseif not (d == 2 and pg.Visible) then FC.Close() end
+		end
+		task.wait(0.15)
+	end
+	return false
+end
+
+-- ---------- overlay (built once, reused by every step) ----------
+local GLYPH = {above = "▼", below = "▲", left = "▶", right = "◀"}
+local BOB = {above = {0, 7}, below = {0, -7}, left = {7, 0}, right = {-7, 0}}
+local function setArrow(dir)
+	local U = A.U
+	if A.dir == dir then return end
+	A.dir = dir
+	U.glyph.Text = GLYPH[dir]
+	if A.bobT then A.bobT:Cancel() A.bobT = nil end
+	U.glyph.Position = UDim2.fromOffset(0, 0)
+	if FX.Settings and FX.Settings.Transitions == false then return end
+	local b = BOB[dir]
+	A.bobT = TweenService:Create(U.glyph, TweenInfo.new(0.45, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), {Position = UDim2.fromOffset(b[1], b[2])})
+	A.bobT:Play()
+end
+local function btn(parent, order, text, size, primary, fn)
+	local b = new("TextButton", parent, {LayoutOrder = order, Size = size, BackgroundColor3 = primary and ON or CHIP, BorderSizePixel = 0, AutoButtonColor = true, Text = text,
+		TextColor3 = primary and INK or WHITE, TextSize = 13, FontFace = Font.new(FONT, BOLD), TextWrapped = true, ZIndex = 10})
+	new("UICorner", b, {CornerRadius = UDim.new(0, 9)})
+	b.Activated:Connect(function()
+		pcall(FX.Click, "click")
+		if fn then task.spawn(fn) end
+	end)
+	return b
+end
+local function build()
+	if A.U then return A.U end
+	local U = {}
+	A.U = U
+	U.root = new("Frame", UIMainFrame, {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 900, Visible = false})
+	new("UICorner", U.root, {CornerRadius = UDim.new(0, 0)})
+	U.dim = {}
+	for i = 1, 4 do
+		local f = new("Frame", U.root, {BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 1})
+		new("UICorner", f, {CornerRadius = UDim.new(0, 0)})
+		U.dim[i] = f
+	end
+	U.halo = new("Frame", U.root, {BackgroundColor3 = ACC, BackgroundTransparency = 0.82, BorderSizePixel = 0, ZIndex = 2, Visible = false})
+	new("UICorner", U.halo, {CornerRadius = UDim.new(0, 12)})
+	U.glow = new("Frame", U.root, {BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 3, Visible = false})
+	new("UICorner", U.glow, {CornerRadius = UDim.new(0, 9)})
+	U.glowStroke = new("UIStroke", U.glow, {Color = ACC, Thickness = 2.5, Transparency = 0.05, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
+	U.arrow = new("Frame", U.root, {Size = UDim2.fromOffset(34, 34), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 6, Visible = false})
+	U.glyph = new("TextLabel", U.arrow, {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "▼", TextSize = 30, TextColor3 = ACC, FontFace = Font.new(FONT, BOLD), ZIndex = 6})
+	new("UIStroke", U.glyph, {Color = Color3.new(0, 0, 0), Thickness = 2})
+	U.panel = new("Frame", U.root, {BackgroundColor3 = CARD, BackgroundTransparency = 0.04, BorderSizePixel = 0, ZIndex = 8, Active = true, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.fromOffset(340, 0), Visible = false})
+	new("UICorner", U.panel, {CornerRadius = UDim.new(0, 14)})
+	new("UIStroke", U.panel, {Color = ACC, Transparency = 0.55, Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
+	new("UIPadding", U.panel, {PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12)})
+	new("UIListLayout", U.panel, {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder})
+	local function lbl(order, size, color, weight)
+		return new("TextLabel", U.panel, {LayoutOrder = order, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Text = "", RichText = true, TextWrapped = true,
+			TextSize = size, TextColor3 = color, FontFace = Font.new(FONT, weight), TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, ZIndex = 9})
+	end
+	U.head = lbl(1, 15, WHITE, BOLD)
+	U.sub = lbl(2, 11, SUB, MED)
+	U.barBG = new("Frame", U.panel, {LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 4), BackgroundColor3 = CHIP, BorderSizePixel = 0, ZIndex = 9})
+	new("UICorner", U.barBG, {CornerRadius = UDim.new(1, 0)})
+	U.fill = new("Frame", U.barBG, {Size = UDim2.fromScale(0, 1), BackgroundColor3 = ACC, BorderSizePixel = 0, ZIndex = 10})
+	new("UICorner", U.fill, {CornerRadius = UDim.new(1, 0)})
+	U.body = lbl(4, 14, WHITE, MED)
+	U.hint = lbl(5, 12, ACC, BOLD)
+	U.hint.Text = "The GUI is closed. Tap <b>▲ Menu</b> to open it."
+	U.hint.Visible = false
+	U.menu = new("ScrollingFrame", U.panel, {LayoutOrder = 6, Size = UDim2.new(1, 0, 0, 180), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y, Visible = false, ZIndex = 9})
+	new("UIListLayout", U.menu, {Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder})
+	new("UIPadding", U.menu, {PaddingRight = UDim.new(0, 6)})
+	local function row(order, h)
+		local r = new("Frame", U.panel, {LayoutOrder = order, Size = UDim2.new(1, 0, 0, h), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 9, Visible = false})
+		new("UIListLayout", r, {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, VerticalAlignment = Enum.VerticalAlignment.Center})
+		return r
+	end
+	U.choice, U.nav, U.extra = row(7, 36), row(8, 34), row(9, 28)
+	A.cfn = {}
+	U.c1 = btn(U.choice, 1, "", UDim2.new(0.5, -3, 1, 0), true, function() if A.cfn[1] then A.cfn[1]() end end)
+	U.c2 = btn(U.choice, 2, "", UDim2.new(0.5, -3, 1, 0), false, function() if A.cfn[2] then A.cfn[2]() end end)
+	U.back = btn(U.nav, 1, "BACK", UDim2.new(0.25, -4, 1, 0), false, function() prevStep() end)
+	U.nextB = btn(U.nav, 2, "NEXT", UDim2.new(0.25, -4, 1, 0), true, function() nextStep() end)
+	U.skip = btn(U.nav, 3, "SKIP", UDim2.new(0.25, -4, 1, 0), false, function() skipSection() end)
+	U.exit = btn(U.nav, 4, "EXIT", UDim2.new(0.25, -4, 1, 0), false, function() closeAll() end)
+	U.bugB = btn(U.extra, 1, "Having a Bug?", UDim2.new(0.5, -3, 1, 0), false, function() jumpBug() end)
+	U.secB = btn(U.extra, 2, "Sections", UDim2.new(0.5, -3, 1, 0), false, function() openMenu() end)
+	U.bugB.TextSize, U.secB.TextSize = 12, 12
+	-- menu rows (fixed set, relabelled each time the menu opens)
+	U.mrows, U.morder = {}, {"continue", "start", "restart"}
+	for _, id in ORDER do U.morder[#U.morder + 1] = "ch_" .. id end
+	for _, k in {"bug", "skip", "exit"} do U.morder[#U.morder + 1] = k end
+	for i, key in U.morder do
+		U.mrows[key] = btn(U.menu, i, "", UDim2.new(1, 0, 0, 32), false, function() local f = A.menuFn[key] if f then f() end end)
+	end
+	-- viewport / panel size changes re-place the highlight (events, no loop)
+	U.root:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() queuePlace() end)
+	U.panel:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() queuePlace() end)
+	return U
+end
+
+local function unfollow() for _, c in A.conns do c:Disconnect() end table.clear(A.conns) end
+local function unwatch() for _, c in A.wconns do c:Disconnect() end table.clear(A.wconns) end
+local function follow(tg)
+	unfollow()
+	A.target = tg
+	if not tg then return end
+	A.conns[1] = tg:GetPropertyChangedSignal("AbsolutePosition"):Connect(function() queuePlace() end)
+	A.conns[2] = tg:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() queuePlace() end)
+	A.conns[3] = tg.AncestryChanged:Connect(function() queuePlace() end)
+end
+function queuePlace()
+	if A.pq then return end
+	A.pq = true
+	task.defer(function()
+		A.pq = false
+		pcall(place, false)
+	end)
+end
+function place(animate)
+	local U = A.U
+	if not (U and A.open) then return end
+	local W, H = U.root.AbsoluteSize.X, U.root.AbsoluteSize.Y
+	if W < 40 or H < 40 then return end
+	local pw = math.min(340, W - 16)
+	if U.panel.Size.X.Offset ~= pw then U.panel.Size = UDim2.fromOffset(pw, 0) end
+	local ph = math.max(U.panel.AbsoluteSize.Y, 60)
+	local tg = A.target
+	local vis = tg ~= nil and shown(tg)
+	A.wasShown = vis
+	U.hint.Visible = tg ~= nil and not vis and A.mode == "step"
+	local dim, px, py = U.dim, 0, 0
+	local function set(o, props)
+		local old = A.tws[o]
+		if old then old:Cancel() A.tws[o] = nil end
+		if animate then
+			A.tws[o] = tw(o, 0.28, props, Enum.EasingStyle.Quint)
+		else
+			for k, v in props do o[k] = v end
+		end
+	end
+	if vis then
+		local p, s = tg.AbsolutePosition - U.root.AbsolutePosition, tg.AbsoluteSize
+		local pad = 5
+		local x1, y1 = math.max(0, p.X - pad), math.max(0, p.Y - pad)
+		local x2, y2 = math.min(W, p.X + s.X + pad), math.min(H, p.Y + s.Y + pad)
+		local cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+		set(dim[1], {Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(W, y1)})
+		set(dim[2], {Position = UDim2.fromOffset(0, y2), Size = UDim2.fromOffset(W, H - y2)})
+		set(dim[3], {Position = UDim2.fromOffset(0, y1), Size = UDim2.fromOffset(x1, y2 - y1)})
+		set(dim[4], {Position = UDim2.fromOffset(x2, y1), Size = UDim2.fromOffset(W - x2, y2 - y1)})
+		U.glow.Visible, U.halo.Visible = true, true
+		set(U.glow, {Position = UDim2.fromOffset(x1, y1), Size = UDim2.fromOffset(x2 - x1, y2 - y1)})
+		set(U.halo, {Position = UDim2.fromOffset(x1 - 3, y1 - 3), Size = UDim2.fromOffset(x2 - x1 + 6, y2 - y1 + 6)})
+		-- the panel takes the screen edge on the side away from the target
+		px = math.clamp(cx - pw / 2, 8, W - pw - 8)
+		local botY, topY = H - ph - 10, 10
+		local overB, overT = y2 + 6 > botY, y1 - 6 < topY + ph
+		local atBottom
+		if cy < H / 2 then atBottom = (not overB) or overT else atBottom = overT and not overB end
+		py = atBottom and botY or topY
+		-- the arrow takes the free side of the target
+		local cand = atBottom and {"above", "right", "left", "below"} or {"below", "right", "left", "above"}
+		local ax, ay, dir
+		for _, d in cand do
+			local x, y
+			if d == "above" then x, y = cx - 17, y1 - 40
+			elseif d == "below" then x, y = cx - 17, y2 + 6
+			elseif d == "left" then x, y = x1 - 40, cy - 17
+			else x, y = x2 + 6, cy - 17 end
+			local inScreen = (d ~= "above" or y >= 2) and (d ~= "below" or y + 34 <= H - 2) and (d ~= "left" or x >= 2) and (d ~= "right" or x + 34 <= W - 2)
+			x, y = math.clamp(x, 2, W - 36), math.clamp(y, 2, H - 36)
+			local hitsPanel = x + 34 > px and x < px + pw and y + 34 > py and y < py + ph
+			if inScreen and not hitsPanel then ax, ay, dir = x, y, d break end
+			if inScreen and not dir then ax, ay, dir = x, y, d end
+		end
+		if not dir then dir, ax, ay = "above", math.clamp(cx - 17, 2, W - 36), math.max(2, y1 - 40) end
+		U.arrow.Visible = true
+		set(U.arrow, {Position = UDim2.fromOffset(ax, ay)})
+		setArrow(dir)
+	else
+		set(dim[1], {Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(W, H)})
+		for k = 2, 4 do set(dim[k], {Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(0, 0)}) end
+		U.glow.Visible, U.halo.Visible, U.arrow.Visible = false, false, false
+		px, py = (W - pw) / 2, math.max(10, (H - ph) / 2)
+	end
+	set(U.panel, {Position = UDim2.fromOffset(px, py)})
+end
+
+local function startFx()
+	local U = A.U
+	if A.pulse or (FX.Settings and FX.Settings.Transitions == false) then return end
+	local ti = TweenInfo.new(0.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+	A.pulse = {TweenService:Create(U.halo, ti, {BackgroundTransparency = 0.6}), TweenService:Create(U.glowStroke, ti, {Thickness = 4.5, Transparency = 0.35})}
+	for _, t in A.pulse do t:Play() end
+end
+local function stopFx()
+	if A.pulse then for _, t in A.pulse do t:Cancel() end A.pulse = nil end
+	if A.bobT then A.bobT:Cancel() A.bobT = nil end
+	A.dir = nil
+end
+local function layout(mode)
+	local U = build()
+	local step = mode == "step"
+	U.sub.Visible = mode ~= "welcome"
+	U.barBG.Visible = step
+	U.nav.Visible, U.extra.Visible = step, step
+	U.menu.Visible = mode == "menu"
+	U.choice.Visible = mode == "welcome"
+	U.hint.Visible = false
+	for _, d in U.dim do d.Active = not step end
+	A.mode = mode
+end
+local function open()
+	local U = build()
+	if A.open then return end
+	A.open = true
+	A.session += 1
+	local mine = A.session
+	U.root.Visible, U.panel.Visible = true, true
+	for _, d in U.dim do
+		d.BackgroundTransparency = 1
+		tw(d, 0.3, {BackgroundTransparency = 0.5})
+	end
+	startFx()
+	-- one slow check (only while the tutorial is open): the target hid / reappeared because the GUI was closed, a page changed ...
+	task.spawn(function()
+		while A.open and A.session == mine do
+			task.wait(0.4)
+			if A.open and A.session == mine and A.target and shown(A.target) ~= A.wasShown then pcall(place, true) end
+		end
+	end)
+end
+function closeAll()
+	if not A.open then return end
+	A.open = false
+	A.mode = nil
+	A.token += 1
+	unfollow() unwatch() stopFx()
+	if A.selConn then A.selConn:Disconnect() A.selConn = nil end
+	A.target = nil
+	local U = A.U
+	for _, d in U.dim do tw(d, 0.2, {BackgroundTransparency = 1}) end
+	U.panel.Visible, U.glow.Visible, U.halo.Visible, U.arrow.Visible = false, false, false, false
+	local s = A.session
+	task.delay(0.25, function()
+		if not A.open and A.session == s then U.root.Visible = false end
+	end)
+	flush()
+end
+
+-- ---------- steps ----------
+local function stepTitle(st) return (st.n and ("STEP " .. st.n .. " — ") or "") .. st.title end
+function goStep(i)
+	local U = build()
+	local steps = A.steps
+	i = math.clamp(i, 1, #steps)
+	A.i = i
+	A.token += 1
+	local my = A.token
+	local st = steps[i]
+	unfollow() unwatch()
+	local t = ts()
+	t.ch, t.step = A.ch, i
+	layout("step")
+	local function body() return tostring(type(st.body) == "function" and st.body() or st.body or "") end
+	U.head.Text = esc(stepTitle(st))
+	U.sub.Text = esc(TITLES[A.ch]) .. "  •  " .. i .. " / " .. #steps
+	tw(U.fill, 0.3, {Size = UDim2.fromScale(i / #steps, 1)})
+	U.body.Text = st.loading or "…"
+	U.back.Interactable = i > 1
+	U.back.TextTransparency = i > 1 and 0 or 0.6
+	U.nextB.Text = i == #steps and "DONE" or "NEXT"
+	if st.choices then
+		U.choice.Visible = true
+		U.c1.Text, U.c2.Text = st.choices[1][1], st.choices[2][1]
+		A.cfn[1], A.cfn[2] = st.choices[1][2], st.choices[2][2]
+	else
+		U.choice.Visible = false
+	end
+	task.spawn(function()
+		if st.prep then pcall(st.prep, my) end
+		if my ~= A.token then return end
+		U.body.Text = body()
+		local function find()
+			if not st.target then return nil end
+			local ok, r = pcall(st.target)
+			return ok and r or nil
+		end
+		local tg = find()
+		local t0 = os.clock()
+		while st.target and (not tg or not shown(tg)) and os.clock() - t0 < 2.5 and my == A.token do
+			task.wait(0.1)
+			tg = find()
+		end
+		if my ~= A.token then return end
+		if tg and shown(tg) then reveal(tg, my) end
+		if my ~= A.token then return end
+		follow(tg)
+		for _, w in st.watch or {} do
+			if w[1] then
+				A.wconns[#A.wconns + 1] = w[1]:GetPropertyChangedSignal(w[2]):Connect(function()
+					if my == A.token then U.body.Text = body() end
+				end)
+			end
+		end
+		task.wait()
+		place(true)
+	end)
+end
+local function completeChapter(id)
+	local t = ts()
+	t.done[id], t.skipped[id] = true, nil
+	if t.ch == id then t.ch, t.step = nil, nil end
+	flush()
+end
+local function nextIncomplete(after)
+	local t = ts()
+	local from = (table.find(ORDER, after) or 0) + 1
+	for k = from, #ORDER do
+		if not t.done[ORDER[k]] then return ORDER[k] end
+	end
+end
+function prevStep() if A.mode == "step" and A.i > 1 then goStep(A.i - 1) end end
+function nextStep()
+	if A.mode ~= "step" then return end
+	if A.i < #A.steps then goStep(A.i + 1) return end
+	local id = A.ch
+	completeChapter(id)
+	local nx = A.tour and nextIncomplete(id)
+	if nx then startChapter(nx, 1, true) else openMenu("Section complete! Pick another section or exit.") end
+end
+function skipSection()
+	if A.mode ~= "step" then return end
+	local t = ts()
+	t.skipped[A.ch] = true
+	if t.ch == A.ch then t.ch, t.step = nil, nil end
+	openMenu("Section skipped. Pick another section, or exit any time.")
+end
+function startChapter(id, step, tour)
+	local okB, steps = pcall(BUILD[id])
+	if not okB or type(steps) ~= "table" or #steps == 0 then
+		warn("[Tutorial] could not build section " .. tostring(id) .. ": " .. tostring(steps))
+		say("The tutorial could not build the " .. tostring(TITLES[id]) .. " section.")
+		return
+	end
+	ts().intro = true
+	A.ch, A.steps, A.tour = id, steps, tour == true
+	if A.selConn then A.selConn:Disconnect() A.selConn = nil end
+	if id == "reanim" and T.select then
+		-- the settings steps follow whichever reanimator is selected
+		A.selConn = T.select.Changed:Connect(function()
+			task.delay(0.2, function()
+				if not (A.open and A.mode == "step" and A.ch == "reanim") then return end
+				local ok2, ns = pcall(BUILD.reanim)
+				if not ok2 or type(ns) ~= "table" then return end
+				local cur = A.steps[A.i]
+				local idx
+				for k, s in ns do if cur and s.id == cur.id then idx = k break end end
+				if not idx and cur and cur.grp == "cfg" then
+					for k, s in ns do if s.id == "cfg0" then idx = k break end end
+				end
+				A.steps = ns
+				if idx then
+					if cur.grp == "cfg" then goStep(idx) else A.i = idx end
+				end
+			end)
+		end)
+	end
+	open()
+	layout("step")
+	goStep(step or 1)
+end
+function jumpBug() startChapter("bug", 2, false) end
+
+-- ---------- menu + welcome ----------
+local function tutStart()
+	local t = ts()
+	for _, id in ORDER do
+		if not t.done[id] then startChapter(id, 1, true) return end
+	end
+	openMenu("You finished every section. Pick one to replay it.")
+end
+local function tutContinue()
+	local t = ts()
+	if t.ch and BUILD[t.ch] then startChapter(t.ch, tonumber(t.step) or 1, true) else tutStart() end
+end
+local function tutRestart()
+	local t = ts()
+	t.done, t.skipped, t.ch, t.step = {}, {}, nil, nil
+	startChapter(ORDER[1], 1, true)
+end
+local function setHeader(head, sub, body)
+	local U = A.U
+	U.head.Text, U.sub.Text, U.body.Text = head, sub, body
+end
+function openMenu(msg)
+	local U = build()
+	A.token += 1
+	unfollow() unwatch()
+	A.target = nil
+	if A.selConn then A.selConn:Disconnect() A.selConn = nil end
+	open()
+	layout("menu")
+	local t = ts()
+	local doneN = 0
+	for _, id in ORDER do if t.done[id] then doneN += 1 end end
+	setHeader("TUTORIAL", doneN .. " / " .. #ORDER .. " sections done", esc(msg or "Pick where to start. Nothing is locked: you can jump to any section and reopen this menu any time (Scripts tab, Tutorial button)."))
+	local hasResume = t.ch ~= nil and BUILD[t.ch] ~= nil
+	local R = U.mrows
+	R.continue.Visible = hasResume
+	R.continue.Text = "▶  Continue Tutorial  —  " .. (hasResume and MENU[t.ch] or "")
+	R.continue.BackgroundColor3, R.continue.TextColor3 = ON, INK
+	R.start.Text = "Start Tutorial"
+	R.restart.Text = "Restart Tutorial"
+	for _, id in ORDER do
+		local b = R["ch_" .. id]
+		b.Text = (t.done[id] and "✓  " or (t.skipped[id] and "↷  " or "○  ")) .. MENU[id]
+		b.TextXAlignment = Enum.TextXAlignment.Left
+	end
+	R.bug.Text = "Having a Bug?  (jump to the bug page)"
+	R.skip.Text = "Skip Tutorial"
+	R.exit.Text = "Exit Tutorial"
+	A.menuFn = {
+		continue = tutContinue, start = tutStart, restart = tutRestart, bug = jumpBug,
+		skip = function() ts().intro = true closeAll() end, exit = closeAll,
+	}
+	for _, id in ORDER do A.menuFn["ch_" .. id] = function() startChapter(id, 1, false) end end
+	local H = U.root.AbsoluteSize.Y
+	U.menu.Size = UDim2.new(1, 0, 0, math.clamp(H - 190, 90, 200))
+	task.wait()
+	place(true)
+end
+function welcome()
+	local U = build()
+	A.token += 1
+	A.target = nil
+	open()
+	layout("welcome")
+	setHeader("WELCOME TO NOOBY'S REANIMATION", "", "New here? Let me show you around! I'll guide you through the interface, explain the important features, and show you how to get started with reanimation.")
+	U.choice.Visible = true
+	U.c1.Text, U.c2.Text = "Start Tutorial", "Skip for Now"
+	A.cfn[1] = function() tutStart() end
+	A.cfn[2] = function() ts().intro = true closeAll() end
+	task.wait()
+	place(true)
+end
+
+-- ---------- section builders (every target is a real, existing GUI instance) ----------
+local function catInfo(key)
+	for _, c in ipairs(FC.Categories()) do
+		if c[1] == key then return c end
+	end
+end
+local function catSteps(key, nIn, out)
+	local c, btnC, pg = catInfo(key), T.cat[key], FC.Page(key)
+	if not (c and btnC and pg) then return end
+	out[#out + 1] = {id = "cat_" .. key, title = esc(c[2]):upper(), loading = "…", body = "Tap this button to open <b>" .. esc(c[2]) .. "</b>. Inside you will find: " .. esc(c[3]) .. ".",
+		prep = function(my) fcTo(nil, my) end, target = function() return btnC end}
+	if key == "reanim" then return end
+	for k, r in ipairs(rows(pg, nIn)) do
+		out[#out + 1] = {id = "cat_" .. key .. k, title = esc(c[2]):upper() .. " — " .. esc(r.name):upper():sub(1, 32), loading = "…",
+			body = "<b>" .. esc(r.name) .. "</b>\n" .. (r.desc and esc(r.desc) or "Tap it to change it. Switches show ON or OFF, and the grey text under a control says what it does."),
+			prep = function(my) fcTo(key, my) end, target = function() return r.obj end}
+	end
+end
+
+BUILD.gui = function()
+	local N, P, st = Shell.NavItems, Shell.Part or {}, {}
+	local function add(t) st[#st + 1] = t end
+	local function tab(name, title, body)
+		add({id = "tab_" .. name, title = title, body = body, prep = function() ensureTab(name) end, target = function() return N[name] and N[name].button end})
+	end
+	local function card(key, tabName, title, body)
+		if P[key] then add({id = "card_" .. key, title = title, body = body, prep = function() ensureTab(tabName) end, target = function() return P[key] end}) end
+	end
+	add({id = "toggle", title = "OPEN AND CLOSE THE GUI", body = "Tap this button to open or close the menu. You can do it any time.", target = function() return Shell.ToggleBtn end})
+	add({id = "dock", title = "THE TAB BAR", body = "These are the main pages of the script. Tap a tab to switch pages.", prep = function() ensureTab() end, target = function() local b = N.Home and N.Home.button return b and b.Parent end})
+	tab("Home", "HOME TAB", "Your start page: FPS, server info, what is playing and quick actions.")
+	tab("Commands", "COMMANDS TAB", "Find commands and flip quick toggles on or off.")
+	card("all", "Commands", "ALL COMMANDS", "Every command is in this list. Scroll to browse it.")
+	tab("Players", "PLAYERS TAB", "Shows everyone who is in your server.")
+	card("people", "Players", "EVERYONE LIST", "Tap a name to pick that player.")
+	tab("Music", "MUSIC TAB", "Play music and browse your song library. There is a full music section later.")
+	tab("Scripts", "SCRIPTS TAB — THE MAIN MENU", "This is the main menu. The Feature Center, reanimation and the classic settings live here.")
+	tab("Settings", "SETTINGS TAB", "Change how the GUI looks and behaves, like UI scale and sounds.")
+	tab("Plus", "PLUS TAB", "A page for extra tools.")
+	add({id = "search", title = "FIND FEATURES FAST", body = "Type a feature name here to search. Matching controls appear above this box.", prep = function() ensureTab() end,
+		target = function() local sb = Util.MenuSearch return sb and ((sb.Parent and sb.Parent:IsA("GuiObject")) and sb.Parent or sb) end})
+	add({id = "home", title = "GET BACK TO THE START", body = "Tap <b>Home</b> any time to return to the first page.", prep = function() ensureTab("Settings") end, target = function() return N.Home and N.Home.button end})
+	add({id = "close", title = "CLOSE THE GUI", body = "Tap this button again to close the GUI. Your settings stay as they are.", prep = function() ensureTab() end, target = function() return Shell.ToggleBtn end})
+	return st
+end
+
+BUILD.reanim = function()
+	local N, st = Shell.NavItems, {}
+	local function add(t) st[#st + 1] = t end
+	local names = T.methodNames or {}
+	local function cur() return names[T.select and T.select.Value or 1] or "your selected method" end
+	local function inReanim(my) fcTo("reanim", my) end
+	add({id = "r_tab", title = "FIRST: OPEN THE SCRIPTS TAB", body = "Reanimation lives in the Feature Center, inside the <b>Scripts</b> tab. Tap it.", prep = function() ensureTab("Scripts") end, target = function() return N.Scripts and N.Scripts.button end})
+	add({id = "r_fc", title = "THEN: OPEN THE FEATURE CENTER", body = "Tap <b>Feature Center &gt;</b>. It holds every setting, sorted by what it does.", prep = function(my) fcMain(my) end, target = function() return T.fcBtn end})
+	add({id = "r_cat", title = "THEN: REANIMATION & CHARACTER", body = "Tap <b>Reanimation &amp; Character &gt;</b>. Everything about reanimating is inside.", prep = function(my) fcTo(nil, my) end, target = function() return T.cat.reanim end})
+	add({id = "r1", n = 1, title = "FIND THE REANIMATOR", body = "This is where you choose which reanimation method you want to use.", prep = inReanim, target = function() return T.dropdown end})
+	local MDESC = {
+		["Limb Reanimator"] = "Moves your real limbs to copy a fake character. Many other methods are built on it.",
+		["Hats Reanimator"] = "Uses your hats as the body parts.",
+		["Tool Reanimation"] = "Uses tools as the body parts.",
+		["Ragdoll Reanimator"] = "A limb method with a floppy, ragdoll feel (it has a Stiffness setting).",
+		["Unanchored Reanimation"] = "Needs no tools, hats, reset or respawn.",
+		["Servo-Joint Reanimator"] = "A limb method where joints work like motors (strength, speed and limits can be set).",
+		["Hybrid Limb Reanimation"] = "A limb method that mixes joint types. You choose them in its settings.",
+		["Skeletal Retargeting Reanimation"] = "A limb method that fits animations to your body and can draw a skeleton.",
+		["Hair Reanimation"] = "Uses hair accessories as the body parts.",
+		["Hat Reanimation X Hair Reanimation"] = "Mixes hats and hair accessories.",
+		["Accessories Reanimation"] = "Uses your accessories as the body parts.",
+		["Kinematic Reanimation"] = "R6 only. Arms and legs bend like real elbows and knees.",
+		["Velocity-Interpolated Reanimation"] = "A limb method that smooths limb movement using speed.",
+		["Independent Joint Reanimation"] = "A limb method where each joint can be controlled on its own.",
+	}
+	local per = 3
+	local chunks = math.max(1, math.ceil(#names / per))
+	for c = 1, chunks do
+		local lines = {}
+		for k = (c - 1) * per + 1, math.min(#names, c * per) do
+			lines[#lines + 1] = "<b>" .. esc(names[k]) .. "</b>\n" .. esc(MDESC[names[k]] or "Another reanimation method. Open its settings to see what it offers.")
+		end
+		local tail = c == chunks and "\n\nTap the dropdown to pick one. If a method cannot start, the script tells you why." or ""
+		add({id = "r2_" .. c, n = 2, title = "THE METHODS (" .. c .. "/" .. chunks .. ")", body = table.concat(lines, "\n\n") .. tail, prep = inReanim, target = function() return T.dropdown end})
+	end
+	-- STEP 3: follows the selected method (rebuilt when the dropdown changes)
+	add({id = "cfg0", grp = "cfg", n = 3, title = "REANIMATOR SETTINGS", prep = inReanim, target = function() return T.cfgTitle end,
+		body = function() return "This section contains the settings for your selected reanimation method: <b>" .. esc(cur()) .. "</b>.\nEach method has its own settings, so this list changes when you pick another method." end})
+	for k, r in ipairs(rows(T.cfgCanvas, 4, function(name) return name:lower():find("fling", 1, true) end)) do
+		add({id = "cfg" .. k, grp = "cfg", n = 3, title = "SETTING — " .. esc(r.name):upper():sub(1, 30), prep = inReanim, target = function() return r.obj end,
+			body = "<b>" .. esc(r.name) .. "</b>\n" .. (r.desc and esc(r.desc) or ("A setting of " .. esc(cur()) .. ". Set it before you press Reanimate."))})
+	end
+	add({id = "r4", n = 4, title = "STARTING REANIMATION", prep = inReanim, target = function() return T.start end, watch = {{T.startText, "Text"}},
+		body = function() return "When you're ready, press <b>Reanimate</b> to start your selected reanimation method.\nThe button says <b>Starting...</b> while it loads, or <b>Waiting for maps...</b> if the script is still downloading something. Press it yourself: the tutorial never starts reanimation for you.\n<font color=\"#8EA1FF\">Button now: " .. esc(T.startText and T.startText.Text or "") .. "</font>" end})
+	add({id = "r5", n = 5, title = "UNDERSTANDING THE STATUS", prep = inReanim, target = function() return T.status end, watch = {{T.statusLabel, "Text"}},
+		body = function() return "This line shows what is happening:\n• <b>Running: NONE</b> — nothing is active.\n• <b>Running: [name]</b> — that method is on (like Running: Limbs).\n• <b>Starting...</b> / <b>Stopping...</b> — shown on the button while it turns on or off.\n<font color=\"#8EA1FF\">Right now: " .. esc(T.statusLabel and T.statusLabel.Text or "") .. "</font>" end})
+	add({id = "r6", n = 6, title = "STOPPING REANIMATION", prep = inReanim, target = function() return T.start end, watch = {{T.startText, "Text"}},
+		body = function()
+			local on = T.startText and T.startText.Text:find("Deanimate", 1, true)
+			return (on and "Reanimation is active. Press this button to stop your current reanimation." or "When a reanimation is running, this same button changes to <b>* Deanimate *</b>. Press it to stop your current reanimation.")
+				.. "\nThe button label changes with the state: <b>Reanimate</b> when off, <b>* Deanimate *</b> when on. The tutorial never stops it for you."
+		end})
+	add({id = "r7a", n = 7, title = "SHOW REANIMATE HITBOXES", prep = inReanim, target = function() return T.hitboxes end, body = "Shows the hitboxes of your reanimated character. It needs a reanimation to be running."})
+	add({id = "r7b", n = 7, title = "REFRESH REANIMATE CHARACTER", prep = inReanim, target = function() return T.hitboxes and T.refresh end, body = "Rebuilds the reanimated character if something looks wrong. It needs a reanimation to be running."})
+	add({id = "r7c", n = 7, title = "REANIMATE CHARACTER SETTINGS", prep = inReanim, target = function() return T.charSettings and T.charSettings.Parent end,
+		body = function()
+			local names2, list = {}, T.charSettings and T.charSettings.Parent and T.charSettings.Parent.Parent
+			if list then
+				local sorted = {}
+				for _, c in ipairs(list:GetChildren()) do if c:IsA("GuiObject") and c.Visible then sorted[#sorted + 1] = c end end
+				table.sort(sorted, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
+				local start = table.find(sorted, T.charSettings.Parent)
+				for k = (start or 0) + 1, math.min(#sorted, (start or 0) + 6) do
+					if isCtl(sorted[k]) then local nm = firstText(sorted[k]) if nm ~= "" then names2[#names2 + 1] = esc(nm) end end
+				end
+			end
+			return "Switches for how your reanimated character moves and how the camera follows it" .. (#names2 > 0 and (":\n• " .. table.concat(names2, "\n• ")) or ".") .. "\nTap a switch to turn it ON or OFF."
+		end})
+	local function done() completeChapter("reanim") end
+	add({id = "r8", n = 8, title = "REANIMATION FINISHED", body = "Great! You now understand the basic reanimation process.",
+		choices = {
+			{"Explore More Features", function() done() local nx = nextIncomplete("reanim") if nx then startChapter(nx, 1, true) else openMenu("Pick a section to explore.") end end},
+			{"Return to Main Menu", function() done() closeAll() pcall(function() if Shell.attached then Shell.Show("Home") end end) end},
+		}})
+	return st
+end
+
+BUILD.fc = function()
+	local N, st = Shell.NavItems, {}
+	local function add(t) st[#st + 1] = t end
+	add({id = "f_tab", title = "THE FEATURE CENTER IS IN SCRIPTS", body = "Open the <b>Scripts</b> tab. Your main menu is there.", prep = function() ensureTab("Scripts") end, target = function() return N.Scripts and N.Scripts.button end})
+	add({id = "f_btn", title = "OPEN THE FEATURE CENTER", body = "Tap <b>Feature Center &gt;</b>. Every setting is grouped by what it does.", prep = function(my) fcMain(my) end, target = function() return T.fcBtn end})
+	for _, c in ipairs(FC.Categories()) do if c[1] ~= "fling" then catSteps(c[1], 2, st) end end
+	-- extra panels that sit in the hub (Animation Studio, Live Player Log ...): read from the real hub buttons
+	local isCat = {}
+	for _, c in ipairs(FC.Categories()) do isCat[clean(c[2]) .. " >"] = true end
+	local extras = rows(T.hub, 8, function(name) return isCat[name .. " >"] or isCat[name] or name:lower():find("bug issue", 1, true) end)
+	for k, r in ipairs(extras) do
+		add({id = "f_x" .. k, title = "MORE: " .. esc(r.name):upper():sub(1, 30), body = esc(r.desc or "Opens its own panel."), prep = function(my) fcTo(nil, my) end, target = function() return r.obj end})
+	end
+	return st
+end
+
+BUILD.music = function()
+	local N, P, st = Shell.NavItems, Shell.Part or {}, {}
+	local function add(t) st[#st + 1] = t end
+	add({id = "m_tab", title = "MUSIC TAB", body = "Tap here to open the music page.", prep = function() ensureTab("Music") end, target = function() return N.Music and N.Music.button end})
+	if P.player then add({id = "m_player", title = "NOW PLAYING", body = "The song that is playing, with play / pause, next, seek and volume controls.", prep = function() ensureTab("Music") end, target = function() return P.player end}) end
+	if P.lib then add({id = "m_lib", title = "YOUR LIBRARY", body = "Your songs. Tap one to play it.", prep = function() ensureTab("Music") end, target = function() return P.lib end}) end
+	catSteps("music", 3, st)
+	return st
+end
+
+BUILD.settings = function()
+	local N, P, st = Shell.NavItems, Shell.Part or {}, {}
+	local function add(t) st[#st + 1] = t end
+	local function card(key, title, body)
+		if P[key] then add({id = "s_" .. key, title = title, body = body, prep = function() ensureTab("Settings") end, target = function() return P[key] end}) end
+	end
+	add({id = "s_tab", title = "SETTINGS TAB", body = "Tap here to change how the GUI looks and behaves.", prep = function() ensureTab("Settings") end, target = function() return N.Settings and N.Settings.button end})
+	card("catCard", "CATEGORIES", "Pick a group of settings here.")
+	card("main", "THE SETTINGS", "The options of the group you picked appear here. <b>General</b> has UI scale, Transitions, Blur, Mute UI sounds and Start page.")
+	card("qs", "QUICK SETTINGS", "Tap a tile to flip that setting ON or OFF.")
+	card("short", "SHORTCUTS", "Key shortcuts you can use.")
+	catSteps("perf", 1, st)
+	catSteps("visual", 1, st)
+	return st
+end
+
+BUILD.bug = function()
+	return {
+		{id = "b1", title = "HAVING A BUG?", body = "Having trouble with something? Open this section to find out how to report a bug.", prep = function(my) fcTo(nil, my) end, target = function() return T.bugBtn end},
+		{id = "b2", title = "THE SUPPORT SERVER", body = "This is the Discord invite for the support server. Tell us about bugs there so they can be fixed for everyone.", prep = function(my) fcTo("bugreport", my) end,
+			target = function() return T.bugInvite and T.bugInvite.Parent end},
+		{id = "b3", title = "COPY THE INVITE", body = "Press <b>Copy Invite</b>, then paste the link into your browser or Discord to join the support server.", prep = function(my) fcTo("bugreport", my) end, target = function() return T.bugCopy end},
+		{id = "b4", title = "HOW TO JOIN", body = "These lines explain it: tap Copy Invite, then paste the link into your browser or Discord.", prep = function(my) fcTo("bugreport", my) end, target = function() return T.bugHow and T.bugHow.Parent end},
+	}
+end
+
+-- ---------- permanent access ----------
+local Tut = {Menu = function() task.spawn(openMenu) end, Start = function() task.spawn(tutStart) end, Continue = function() task.spawn(tutContinue) end, Restart = function() task.spawn(tutRestart) end,
+	Skip = function() ts().intro = true closeAll() end, Exit = closeAll, Bug = function() task.spawn(jumpBug) end, Welcome = function() task.spawn(welcome) end}
+Util.Tutorial = Tut
+pcall(function()
+	local fcCont = T.fcBtn and T.fcBtn.Parent
+	local b = UI.CreateButton(MainPage, "Tutorial &gt;", 20)
+	b.Activated:Connect(Tut.Menu)
+	local d = UI.CreateText(MainPage, "<font color=\"#AAAAAA\">A guided tour of the whole script, with arrows on the real buttons. Includes how to reanimate.</font>", 10, Enum.TextXAlignment.Center)
+	if fcCont then
+		local base = fcCont.LayoutOrder
+		for _, k in ipairs(MainPage:GetChildren()) do
+			if k:IsA("GuiObject") and k ~= b.Parent and k ~= d.Parent and k.LayoutOrder > base then k.LayoutOrder += 2 end
+		end
+		b.Parent.LayoutOrder, d.Parent.LayoutOrder = base + 1, base + 2
+	end
+end)
+pcall(function()
+	local hub = T.hub
+	if not hub then return end
+	local b = UI.CreateButton(hub, "TUTORIAL &gt;", 20)
+	b.Activated:Connect(Tut.Menu)
+	local d = UI.CreateText(hub, "<font color=\"#AAAAAA\">A guided tour of the GUI. Also teaches how to reanimate and where to report bugs.</font>", 10, Enum.TextXAlignment.Center)
+	local minO = math.huge
+	for _, cb in T.cat do if cb.Parent then minO = math.min(minO, cb.Parent.LayoutOrder) end end
+	if minO < math.huge then
+		for _, k in ipairs(hub:GetChildren()) do
+			if k:IsA("GuiObject") and k ~= b.Parent and k ~= d.Parent and k.LayoutOrder >= minO then k.LayoutOrder += 2 end
+		end
+		b.Parent.LayoutOrder, d.Parent.LayoutOrder = minO, minO + 1
+	end
+end)
+
+-- first run: welcome card once the intro is over and the GUI is open (remembered in SaveData.Tutorial.intro, never forced)
+task.spawn(function()
+	while not ts().intro do
+		task.wait(1)
+		local intro = false
+		pcall(function() intro = (CracktroFrame.Visible or (Util.FX and Util.FX.IntroActive)) and true or false end)
+		local guiUp = Shell.attached or (UIMainWindow and UIMainWindow.Visible)
+		if not intro and guiUp and not A.open then
+			task.wait(1.2)
+			if not ts().intro and not A.open then welcome() end
+			break
+		end
+	end
+end)
+end, function(e)
+warn("[Tutorial] " .. tostring(e))
 end)
 UI.CreateText(MarketPage, "welcome to <b>the user generated content marketplace thing</b>", 15, Enum.TextXAlignment.Center)
 UI.CreateText(MarketPage, "this where you download ur movesets and dances made by actual people and totally not ai", 15, Enum.TextXAlignment.Center)
