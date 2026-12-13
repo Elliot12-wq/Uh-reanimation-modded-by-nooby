@@ -13496,14 +13496,32 @@ ButtonText.TextWrapped = true
 ButtonText.TextSize = size
 RegisterTextLabel(ButtonText)
 Stylize(Button)
+local lastCT, lastTS, lastFont, lastX
 local function update()
 local x = parent.AbsoluteSize.X
-local size = Util.TextSize(ButtonText.ContentText, ButtonText.TextSize, ButtonText.Font, Vector2.new(x - margin * 2, math.huge))
+local ct, ts, fnt = ButtonText.ContentText, ButtonText.TextSize, ButtonText.Font
+if ct == lastCT and ts == lastTS and fnt == lastFont and x == lastX then return end
+lastCT, lastTS, lastFont, lastX = ct, ts, fnt, x
+local size = Util.TextSize(ct, ts, fnt, Vector2.new(x - margin * 2, math.huge))
 Container.Size = UDim2.new(1, 0, 0, size.Y + margin * 2)
 end
 ButtonText.Text = text
 update()
-ButtonText.Changed:Connect(update)
+-- [UIPERF] same coalescing as UI.CreateText: layout-neutral props never re-measure, width changes during page transitions are measured once after they settle
+ButtonText.Changed:Connect(function(prop)
+if Util.TextSkipProps[prop] then return end
+if prop == "AbsoluteSize" then
+local px = parent.AbsoluteSize.X
+if px == lastX then return end
+if (lastX or 0) < 40 and px >= 40 then update() return end
+Util.TextSettle(update)
+return
+end
+update()
+end)
+ButtonText.Destroying:Once(function()
+Util.TextCancel(update)
+end)
 pcall(function()
 if text == "&lt; Back" then
 Util.BackBtns = Util.BackBtns or setmetatable({}, {__mode = "k"})
@@ -13544,14 +13562,32 @@ ButtonText.TextYAlignment = Enum.TextYAlignment.Center
 ButtonText.TextWrapped = true
 ButtonText.TextSize = 20
 RegisterTextLabel(ButtonText)
+local lastCT, lastTS, lastFont, lastX
 local function update()
 local x = parent.AbsoluteSize.X
-local size = Util.TextSize(ButtonText.ContentText, ButtonText.TextSize, ButtonText.Font, Vector2.new(x - margin * 3 - switchsize, math.huge))
+local ct, ts, fnt = ButtonText.ContentText, ButtonText.TextSize, ButtonText.Font
+if ct == lastCT and ts == lastTS and fnt == lastFont and x == lastX then return end
+lastCT, lastTS, lastFont, lastX = ct, ts, fnt, x
+local size = Util.TextSize(ct, ts, fnt, Vector2.new(x - margin * 3 - switchsize, math.huge))
 Container.Size = UDim2.new(1, 0, 0, math.max(35, size.Y))
 end
 ButtonText.Text = text
 update()
-ButtonText.Changed:Connect(update)
+-- [UIPERF] see UI.CreateButton
+ButtonText.Changed:Connect(function(prop)
+if Util.TextSkipProps[prop] then return end
+if prop == "AbsoluteSize" then
+local px = parent.AbsoluteSize.X
+if px == lastX then return end
+if (lastX or 0) < 40 and px >= 40 then update() return end
+Util.TextSettle(update)
+return
+end
+update()
+end)
+ButtonText.Destroying:Once(function()
+Util.TextCancel(update)
+end)
 local Switch = Util.Instance("Frame", Container)
 Switch.AnchorPoint = Vector2.new(1, 0.5)
 Switch.Position = UDim2.new(1, -margin, 0.5, 0)
@@ -13651,8 +13687,11 @@ Stylize(Box, {
 Depthed = true,
 })
 pcall(Util.FX.EnhanceField, Box, BoxText)
+local lastT, lastTS, lastFont, lastX, lastPX = nil, nil, nil, nil, 0
 local function update()
-local x = parent.AbsoluteSize.X
+local px = parent.AbsoluteSize.X
+lastPX = px
+local x = px
 if not BoxText.TextWrapped then
 x = math.huge
 end
@@ -13660,13 +13699,30 @@ local t = BoxText.Text
 if t:len() == 0 then
 t = BoxText.PlaceholderText
 end
-local size = Util.TextSize(t, BoxText.TextSize, BoxText.Font, Vector2.new(x - margin * 2, math.huge))
+local ts, fnt = BoxText.TextSize, BoxText.Font
+if t == lastT and ts == lastTS and fnt == lastFont and x == lastX then return end
+lastT, lastTS, lastFont, lastX = t, ts, fnt, x
+local size = Util.TextSize(t, ts, fnt, Vector2.new(x - margin * 2, math.huge))
 Container.Size = UDim2.new(1, 0, 0, size.Y + margin * 2 + 2)
 end
 BoxText.Text = text
 BoxText.PlaceholderText = placeholder
 update()
-BoxText.Changed:Connect(update)
+-- [UIPERF] caret / selection / bounds changes while typing never re-measure; width changes are coalesced (see UI.CreateText)
+BoxText.Changed:Connect(function(prop)
+if Util.TextSkipProps[prop] or prop == "CursorPosition" or prop == "SelectionStart" then return end
+if prop == "AbsoluteSize" then
+local px = parent.AbsoluteSize.X
+if px == lastPX then return end
+if lastPX < 40 and px >= 40 then update() return end
+Util.TextSettle(update)
+return
+end
+update()
+end)
+BoxText.Destroying:Once(function()
+Util.TextCancel(update)
+end)
 return BoxText
 end
 function UI.CreateSlider(parent, text, value, min, max, step)
@@ -13807,26 +13863,20 @@ Select.Value = val
 end
 local dragref = nil
 local start = nil
-local function begin(input)
-if input.UserInputState ~= Enum.UserInputState.Begin then return end
-if dragref and dragref ~= input and dragref.UserInputState ~= Enum.UserInputState.End and dragref.UserInputState ~= Enum.UserInputState.Cancel then return end
-local ty = input.UserInputType
-if ty == Enum.UserInputType.MouseButton1 then
-dragref, start = input, nil
-ondrag(input.Position.X)
-elseif ty == Enum.UserInputType.Touch then
-dragref, start = input, input.Position
+-- [UIPERF] the global InputChanged / InputEnded listeners now exist only while this slider is being dragged (they used to run on every mouse move, for every slider, all the time)
+local cChanged, cEnded
+local function release()
+dragref, start = nil, nil
+if cChanged then cChanged:Disconnect() cChanged = nil end
+if cEnded then cEnded:Disconnect() cEnded = nil end
 end
-end
-SliderC.InputBegan:Connect(begin)
-SliderB.InputBegan:Connect(begin)
-local cChanged = UserInputService.InputChanged:Connect(function(input)
+local function onmove(input)
 if not dragref then return end
 local ty = input.UserInputType
 if ty == Enum.UserInputType.MouseMovement then
 if dragref.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
 if dragref.UserInputState == Enum.UserInputState.End or not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
-dragref, start = nil, nil
+release()
 return
 end
 ondrag(input.Position.X)
@@ -13836,22 +13886,38 @@ local delta = input.Position - start
 if delta.Magnitude <= 10 then return end
 start = nil
 if math.abs(delta.X) < math.abs(delta.Y) then
-dragref = nil
+release()
 return
 end
 end
 ondrag(input.Position.X)
 end
-end)
-local cEnded = UserInputService.InputEnded:Connect(function(input)
+end
+local function onend(input)
 if dragref ~= input then return end
 ondrag(input.Position.X)
-dragref, start = nil, nil
-end)
-Container.Destroying:Once(function()
-cChanged:Disconnect()
-cEnded:Disconnect()
-end)
+release()
+end
+local function attach()
+if not cChanged then cChanged = UserInputService.InputChanged:Connect(onmove) end
+if not cEnded then cEnded = UserInputService.InputEnded:Connect(onend) end
+end
+local function begin(input)
+if input.UserInputState ~= Enum.UserInputState.Begin then return end
+if dragref and dragref ~= input and dragref.UserInputState ~= Enum.UserInputState.End and dragref.UserInputState ~= Enum.UserInputState.Cancel then return end
+local ty = input.UserInputType
+if ty == Enum.UserInputType.MouseButton1 then
+dragref, start = input, nil
+attach()
+ondrag(input.Position.X)
+elseif ty == Enum.UserInputType.Touch then
+dragref, start = input, input.Position
+attach()
+end
+end
+SliderC.InputBegan:Connect(begin)
+SliderB.InputBegan:Connect(begin)
+Container.Destroying:Once(release)
 return Select
 end
 function UI.CreateDropdown(parent, text, array, value)
@@ -13901,18 +13967,38 @@ DropdownText.TextSize = 15
 RegisterTextLabel(DropdownText)
 Stylize(Dropdown)
 pcall(Util.FX.EnhanceLite, Dropdown)
+local lastC1, lastS1, lastF1, lastC2, lastS2, lastF2, lastX
 local function update()
 local x = parent.AbsoluteSize.X
-local size1 = Util.TextSize(Text.ContentText, Text.TextSize, Text.Font, Vector2.new(x - margin * 2, math.huge))
-local size2 = Util.TextSize(DropdownText.ContentText, DropdownText.TextSize, DropdownText.Font, Vector2.new(x * 0.8 - margin * 2, math.huge))
+local c1, s1, f1 = Text.ContentText, Text.TextSize, Text.Font
+local c2, s2, f2 = DropdownText.ContentText, DropdownText.TextSize, DropdownText.Font
+if c1 == lastC1 and s1 == lastS1 and f1 == lastF1 and c2 == lastC2 and s2 == lastS2 and f2 == lastF2 and x == lastX then return end
+lastC1, lastS1, lastF1, lastC2, lastS2, lastF2, lastX = c1, s1, f1, c2, s2, f2, x
+local size1 = Util.TextSize(c1, s1, f1, Vector2.new(x - margin * 2, math.huge))
+local size2 = Util.TextSize(c2, s2, f2, Vector2.new(x * 0.8 - margin * 2, math.huge))
 Container.Size = UDim2.new(1, 0, 0, math.max(35, size1.Y, size2.Y + margin * 2))
 Dropdown.Size = UDim2.new(0, math.max(60, size2.X + margin * 2 + 2), 0, math.max(25, size2.Y + margin * 2))
 end
 Text.Text = text
 DropdownText.Text = array[value]
 update()
-Text.Changed:Connect(update)
-DropdownText.Changed:Connect(update)
+-- [UIPERF] see UI.CreateButton
+local function onLabelChanged(prop)
+if Util.TextSkipProps[prop] then return end
+if prop == "AbsoluteSize" then
+local px = parent.AbsoluteSize.X
+if px == lastX then return end
+if (lastX or 0) < 40 and px >= 40 then update() return end
+Util.TextSettle(update)
+return
+end
+update()
+end
+Text.Changed:Connect(onLabelChanged)
+DropdownText.Changed:Connect(onLabelChanged)
+Text.Destroying:Once(function()
+Util.TextCancel(update)
+end)
 local Select = Util.Instance("IntValue")
 Select.Value = value
 Select.Changed:Connect(function()
@@ -14329,7 +14415,12 @@ Frame.Visible = true
 Frame.ZIndex = 0
 Frame.ClipsDescendants = true
 local ilD = {}
+local ilHidden = 0
 Util.AddDecoStep(function(t)
+if not Frame.Visible then
+ilHidden = ilHidden + 1
+if ilHidden % 20 ~= 0 then return end
+end
 local bc, bg = GetUIColor(t), GetUIBGColor(t)
 if Util.Dirty(ilD, "b", bc) then Frame.BorderColor3 = bc end
 if Util.Dirty(ilD, "g", bg) then Frame.BackgroundColor3 = bg end
@@ -31381,7 +31472,7 @@ Util.Fling.Descriptions = {
 "instant fling: saves your position, snaps your root + limbs onto the target's live position every frame for 0.90 seconds with 1e36 velocity + spin, reverting your own CFrame each frame",
 "overflow fling: instantly applies a finite 1 decillion (1e33) velocity and angular impulse across all axes with independent per-axis alternation, aperiodic drift and rapid spin; hard-capped at 1e36, no NaN, no infinity",
 "PRoot fling: welds your HumanoidRootPart onto the target's HumanoidRootPart (locked to them every frame) and dumps huge linear + angular power into them for exactly 1 second, then your character snaps back to its normal reanimated position",
-"kill fling: fuses your HumanoidRootPart directly onto the target's HumanoidRootPart (zero offset, no jitter) and floods your whole assembly with 1e36 (Util.Fling.KillPower) linear and angular velocity — constant downward Y, X/Z and spin alternating at 480 Hz — so astronomically extreme that the target is driven straight under the map and killed instead of sent flying",
+"kill fling: fuses your HumanoidRootPart onto the target's HumanoidRootPart (zero offset) and clips every other limb onto that target's matching named part, then floods your whole assembly with 1e36 (Util.Fling.KillPower) linear and angular velocity — dominant constant downward Y, light 10% X/Z, full spin, all alternating at 480 Hz — so the kill vector isn't diluted by sideways thrash and the target is driven straight under the map and killed instead of sent flying",
 "under void fling: attaches your HumanoidRootPart to the target's HumanoidRootPart (zero offset, re-fetched every frame) and floods every limb with the same proven magnitude Kill Fling uses, purely downward with no spin, plus a small alternating X/Z component that breaks solver equilibrium — smashes the target straight down through the floor and under the void with no lateral launch and no risk of bouncing back upward",
 "sky fling: attaches your HumanoidRootPart to the target's HumanoidRootPart (zero offset, re-fetched every frame) and floods every limb with the same proven magnitude Kill Fling uses, purely upward with no spin and no lateral component at all — launches the target straight up, overwhelming gravity entirely and sending them flying far above the map with zero sideways drift",
 }
@@ -31429,6 +31520,21 @@ return target
 end
 end
 return nil
+end
+-- Resolves the live CFrame one of our own body parts should clip into: the victim's
+-- same-named part (Torso-on-Torso, Head-on-Head, "Left Arm"-on-"Left Arm", etc.) when the
+-- victim is a full character Model, instead of collapsing our whole skeleton onto their
+-- single HumanoidRootPart point (which is usually CanCollide = false and so contributes no
+-- actual contact force on its own). Falls back to fallbackCF for any part with no named
+-- match (accessories, custom rigs, R6-vs-R15 mismatches, non-Model targets).
+Util.Fling.GetClipCFrame = function(target, ourPartName, fallbackCF)
+if typeof(target) == "Instance" and target:IsA("Model") and ourPartName then
+local victimPart = target:FindFirstChild(ourPartName)
+if victimPart and victimPart:IsA("BasePart") then
+return victimPart.CFrame
+end
+end
+return fallbackCF
 end
 Util.Fling.TargetAlive = function(target)
 if typeof(target) ~= "Instance" then return true end
@@ -31809,17 +31915,27 @@ RootPart.AssemblyLinearVelocity = Vector3.new(pw * fl, pw * fl, -pw * fl)
 RootPart.AssemblyAngularVelocity = Vector3.new(pw, -pw * fl, pw)
 end)
 elseif mode == 11 then
--- Kill Fling: locks onto the target's live HumanoidRootPart CFrame every call, then floods the whole
--- reanimation assembly with Util.Fling.KillMagnitude() (default 1e36, finite float32 so the engine
--- still processes it; 1e300 overflowed to inf and got discarded). Y is a constant -kv so the target is
--- driven straight past FallenPartsDestroyHeight and dies instead of being launched sideways; X/Z and all
--- three angular axes alternate at 480 Hz on two incommensurate phases so the solver never settles.
+-- Kill Fling v2: locks onto the target's live HumanoidRootPart CFrame every call, same as
+-- before, but now clips each of OUR body parts onto the VICTIM'S matching named part
+-- (GetClipCFrame) instead of collapsing our whole skeleton onto their single HRP point.
+-- Their HRP is normally CanCollide = false, so stacking everything there alone buys no real
+-- contact; matching Torso-on-Torso / Head-on-Head / limb-on-limb puts several of our
+-- collidable parts directly inside several of theirs at once, which is what "clip inside the
+-- victim" actually needs to multiply the solver's push instead of relying on one point.
+-- Power: floods with Util.Fling.KillMagnitude() (default 1e36, finite float32 so the engine
+-- still processes it; 1e300 overflowed to inf and got discarded -- do not raise KillPower
+-- past what you've confirmed still moves the target in-game). Y is a constant -kv, now the
+-- single dominant axis, so the target is driven straight past FallenPartsDestroyHeight; X/Z
+-- are scaled to 10% like Under Void / Sky Fling instead of full kv -- at full strength they
+-- were fighting the downward push with an equally strong sideways slam every other frame,
+-- which could shove the target out sideways before the void killed them. All three angular
+-- axes stay at full kv (rotation doesn't fight the positional kill vector) for maximum thrash.
 local livePart = typeof(ft.Target) == "Instance" and Util.Fling.GetPart(ft.Target)
 local liveCF = (livePart and livePart.Parent) and livePart.CFrame or flingcf
 local kv = Util.Fling.KillMagnitude()
 local kf = (math.floor(t * 480) % 2 == 0) and 1 or -1
 local kg = (math.floor(t * 480 * 1.618034) % 2 == 0) and 1 or -1
-local klin = Vector3.new( kv * kf, -kv, -kv * kg)
+local klin = Vector3.new( kv * 0.1 * kf, -kv, -kv * 0.1 * kg)
 local kang = Vector3.new(-kv * kg,  kv * kf,  kv)
 RootPart.CFrame = liveCF -- zero offset: locked directly onto their live HumanoidRootPart
 RootPart.Velocity    = klin
@@ -31832,8 +31948,9 @@ local ourCharK = RootPart.Parent
 if ourCharK then
 for _, bp in ourCharK:GetChildren() do
 if bp:IsA("BasePart") and bp ~= RootPart then
+local bpClipCF = Util.Fling.GetClipCFrame(ft.Target, bp.Name, liveCF)
 pcall(function()
-bp.CFrame                  = liveCF
+bp.CFrame                  = bpClipCF
 bp.Velocity                = klin
 bp.RotVelocity             = kang
 bp.AssemblyLinearVelocity  = klin
