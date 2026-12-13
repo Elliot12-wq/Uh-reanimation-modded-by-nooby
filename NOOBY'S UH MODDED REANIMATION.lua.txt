@@ -13920,6 +13920,145 @@ SliderB.InputBegan:Connect(begin)
 Container.Destroying:Once(release)
 return Select
 end
+-- [GOO] shared liquid reveal for the main UI cards and dropdown lists. Lives on Util (no new chunk-level local).
+Util.Goo = Util.Goo or (function()
+	local Goo = {}
+	local RunService, TweenService = game:GetService("RunService"), game:GetService("TweenService")
+	local CARD_TIME, CARD_CORNER, ROW = 0.55, 12, 20
+	local states, live, conn = {}, {}, nil
+
+	local function lerp(a, b, k) return a + (b - a) * k end
+	local function spring(t, damp, freq)
+		if t <= 0 then return 0 end
+		return 1 - math.exp(-damp * t) * (math.cos(freq * t) + damp / freq * math.sin(freq * t))
+	end
+	local function blob(parent)
+		local f = Util.Instance("Frame", parent)
+		f.AnchorPoint, f.BorderSizePixel = Vector2.new(0.5, 0.5), 0
+		return {f, Util.Instance("UICorner", f)}
+	end
+	local function put(b, color, x, y, w, h, r, rot)
+		local f = b[1]
+		f.BackgroundColor3, f.Visible = color, true
+		f.Position, f.Size, f.Rotation = UDim2.fromOffset(x, y), UDim2.fromOffset(w, h), rot or 0
+		b[2].CornerRadius = UDim.new(0, r)
+	end
+
+	-- cards: a squashed body, four drops that race to the corners, and the strands joining them
+	local function build(s)
+		local card = s.card
+		local holder = Util.Instance("Frame", card.Parent)
+		holder.AnchorPoint, holder.Position, holder.Size = card.AnchorPoint, card.Position, card.Size
+		holder.BackgroundTransparency, holder.ZIndex = 1, card.ZIndex
+		s.holder, s.w, s.h = holder, card.Size.X.Offset, card.Size.Y.Offset
+		s.body, s.drops, s.necks = blob(holder), {}, {}
+		for i = 1, 4 do s.necks[i], s.drops[i] = blob(holder), blob(holder) end
+	end
+	local function draw(s, t)
+		if not s.holder then build(s) end
+		local w, h = s.w, s.h
+		local sx, sy = spring(t, 10, 12), spring(t - 0.05, 9, 12) -- height trails width: the viscous wobble
+		local lead = spring(t, 13, 13)
+		local color = s.card.BackgroundColor3:Lerp(Color3.new(1, 1, 1), 0.1 * math.clamp(1 - t / CARD_TIME, 0, 1))
+		local bw, bh = lerp(w * 0.6, w, sx), lerp(h * 0.24, h, sy)
+		put(s.body, color, w / 2, h / 2, bw, bh, lerp(math.min(bw, bh) / 2, CARD_CORNER, math.clamp(t / 0.35, 0, 1)))
+		local d = lerp(math.max(math.min(w, h) * 0.46, 14), CARD_CORNER * 2, math.clamp(lead, 0, 1))
+		local thick = d * lerp(0.32, 0.8, math.clamp(sy, 0, 1))
+		for i = 1, 4 do
+			local dx = ((i % 2 == 1 and CARD_CORNER or w - CARD_CORNER) - w / 2) * lead
+			local dy = ((i <= 2 and CARD_CORNER or h - CARD_CORNER) - h / 2) * lead
+			put(s.drops[i], color, w / 2 + dx, h / 2 + dy, d, d, d / 2)
+			put(s.necks[i], color, w / 2 + dx / 2, h / 2 + dy / 2, math.sqrt(dx * dx + dy * dy), thick, thick / 2, math.deg(math.atan2(dy, dx)))
+		end
+	end
+	local function settle(s)
+		live[s] = nil
+		if s.holder then s.holder:Destroy() s.holder = nil end
+		local cover, stroke = s.cover, s.stroke
+		cover.Visible, cover.BackgroundTransparency = true, 0
+		stroke.Transparency = 1
+		s.card.Visible = true
+		local info = TweenInfo.new(0.22, Enum.EasingStyle.Quad)
+		s.fades = {
+			TweenService:Create(cover, info, {BackgroundTransparency = 1}),
+			TweenService:Create(stroke, info, {Transparency = s.rest}),
+		}
+		s.fades[1].Completed:Once(function(state)
+			if state == Enum.PlaybackState.Completed then cover.Visible = false end
+		end)
+		for _, tw in s.fades do tw:Play() end
+	end
+	local function step()
+		local now = os.clock()
+		for s in live do
+			local t = now - s.start
+			if t >= CARD_TIME then settle(s) elseif t > 0 then draw(s, t) end
+		end
+		if not next(live) then
+			conn:Disconnect()
+			conn = nil
+		end
+	end
+	function Goo.Cancel(card)
+		local s = states[card]
+		if not s then return end
+		states[card], live[s] = nil, nil
+		if s.holder then s.holder:Destroy() end
+		for _, tw in s.fades or {} do tw:Cancel() end
+		s.cover.Visible = false
+		s.stroke.Transparency = s.rest
+		card.Visible = true
+	end
+	function Goo.Reveal(card, cover, stroke, rest, delay)
+		Goo.Cancel(card)
+		local s = {card = card, cover = cover, stroke = stroke, rest = rest, start = os.clock() + delay}
+		states[card], live[s] = s, true
+		card.Visible = false
+		conn = conn or RunService.RenderStepped:Connect(step)
+	end
+
+	-- dropdown lists: each row buds off the one above it and thickens into a solid sheet
+	function Goo.List(parent)
+		local holder = Util.Instance("Frame", parent)
+		holder.BackgroundTransparency, holder.Visible = 1, false
+		local pool = {}
+		local list = {frame = holder}
+		function list.Draw(p, items, viewh, scroll, width, base, selected, lit)
+			local first = math.floor(scroll / ROW)
+			local grow = math.clamp(p * 6, 0, 1)
+			local fromY = 2
+			for k = 1, math.ceil(viewh / ROW) + 1 do
+				local i = first + k
+				local top = math.max((i - 1) * ROW - scroll, 0)
+				local bot = math.min(i * ROW - scroll, viewh)
+				local row = pool[k]
+				if not items[i] or bot <= top then
+					if row then row[1][1].Visible, row[2][1].Visible = false, false end
+					continue
+				end
+				if not row then
+					row = {blob(holder), blob(holder)}
+					pool[k] = row
+				end
+				local lag = (k - 1) * 0.08
+				local q = math.clamp((p - lag) / (1 - lag), 0, 1.15)
+				local cq = math.min(q, 1)
+				local to = (top + bot) / 2
+				local y = lerp(fromY, to, q)
+				local w = width * (0.34 + 0.66 * q) * grow
+				local h = ((bot - top) * (0.55 + 0.45 * q) + math.sin(cq * math.pi) * 9) * grow
+				local color = i == selected and lit or base
+				local neckTop = k == 1 and lerp(fromY, to, cq * cq) or fromY
+				put(row[1], color, width / 2, (neckTop + y) / 2, width * (0.1 + 0.9 * cq ^ 3) * grow, math.max(y - neckTop, 0), 0)
+				put(row[2], color, width / 2, y, w, h, lerp(h / 2, 6, cq))
+				items[i].TextTransparency = 1 - math.clamp((q - 0.45) * 2.2, 0, 1)
+				fromY = y
+			end
+		end
+		return list
+	end
+	return Goo
+end)()
 function UI.CreateDropdown(parent, text, array, value)
 value = value and math.clamp(value, 1, #array) or 1
 local margin = 5
@@ -14102,6 +14241,7 @@ opened = false
 end)
 end
 local opentween, lastOpen, dropVel = 0, false, 0
+local goo -- [GOO] liquid silhouette behind the list, built on first open
 AddToRenderStep(function(t, dt)
 if opened ~= lastOpen then lastOpen = opened pcall(Util.FX.MotionBlur, 1.5, 0.5) end
 if not opened and opentween < 0.002 then
@@ -14110,45 +14250,58 @@ opentween = 0
 Droplist.Visible = false
 Droplist.ZIndex = 3
 Droplist.Interactable = false
+if goo then goo.frame.Visible = false end
 end
 return
 end
+local gooey = Util.FX.Settings.Transitions and not Util.FX.UILite()
 if opened then
-if Util.FX.Settings.Transitions and not Util.FX.UILite() then
+if gooey then
 local sdt = math.min(dt, 1 / 30)
-dropVel = dropVel + (190 * (1 - opentween) - 21 * dropVel) * sdt
+dropVel = dropVel + (110 * (1 - opentween) - 13.5 * dropVel) * sdt
 opentween = opentween + dropVel * sdt
 else
 opentween = 1 + (opentween - 1) * math.exp(-11 * dt)
 end
-Droplist.ZIndex = 4
+Droplist.ZIndex = 6
 Droplist.Interactable = true
 else
 dropVel = 0
-opentween *= math.exp(-14 * dt)
-Droplist.ZIndex = 3
+opentween *= math.exp(-(gooey and 9 or 14) * dt)
+Droplist.ZIndex = 4
 Droplist.Interactable = false
 end
-local ysize = math.round(math.min(90, #items * 20) * opentween)
+local i1 = GetUIBGColor(t)
+local i2 = i1:Lerp(Color3.new(1, 1, 1), 0.1)
+local viewh = math.min(90, #items * 20)
+local ysize = math.round(viewh * opentween)
 if ysize >= 1 then
 Droplist.Position = Util.Vector2ToUDim2Offset((Dropdown.AbsolutePosition + Vector2.new(0, Dropdown.AbsoluteSize.Y - (1 - opentween) * 8)) - UIMainFrame.AbsolutePosition)
 Droplist.Size = UDim2.new(0, math.max(Dropdown.Size.X.Offset, sizex), 0, ysize)
 Droplist.Visible = true
 local fade = 1 - math.clamp(opentween, 0, 1)
-Droplist.BackgroundTransparency = 0.07 + 0.93 * fade
-if dropStroke then dropStroke.Transparency = fade end
-local n = 0
+local liquid = gooey and not (opened and math.abs(1 - opentween) < 0.004 and math.abs(dropVel) < 0.05)
+local skin = liquid and 1 - math.clamp((opentween - 0.9) / 0.1, 0, 1) or fade
+Droplist.BackgroundTransparency = 0.07 + 0.93 * skin
+if dropStroke then dropStroke.Transparency = skin end
 for _, v in items do
-n = n + 1
-local f = math.max(fade, math.clamp(1 - (opentween * 1.35 - (n - 1) * 0.07), 0, 1))
-v.BackgroundTransparency = 0.07 + 0.93 * f
-v.TextTransparency = f
+v.BackgroundTransparency = 0.07 + 0.93 * skin
+v.TextTransparency = liquid and 0 or fade
+end
+if liquid then
+if not goo then
+goo = Util.Goo.List(Droplist.Parent)
+Util.LinkDestroyI2I(Dropdown, goo.frame)
+end
+goo.frame.ZIndex, goo.frame.Position, goo.frame.Visible = Droplist.ZIndex - 1, Droplist.Position, true
+goo.Draw(opentween, items, viewh, Droplist.CanvasPosition.Y, Droplist.Size.X.Offset, i1, Select.Value, i2)
+elseif goo then
+goo.frame.Visible = false
 end
 else
 Droplist.Visible = false
+if goo then goo.frame.Visible = false end
 end
-local i1 = GetUIBGColor(t)
-local i2 = i1:Lerp(Color3.new(1, 1, 1), 0.1)
 for i,v in items do
 if i == Select.Value then
 v.BackgroundColor3 = i2
@@ -73937,32 +74090,281 @@ Util.Shell = (function()
 		pages[name] = p
 		return p
 	end
-	local function card(p, side, x, y, w, h)
+	-- ---------- press tilt ----------
+	-- One controller for every card and tile (mouse and touch). RenderStepped is connected only while something is moving.
+	-- Own function scope and stored on S (no new local): the surrounding function is at Luau's 200-local limit.
+	-- A pressed card rolls toward the pressed side (pressed edge dips), sinks a little, leans to the touch and catches light.
+	-- Cards that hold a scrolling list can't roll: Roblox stops clipping a list inside a rotated parent. They still sink, lean and shade.
+	S.Tilt = (function()
+		local Tilt = {}
+		local RunService, UIS, GuiService = game:GetService("RunService"), game:GetService("UserInputService"), game:GetService("GuiService")
+		local CARD_DEPTH, TILE_DEPTH = 0.03, 0.07 -- compression at full press
+		local LEAN, LIGHT = 2, 0.26 -- design px toward the touch, shade alpha
+		local CARD_EDGE, TILE_EDGE, MAX_ROLL = 5, 2.2, 4.5 -- design px the pressed edge dips, and the roll cap in degrees
+		local HOLD = 0.12 -- a quick tap still plays the press this long
+		local live, scrollers = {}, setmetatable({}, {__mode = "k"})
+		local held, stepConn, moveConn, endConn, focusConn
+
+		local white, black = Color3.new(1, 1, 1), Color3.new()
+		local SHADE = ColorSequence.new({ColorSequenceKeypoint.new(0, white), ColorSequenceKeypoint.new(0.49, white),
+			ColorSequenceKeypoint.new(0.51, black), ColorSequenceKeypoint.new(1, black)})
+		local FADE = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.55), NumberSequenceKeypoint.new(0.5, 1),
+			NumberSequenceKeypoint.new(1, 0)})
+
+		local function letGo()
+			if not held then return end
+			held = nil
+			moveConn:Disconnect()
+			endConn:Disconnect()
+			focusConn:Disconnect()
+		end
+
+		-- helpers are built on first press and unparented at rest, so idle cards are untouched
+		local function dress(s)
+			local gui = s.gui
+			if not s.light then
+				local o, g = Instance.new("Frame"), Instance.new("UIGradient")
+				o.Size, o.BackgroundColor3, o.BorderSizePixel = UDim2.fromScale(1, 1), white, 0
+				o.BackgroundTransparency, o.ZIndex = 1, 39
+				g.Color, g.Transparency, g.Parent = SHADE, FADE, o
+				local round = gui:FindFirstChildOfClass("UICorner")
+				if round then round:Clone().Parent = o end
+				s.light, s.grad, s.own = o, g, Instance.new("UIScale")
+			end
+			s.light.Parent = gui
+			s.swapped, s.canRoll = false, false
+			if s.flat then return end
+			s.scale = gui:FindFirstChildOfClass("UIScale") -- reuse one the FX layer already owns
+			if not s.scale then
+				s.own.Parent, s.scale = gui, s.own
+			end
+			-- roll needs: not laid out by a layout, and no scrolling list inside (a rotated parent stops clipping it)
+			local parent = gui.Parent
+			s.canRoll = not (parent and parent:FindFirstChildWhichIsA("UIGridStyleLayout")) and not gui:FindFirstChildWhichIsA("ScrollingFrame", true)
+			if s.canRoll then
+				-- rotate around the middle whatever the anchor is: move the anchor to the centre, keep the card where it was
+				local a, sz = gui.AnchorPoint, gui.Size
+				s.anchor0 = a
+				s.toCenter = UDim2.new((0.5 - a.X) * sz.X.Scale, (0.5 - a.X) * sz.X.Offset, (0.5 - a.Y) * sz.Y.Scale, (0.5 - a.Y) * sz.Y.Offset)
+				s.basePos = gui.Position + s.toCenter
+				gui.AnchorPoint, gui.Position = Vector2.new(0.5, 0.5), s.basePos
+				s.setPos, s.swapped = gui.Position, true
+			end
+		end
+
+		local function rest(s)
+			live[s] = nil
+			s.k, s.x, s.y, s.vk, s.vx, s.vy = 0, 0, 0, 0, 0, 0
+			s.tk, s.tx, s.ty = 0, 0, 0
+			local gui = s.gui
+			s.light.Parent = nil
+			if s.flat then return end
+			if s.scale.Scale == s.setScale then s.scale.Scale = s.baseScale end
+			s.own.Parent = nil
+			if s.canRoll and gui.Rotation == s.setRot then gui.Rotation = s.baseRot end
+			if s.swapped then
+				gui.AnchorPoint = s.anchor0
+				if gui.Position == s.setPos then gui.Position = s.basePos - s.toCenter end
+			elseif gui.Position == s.setPos then
+				gui.Position = s.basePos
+			end
+			s.swapped, s.canRoll = false, false
+			s.scale, s.setScale, s.setPos, s.setRot = nil, nil, nil, nil
+		end
+
+		local function apply(s)
+			local gui = s.gui
+			local mag = math.min(math.sqrt(s.x * s.x + s.y * s.y), 1)
+			s.light.BackgroundTransparency = 1 - mag * LIGHT
+			if mag > 0.02 then s.grad.Rotation = math.deg(math.atan2(s.y, s.x)) end
+			if s.flat then return end
+
+			-- if another animation wrote since our last frame, adopt its value as the new base (no drift)
+			local scale = s.scale
+			if scale.Scale ~= s.setScale then s.baseScale = scale.Scale end
+			local depth = (s.isTile and TILE_DEPTH or CARD_DEPTH) * s.k
+			scale.Scale = s.baseScale * (1 - depth)
+			s.setScale = scale.Scale
+
+			if gui.Position ~= s.setPos then -- other writers think in the original anchor
+				s.basePos = s.swapped and (gui.Position + s.toCenter) or gui.Position
+			end
+			-- shrink around the touched point so it stays under the finger and buttons don't slip away
+			local size, anchor, parent = gui.Size, gui.AnchorPoint, gui.Parent
+			local ox = depth * (0.5 + s.x * 0.5 - anchor.X) * size.X.Offset + LEAN * s.x
+			local oy = depth * (0.5 + s.y * 0.5 - anchor.Y) * size.Y.Offset + LEAN * s.y
+			local box = parent and parent:IsA("GuiObject") and parent.Size
+			if box and box.X.Offset > 0 and box.Y.Offset > 0 then -- scale units keep sub-pixel motion
+				gui.Position = s.basePos + UDim2.fromScale(ox / box.X.Offset, oy / box.Y.Offset)
+			else
+				gui.Position = s.basePos + UDim2.fromOffset(ox, oy)
+			end
+			s.setPos = gui.Position
+			if s.canRoll then -- press the right side: right edge dips (clockwise); left side: counter-clockwise
+				if gui.Rotation ~= s.setRot then s.baseRot = gui.Rotation end
+				gui.Rotation = s.baseRot + s.x * s.rollMax
+				s.setRot = gui.Rotation
+			end
+		end
+
+		local function step(dt)
+			dt = math.min(dt, 1 / 20)
+			local n = math.ceil(dt * 120)
+			local h = dt / n
+			local now = os.clock()
+			for s in live do
+				local down = s == held or now < s.hold
+				if not down then s.tk, s.tx, s.ty = 0, 0, 0 end
+				local k, c = down and 900 or 260, down and 60 or 16 -- crisp press, springy release
+				for _ = 1, n do
+					s.vk += (k * (s.tk - s.k) - c * s.vk) * h
+					s.vx += (k * (s.tx - s.x) - c * s.vx) * h
+					s.vy += (k * (s.ty - s.y) - c * s.vy) * h
+					s.k += s.vk * h
+					s.x += s.vx * h
+					s.y += s.vy * h
+				end
+				if not down and math.abs(s.k) + math.abs(s.x) + math.abs(s.y) < 0.01
+					and math.abs(s.vk) + math.abs(s.vx) + math.abs(s.vy) < 0.1 then
+					rest(s)
+				else
+					apply(s)
+				end
+			end
+			if not next(live) then
+				stepConn:Disconnect()
+				stepConn = nil
+			end
+		end
+
+		-- input.Position leaves out the top inset; a ScreenGui with IgnoreGuiInset (this UI) measures from the very top of the screen.
+		-- Pick whichever of the two puts the press inside the card, so mouse and touch both land where the finger is.
+		local function shiftFor(s, pos)
+			local inset = GuiService:GetGuiInset()
+			local sg = s.gui:FindFirstAncestorWhichIsA("ScreenGui")
+			local first, second = Vector2.zero, inset
+			if sg and sg.IgnoreGuiInset then first, second = inset, Vector2.zero end
+			local o, sz = s.origin, s.span
+			local function inside(x, y) return x >= o.X - 2 and x <= o.X + sz.X + 2 and y >= o.Y - 2 and y <= o.Y + sz.Y + 2 end
+			if inside(pos.X + first.X, pos.Y + first.Y) then return first end
+			if inside(pos.X + second.X, pos.Y + second.Y) then return second end
+			return first
+		end
+
+		local function aim(s, at)
+			s.tx = math.clamp((at.X + s.dx - s.origin.X) / s.span.X * 2 - 1, -1, 1)
+			s.ty = math.clamp((at.Y + s.dy - s.origin.Y) / s.span.Y * 2 - 1, -1, 1)
+		end
+
+		local function press(s, input)
+			local kind = input.UserInputType
+			local touch = kind == Enum.UserInputType.Touch
+			if not touch and kind ~= Enum.UserInputType.MouseButton1 then return end
+			local gui = s.gui
+			if held then -- nested surfaces: the innermost one wins, whichever fires first
+				if not held.gui:IsAncestorOf(gui) then return end
+				local outer = held
+				letGo()
+				rest(outer)
+			end
+			-- keep the untransformed rect while a previous spring is still settling
+			if not live[s] then s.origin, s.span = gui.AbsolutePosition, gui.AbsoluteSize end
+			if s.span.X < 1 or s.span.Y < 1 then return end
+			local shift = shiftFor(s, input.Position)
+			s.dx, s.dy = shift.X, shift.Y
+			aim(s, input.Position)
+			local dead = gui:GetAttribute("TiltDead") -- Rect in card offsets, for drag controls
+			if dead then
+				local px, py = (s.tx + 1) / 2 * gui.Size.X.Offset, (s.ty + 1) / 2 * gui.Size.Y.Offset
+				if px >= dead.Min.X and px <= dead.Max.X and py >= dead.Min.Y and py <= dead.Max.Y then
+					s.tx, s.ty = 0, 0
+					return
+				end
+			end
+			if not live[s] then dress(s) end
+			if s.canRoll then
+				local w = gui.Size.X.Offset
+				if w < 1 then w = s.span.X end
+				s.rollMax = math.min(math.deg(math.atan((s.isTile and TILE_EDGE or CARD_EDGE) / (w * 0.5))), MAX_ROLL)
+			end
+			live[s], held = true, s
+			s.tk, s.hold = 1, os.clock() + HOLD
+			s.vk, s.vx, s.vy = 8, s.tx * 6, s.ty * 6 -- small kick so a quick tap still reads
+
+			moveConn = UIS.InputChanged:Connect(function(i)
+				if i == input or (not touch and i.UserInputType == Enum.UserInputType.MouseMovement) then aim(s, i.Position) end
+			end)
+			endConn = UIS.InputEnded:Connect(function(i)
+				if i == input or (not touch and i.UserInputType == kind) then letGo() end
+			end)
+			focusConn = UIS.WindowFocusReleased:Connect(letGo)
+			stepConn = stepConn or RunService.RenderStepped:Connect(step)
+		end
+
+		function Tilt.bind(gui, isTile, flat)
+			local s = {gui = gui, isTile = isTile, flat = flat, k = 0, x = 0, y = 0, vk = 0, vx = 0, vy = 0, tk = 0, tx = 0, ty = 0, hold = 0, dx = 0, dy = 0}
+			gui.InputBegan:Connect(function(input) press(s, input) end)
+			gui.Destroying:Connect(function()
+				if held == s then letGo() end
+				live[s] = nil
+			end)
+		end
+
+		function Tilt.wrap(make, after)
+			return function(...)
+				local gui = make(...)
+				after(gui)
+				return gui
+			end
+		end
+
+		-- a list that actually scrolls cancels the press on the card holding it
+		function Tilt.scroller(list)
+			if scrollers[list] or not list:IsA("ScrollingFrame") then return end
+			scrollers[list] = true
+			list:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+				if held and list:IsDescendantOf(held.gui) then letGo() end
+			end)
+		end
+
+		-- restore instantly before a page transition reads card positions
+		function Tilt.snap(root)
+			if held and held.gui:IsDescendantOf(root) then letGo() end
+			for s in live do
+				if s.gui:IsDescendantOf(root) then rest(s) end
+			end
+		end
+
+		return Tilt
+	end)()
+
+	local function card(p, side, x, y, w, h, flat)
 		local c = frame(side, x, y, w, h, CARD, 12, 0.05)
-		new("UIStroke", c, {Color = M.Border, Transparency = 0.45, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
+		local stroke = new("UIStroke", c, {Color = M.Border, Transparency = 0.45, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
 		local cover = frame(c, 0, 0, w, h, CARD, 12, 1)
 		cover.ZIndex, cover.Visible = 40, false
-		table.insert(p.cards, {c, cover})
+		table.insert(p.cards, {c, cover, stroke, stroke.Transparency})
+		S.Tilt.bind(c, false, flat)
 		return c
 	end
 	local function enter(p)
 		p.token += 1
-		local my = p.token
 		p.frame.Visible = true
+		local gooey = FX.Settings.Transitions and not (FX.Lite and FX.Lite())
 		for i, e in p.cards do
-			FX.CardIn(e[1])
-			e[2].Visible, e[2].BackgroundTransparency = true, 0
-			tween(e[2], 0.35, {BackgroundTransparency = 1}, Enum.EasingStyle.Quad, 0.08 + math.min(i, 10) * 0.04)
-		end
-		task.delay(1, function()
-			if p.token == my then
-				for _, e in p.cards do e[2].Visible = false end
+			if gooey then -- [GOO]
+				Util.Goo.Reveal(e[1], e[2], e[3], e[4], math.min(i - 1, 9) * 0.045)
+			else
+				Util.Goo.Cancel(e[1])
+				e[2].Visible = false
 			end
-		end)
+		end
 	end
 	local function leave(p)
 		p.token += 1
 		local my = p.token
+		S.Tilt.snap(p.frame)
+		for _, e in p.cards do Util.Goo.Cancel(e[1]) end
 		FX.Assemble(p.frame, true)
 		task.delay(FX.Settings.Transitions and 0.26 or 0, function()
 			if p.token == my then p.frame.Visible = false end
@@ -73983,12 +74385,87 @@ Util.Shell = (function()
 		return l
 	end
 
+	tile = S.Tilt.wrap(tile, function(b) S.Tilt.bind(b, true) end)
+	list = S.Tilt.wrap(list, S.Tilt.scroller)
+
 	-- ---------- home ----------
 	local home = page("Home")
 	local fpsCard = card(home, home.L, 49, 63, 111, 56)
 	text(fpsCard, "Framerate", 9, 6, 90, 9, 7, SUB)
 	local fpsValue = text(fpsCard, "0", 9, 20, 90, 18, 16, WHITE, BOLD)
 	text(fpsCard, "FPS", 9, 39, 40, 8, 6, MUTED)
+	-- FPS number: staggered pop-in on every change. Pooled digit labels live inside fpsValue (it keeps the text, position and size); each digit scales up
+	-- with a small overshoot (UIScale) and a same-colour UIStroke halo fades out as the cheap blur. The tween helper above drives it, so Transitions off = no motion.
+	S.setFps = (function()
+		local STAGGER, FROM_SCALE, FROM_FADE, FROM_GLOW, FROM_GLOW_TR = 0.03, 0.55, 0.6, 2.5, 0.75
+		local slots, adv, ready, shown = {}, {}, false, nil
+		task.spawn(function() -- digit advances for the widget font, measured once; until then the plain label shows the number
+			local ok = pcall(function()
+				local p = Instance.new("GetTextBoundsParams")
+				p.Font, p.Size, p.Width = fpsValue.FontFace, fpsValue.TextSize, 1000
+				for d = 0, 9 do
+					p.Text = tostring(d)
+					adv[tostring(d)] = TextService:GetTextBoundsAsync(p).X
+				end
+			end)
+			ready = ok
+		end)
+		local function slot(i)
+			local s = slots[i]
+			if s then return s end
+			local label = new("TextLabel", fpsValue, {AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, FontFace = fpsValue.FontFace, TextSize = fpsValue.TextSize,
+				TextColor3 = fpsValue.TextColor3, TextXAlignment = MID, Visible = false})
+			s = {
+				label = label,
+				scale = new("UIScale", label, {}),
+				glow = new("UIStroke", label, {Color = fpsValue.TextColor3, Thickness = 0, Transparency = 1}),
+				tw = {},
+			}
+			slots[i] = s
+			return s
+		end
+		return function(str)
+			fpsValue.Text = str
+			if not ready or not str:find("^%d+$") then
+				fpsValue.TextTransparency, shown = 0, nil
+				for _, s in slots do
+					for _, t in s.tw do t:Cancel() end
+					s.tw, s.label.Visible = {}, false
+				end
+				return
+			end
+			if str == shown then return end
+			shown = str
+			fpsValue.TextTransparency = 1
+			local anim = FX.Settings.Transitions and not (FX.Lite and FX.Lite())
+			local x = 0
+			for i = 1, #str do
+				local ch = str:sub(i, i)
+				local w = adv[ch]
+				local s = slot(i)
+				for _, t in s.tw do t:Cancel() end -- an unfinished animation from the previous value is superseded
+				s.label.Text, s.label.Size, s.label.Position, s.label.Visible = ch, UDim2.new(0, w, 1, 0), UDim2.new(0, x + w / 2, 0.5, 0), true
+				x += w
+				if anim then
+					s.scale.Scale, s.label.TextTransparency, s.glow.Thickness, s.glow.Transparency = FROM_SCALE, FROM_FADE, FROM_GLOW, FROM_GLOW_TR
+					local d = (i - 1) * STAGGER
+					s.tw = {
+						tween(s.scale, 0.32, {Scale = 1}, Enum.EasingStyle.Back, d),
+						tween(s.label, 0.2, {TextTransparency = 0}, Enum.EasingStyle.Quad, d),
+						tween(s.glow, 0.22, {Thickness = 0, Transparency = 1}, Enum.EasingStyle.Quad, d),
+					}
+				else
+					s.scale.Scale, s.label.TextTransparency, s.glow.Thickness, s.glow.Transparency = 1, 0, 0, 1
+					s.tw = {}
+				end
+			end
+			for i = #str + 1, #slots do
+				local s = slots[i]
+				for _, t in s.tw do t:Cancel() end
+				s.tw, s.label.Visible = {}, false
+			end
+		end
+	end)()
 	local prof = card(home, home.L, 49, 126, 111, 173)
 	image(prof, 9, 35, 36, 36, thumb("AvatarHeadShot", Player.UserId, 150), 18)
 	text(prof, Player.DisplayName, 9, 77, 94, 11, 9, WHITE, BOLD)
@@ -74062,6 +74539,7 @@ Util.Shell = (function()
 	local all = card(cmds, cmds.R, 176, 127, 159, 173)
 	local catRow = new("ScrollingFrame", all, {Position = UDim2.fromOffset(5, 5), Size = UDim2.fromOffset(149, 16), BackgroundTransparency = 1, BorderSizePixel = 0,
 		ScrollBarThickness = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.X, ScrollingDirection = Enum.ScrollingDirection.X})
+	S.Tilt.scroller(catRow)
 	local allList = list(all, 4, 25, 151, 144)
 	local rows, recents, filter = {}, {}, "All"
 	local function applyFilter()
@@ -74246,6 +74724,7 @@ Util.Shell = (function()
 		if H.music and H.music[n] then return H.music[n](...) end
 	end
 	local player = card(music, music.L, 49, 127, 251, 173)
+	player:SetAttribute("TiltDead", Rect.new(136, 40, 248, 56)) -- seek bar: no tilt while scrubbing
 	text(image(player, 9, 8, 98, 98), "♫", 0, 0, 98, 98, 24, SUB, MED, MID)
 	local mTitle = text(player, "No songs yet", 143, 17, 100, 11, 9, WHITE, BOLD)
 	local mSub = text(player, "Add songs from your library", 143, 31, 102, 8, 6, SUB)
@@ -74310,7 +74789,7 @@ Util.Shell = (function()
 
 	-- ---------- scripts: the existing menu (every original widget page) lives here ----------
 	local scripts = page("Scripts")
-	local menuCard = card(scripts, scripts.L, 49, 95, 251, 205)
+	local menuCard = card(scripts, scripts.L, 49, 95, 251, 205, true)
 	local menuPh = new("Frame", nil, {})
 	local menuHolder = mount(menuPh, menuCard, 4, 4, 243, 197, 243 / 360)
 	menuPh:Destroy()
@@ -74337,7 +74816,7 @@ Util.Shell = (function()
 	local catCard = card(settings, settings.L, 49, 127, 101, 173)
 	text(catCard, "Categories", 8, 6, 80, 9, 7, WHITE, BOLD)
 	local catList = list(catCard, 4, 20, 93, 149)
-	local main = card(settings, settings.L, 157, 127, 180, 173)
+	local main = card(settings, settings.L, 157, 127, 180, 173, true)
 	local mainTitle = text(main, "General", 8, 6, 120, 10, 8, WHITE, BOLD)
 	local categories, currentCat = {}, nil
 	local function showCategory(name)
@@ -74427,12 +74906,30 @@ Util.Shell = (function()
 	local nav = frame(canvas, 0, 0, 200, 28, C("#0D0D0F"), 14, 0.03)
 	nav.AnchorPoint, nav.Position = Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 1, 30)
 	local indicator = frame(nav, 4, 3, 66, 22, CHIP, 11)
+	S.IconOff = {Home = "⌂", Commands = "▦", Players = "☺", Music = "♪", Scripts = "</>", Settings = "⚙", Plus = "✧"}
+	S.IconOn = {Home = "☗", Commands = "▩", Players = "☻", Music = "♫", Scripts = "⟨/⟩", Settings = "⛭", Plus = "✦"}
 	local items = {}
 	for _, n in ORDER do
 		local b = button(nav, 4, 3, 24, 22, "", CHIP, function() S.Show(n) end, 7, true)
 		b.BackgroundTransparency, b.ClipsDescendants = 1, true
-		text(b, ICON[n], 3, 0, 18, 22, 10, WHITE, BOLD, MID)
-		items[n] = {button = b, label = text(b, n, 23, 0, 48, 22, 7, WHITE, BOLD)}
+		local ic = text(b, S.IconOff[n], 3, 0, 18, 22, 10, WHITE, BOLD, MID)
+		ic.TextStrokeColor3, ic.TextStrokeTransparency = WHITE, 1
+		items[n] = {button = b, label = text(b, n, 23, 0, 48, 22, 7, WHITE, BOLD), icon = ic, scale = Instance.new("UIScale", ic)}
+	end
+	function S.SwapIcon(n, on, instant)
+		local it = items[n]
+		local glyph = on and S.IconOn[n] or S.IconOff[n]
+		it.tok = (it.tok or 0) + 1
+		if instant then it.icon.Text = glyph return end
+		local tok = it.tok
+		tween(it.scale, 0.13, {Scale = 0.5}, Enum.EasingStyle.Quad)
+		tween(it.icon, 0.13, {TextTransparency = 0.55, TextStrokeTransparency = 0.6}, Enum.EasingStyle.Quad)
+		task.delay(0.13, function()
+			if it.tok ~= tok then return end
+			it.icon.Text = glyph
+			tween(it.scale, 0.32, {Scale = 1}, Enum.EasingStyle.Back)
+			tween(it.icon, 0.3, {TextTransparency = 0, TextStrokeTransparency = 1}, Enum.EasingStyle.Quad)
+		end)
 	end
 	local navPrev, navW = {}, nil
 	local function layoutNav()
@@ -74443,7 +74940,9 @@ Util.Shell = (function()
 			local pv = navPrev[n]
 			if not pv then pv = {} navPrev[n] = pv end
 			if pv.x ~= x or pv.w ~= w or pv.on ~= on then
+				local was = pv.on
 				pv.x, pv.w, pv.on = x, w, on
+				if was == nil then S.SwapIcon(n, on, true) elseif was ~= on then S.SwapIcon(n, on) end
 				tween(items[n].button, 0.4, {Position = UDim2.fromOffset(x, 3), Size = UDim2.fromOffset(w, 22)}, Enum.EasingStyle.Back)
 				tween(items[n].label, on and 0.3 or 0.1, {TextTransparency = on and 0 or 1})
 				if on then tween(indicator, 0.42, {Position = UDim2.fromOffset(x, 3), Size = UDim2.fromOffset(w, 22)}, Enum.EasingStyle.Back) end
@@ -74539,7 +75038,7 @@ Util.Shell = (function()
 	local function tick()
 		local page_ = S.current
 		if page_ == "Home" then
-			fpsValue.Text = tostring(fps)
+			S.setFps(tostring(fps))
 			serverValues.Players.Text = #Players:GetPlayers() .. "/" .. Players.MaxPlayers
 			local ok, ping = pcall(function() return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue() end)
 			serverValues.Ping.Text = ok and (math.floor(ping) .. "ms") or "–"
