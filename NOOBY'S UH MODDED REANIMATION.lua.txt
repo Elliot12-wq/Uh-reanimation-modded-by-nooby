@@ -73166,8 +73166,10 @@ for _, k in ipairs(Hub:GetChildren()) do snap[k] = true end
 return snap
 end
 local snapHead = hubSnap()
+local pages = {}
 pcall(function()
 local studioPage = newPage()
+pages.studio = studioPage
 pcall(function() Util.Search.Titles[studioPage] = "Animation Studio" end)
 UI.CreateButton(Hub, "ANIMATION STUDIO &gt;", 20).Activated:Connect(function()
 if busy then return end
@@ -73185,6 +73187,7 @@ Util.AnimStudio.Attach(studioPage, closePage)
 end)
 pcall(function()
 local blocksPage = newPage()
+pages.blocks = blocksPage
 pcall(function() Util.Search.Titles[blocksPage] = "Building Limb Blocks" end)
 UI.CreateButton(Hub, "BUILDING LIMB BLOCKS &gt;", 20).Activated:Connect(function()
 if busy then return end
@@ -73205,6 +73208,7 @@ local BSE = Util.BSE
 local S = BSE and BSE.State
 local CEN = Enum.TextXAlignment.Center
 local bsePage = newPage()
+pages.bse = bsePage
 pcall(function() Util.Search.Titles[bsePage] = "Be someone's effect" end)
 UI.CreateButton(Hub, "BE SOMEONE'S EFFECT &gt;", 20).Activated:Connect(function()
 if busy then return end
@@ -73447,12 +73451,14 @@ if Stack[#Stack] == Hub then openPage(page) end
 end
 -- everyone: verification + status of the automatic global registry (no opt-out switch)
 local sharePage = newPage()
+pages.share = sharePage
 pcall(function() Util.Search.Titles[sharePage] = "Active User Registry" end)
 UI.CreateButton(Hub, "ACTIVE USER REGISTRY &gt;", 20).Activated:Connect(function() openSub(sharePage) end)
 UI.CreateText(Hub, "<font color=\"#AAAAAA\">Verify your Roblox account to join the global active-user registry. Registration is automatic.</font>", 10, CEN)
 lpl.AttachShare(sharePage, closePage)
 -- verified players / co-owners / owner only (the Worker re-checks this on every request; the button is hidden for everyone else)
 local logPage = newPage()
+pages.log = logPage
 pcall(function() Util.Search.Titles[logPage] = "Live Player Log" end)
 local logBtn = UI.CreateButton(Hub, "LIVE PLAYER LOG &gt;", 20)
 local logDesc = UI.CreateText(Hub, "<font color=\"#AAAAAA\">Global roster of every active script user: live count, search, profiles, join and moderation.</font>", 10, CEN)
@@ -73471,7 +73477,6 @@ end
 gate()
 Hub:GetPropertyChangedSignal("Visible"):Connect(function() if Hub.Visible then gate() end end)
 end)
-local pages = {}
 local moves = {}
 local function openCat(page)
 if busy then return end
@@ -73568,6 +73573,29 @@ end
 return out
 end,
 OpenHub = function() if #Stack == 0 then openPage(Hub) end end,
+Goto = function(key)
+local page = pages[key]
+if key ~= "main" and key ~= "hub" and not page then return false end
+task.spawn(function()
+local t0 = os.clock()
+while busy and os.clock() - t0 < 3 do task.wait() end
+if busy then return end
+if page and Stack[#Stack] == page then return end
+if key == "main" and #Stack == 0 then return end
+if key == "hub" and Stack[#Stack] == Hub then return end
+for i = #Stack, 1, -1 do
+local p = Stack[i]
+p.Visible = false
+p.Interactable = false
+p.Position = UDim2.new(0.5, 360, 0.5, 0)
+Stack[i] = nil
+end
+MainPage.Visible = true
+MainPage.Interactable = true
+if page then openCat(page) elseif key == "hub" then openPage(Hub) end
+end)
+return true
+end,
 }
 local fcBtn = UI.CreateButton(MainPage, "Feature Center &gt;", 20)
 Util.TutT.fcBtn = fcBtn
@@ -73900,6 +73928,72 @@ Util.Shell = (function()
 	local CARD, CHIP, ON = C("#101012"), C("#1D1D21"), C("#F2F2F4")
 	local TINT = {blue = C("#0F2731"), violet = C("#221A3A"), red = C("#351316"), amber = C("#34210F"), green = C("#0E2B23"), gray = C("#202024")}
 	local ORDER = {"Home", "Commands", "Players", "Music", "Scripts", "Settings", "Plus"}
+	-- [FEATURE CARDS] every Feature Center category and tool is a named card on the tab it belongs to (same card style as the Home cards). Tapping a card opens the original page in the tools drawer.
+	S.Extra = (function()
+		local X = {order = {}, icons = {}, heads = {}, keys = {}, info = {}, list = {}}
+		X.assign = {
+			Home = {"main", "reanim", "moves"},
+			Commands = {"fling", "tp", "hub"},
+			Players = {"bse", "share", "log", "hub"},
+			Music = {"music", "visual", "hub"},
+			Scripts = {"modules", "market", "sec", "hub"},
+			Settings = {"perf", "info", "bugreport", "hub"},
+			Plus = {"studio", "blocks", "hub"},
+		}
+		function X.addIcons() end
+		local ICON = {reanim = "◇", moves = "☆", fling = "▷", tp = "◎", perf = "△", visual = "○", music = "♩", modules = "□", market = "▽", sec = "☐", info = "?"}
+		X.info = {
+			main = {"◈", "Main Page", "Controls that sit outside the categories"},
+			hub = {"✱", "Feature Center", "Every category and tool in one hub"},
+			studio = {"✎", "Animation Studio", "Create custom dances and movesets frame by frame"},
+			blocks = {"▤", "Building Limb Blocks", "Use reanimated limbs as building blocks"},
+			bse = {"✶", "Be Someone's Effect", "Be someone's effect"},
+			share = {"☰", "Active User Registry", "Verify your account to join the global active-user registry"},
+			log = {"≡", "Live Player Log", "Global roster of every active script user"},
+			bugreport = {"⚠", "I have a bug issue", "Join the Discord server and report bugs"},
+		}
+		local FC = Util.FC
+		if FC and FC.Categories then
+			for _, c in FC.Categories() do X.info[c[1]] = {ICON[c[1]] or "◇", c[2], c[3]} end
+		end
+		local function slots(tab)
+			local y, h = 52, 68
+			if tab == "Home" then return {{"R", 72, y, 83, h}, {"R", 162, y, 83, h}, {"R", 252, y, 83, h}} end
+			if tab == "Scripts" then y, h = 50, 40 end
+			return {{"L", 49, y, 111, h}, {"L", 167, y, 125, h}, {"R", 72, y, 111, h}, {"R", 191, y, 143, h}}
+		end
+		function X.build(K)
+			local W, BOLD, CHIPC = Color3.new(1, 1, 1), Enum.FontWeight.Bold, Color3.fromHex("#1D1D21")
+			for tab, keys in X.assign do
+				local p = K.pages[tab]
+				if p then
+					local sl = slots(tab)
+					for i, key in keys do
+						local it, sp = X.info[key], sl[i]
+						if it and sp then
+							local x, y, w, h = sp[2], sp[3], sp[4], sp[5]
+							local compact = h < 50
+							local c = K.card(p, p[sp[1]], x, y, w, h)
+							K.text(c, it[1], 8, compact and 10 or 4, 22, 16, 14)
+							local nm = K.text(c, it[2], compact and 30 or 8, compact and 3 or 22, compact and w - 36 or w - 16, compact and h - 6 or h - 26, w < 100 and 9 or 10, W, BOLD)
+							nm.TextWrapped = true
+							nm.TextYAlignment = compact and Enum.TextYAlignment.Center or Enum.TextYAlignment.Top
+							local hit = K.button(c, 0, 0, w, h, "", CHIPC, function()
+								if S.Tools and S.Tools.Open then S.Tools.Open(tab, key) end
+							end)
+							hit.BackgroundTransparency = 1
+							X.list[#X.list + 1] = {c, key}
+						end
+					end
+				end
+			end
+		end
+		function X.refresh(avail)
+			for _, e in X.list do e[1].Visible = avail(e[2]) end
+		end
+		return X
+	end)()
+	for _, n in S.Extra.order do ORDER[#ORDER + 1] = n end
 	local ICON = {Home = "⌂", Commands = "▦", Players = "☻", Music = "♫", Scripts = "</>", Settings = "⚙", Plus = "✦"}
 	local FONT = "rbxasset://fonts/families/Montserrat.json"
 	local BOLD, MED = Enum.FontWeight.Bold, Enum.FontWeight.Medium
@@ -73924,7 +74018,7 @@ Util.Shell = (function()
 		return f
 	end
 	local function text(parent, str, x, y, w, h, size, color, weight, align)
-		return new("TextLabel", parent, {Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BackgroundTransparency = 1, Text = str, TextSize = size or 8,
+		return new("TextLabel", parent, {Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BackgroundTransparency = 1, Text = str, TextSize = math.max(size or 8, 8),
 			TextColor3 = color or WHITE, FontFace = Font.new(FONT, weight or MED), TextXAlignment = align or LEFT, TextTruncate = Enum.TextTruncate.AtEnd})
 	end
 	local function image(parent, x, y, w, h, id, r)
@@ -73949,7 +74043,7 @@ Util.Shell = (function()
 	-- stateful = its colour changes later (tabs, rows); the shared enhancer would restore a stale rest colour on those
 	local function button(parent, x, y, w, h, str, color, fn, size, stateful)
 		local b = new("TextButton", parent, {Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BackgroundColor3 = color or CHIP, BorderSizePixel = 0,
-			AutoButtonColor = false, Text = str or "", TextColor3 = WHITE, TextSize = size or 7, FontFace = Font.new(FONT, BOLD)})
+			AutoButtonColor = false, Text = str or "", TextColor3 = WHITE, TextSize = math.max(size or 7, 8), FontFace = Font.new(FONT, BOLD)})
 		corner(b, math.min(9, h // 2))
 		if stateful then springPress(b) else pcall(FX.EnhanceButton, b) end
 		b.Activated:Connect(function()
@@ -74074,7 +74168,7 @@ Util.Shell = (function()
 
 	local title = text(canvas, "", 50, 14, 260, 18, 14, WHITE, BOLD)
 	local subtitle = text(canvas, "", 50, 33, 260, 10, 7, SUB)
-	local toggle = button(canvas, 0, 0, 66, 20, "▲  Menu", CARD, function() S.Toggle() end, 8, true)
+	local toggle = button(canvas, 0, 0, 86, 28, "▲  Menu", CARD, function() S.Toggle() end, 11, true)
 	toggle.AnchorPoint, toggle.Position = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 16)
 
 	local pages = {}
@@ -74789,9 +74883,9 @@ Util.Shell = (function()
 
 	-- ---------- scripts: the existing menu (every original widget page) lives here ----------
 	local scripts = page("Scripts")
-	local menuCard = card(scripts, scripts.L, 49, 95, 251, 205, true)
+	local menuCard = card(scripts, scripts.L, 49, 95, 368, 205, true)
 	local menuPh = new("Frame", nil, {})
-	local menuHolder = mount(menuPh, menuCard, 4, 4, 243, 197, 243 / 360)
+	local menuHolder = mount(menuPh, menuCard, 4, 4, 360, 197, 1)
 	menuPh:Destroy()
 	local function fill(c)
 		if S.attached and c:IsA("ScrollingFrame") then c.Size = UDim2.fromScale(1, 1) end
@@ -74903,18 +74997,19 @@ Util.Shell = (function()
 	end
 
 	-- ---------- navigation ----------
-	local nav = frame(canvas, 0, 0, 200, 28, C("#0D0D0F"), 14, 0.03)
+	local nav = frame(canvas, 0, 0, 200, 38, C("#0D0D0F"), 19, 0.03)
 	nav.AnchorPoint, nav.Position = Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 1, 30)
-	local indicator = frame(nav, 4, 3, 66, 22, CHIP, 11)
+	local indicator = frame(nav, 4, 3, 88, 32, CHIP, 16)
 	S.IconOff = {Home = "⌂", Commands = "▦", Players = "☺", Music = "♪", Scripts = "</>", Settings = "⚙", Plus = "✧"}
 	S.IconOn = {Home = "☗", Commands = "▩", Players = "☻", Music = "♫", Scripts = "⟨/⟩", Settings = "⛭", Plus = "✦"}
+	S.Extra.addIcons(S.IconOff, S.IconOn)
 	local items = {}
 	for _, n in ORDER do
-		local b = button(nav, 4, 3, 24, 22, "", CHIP, function() S.Show(n) end, 7, true)
+		local b = button(nav, 4, 3, 38, 32, "", CHIP, function() S.Show(n) end, 7, true)
 		b.BackgroundTransparency, b.ClipsDescendants = 1, true
-		local ic = text(b, S.IconOff[n], 3, 0, 18, 22, 10, WHITE, BOLD, MID)
+		local ic = text(b, S.IconOff[n], 5, 0, 28, 32, 15, WHITE, BOLD, MID)
 		ic.TextStrokeColor3, ic.TextStrokeTransparency = WHITE, 1
-		items[n] = {button = b, label = text(b, n, 23, 0, 48, 22, 7, WHITE, BOLD), icon = ic, scale = Instance.new("UIScale", ic)}
+		items[n] = {button = b, label = text(b, n, 36, 0, 50, 32, 10, WHITE, BOLD), icon = ic, scale = Instance.new("UIScale", ic)}
 	end
 	function S.SwapIcon(n, on, instant)
 		local it = items[n]
@@ -74935,23 +75030,25 @@ Util.Shell = (function()
 	local function layoutNav()
 		local x = 4
 		for _, n in ORDER do
+			if S.Hide and S.Hide(n) then items[n].button.Visible = false continue end
+			items[n].button.Visible = true
 			local on = n == S.current
-			local w = on and 72 or 24
+			local w = on and 88 or 38
 			local pv = navPrev[n]
 			if not pv then pv = {} navPrev[n] = pv end
 			if pv.x ~= x or pv.w ~= w or pv.on ~= on then
 				local was = pv.on
 				pv.x, pv.w, pv.on = x, w, on
 				if was == nil then S.SwapIcon(n, on, true) elseif was ~= on then S.SwapIcon(n, on) end
-				tween(items[n].button, 0.4, {Position = UDim2.fromOffset(x, 3), Size = UDim2.fromOffset(w, 22)}, Enum.EasingStyle.Back)
+				tween(items[n].button, 0.4, {Position = UDim2.fromOffset(x, 3), Size = UDim2.fromOffset(w, 32)}, Enum.EasingStyle.Back)
 				tween(items[n].label, on and 0.3 or 0.1, {TextTransparency = on and 0 or 1})
-				if on then tween(indicator, 0.42, {Position = UDim2.fromOffset(x, 3), Size = UDim2.fromOffset(w, 22)}, Enum.EasingStyle.Back) end
+				if on then tween(indicator, 0.42, {Position = UDim2.fromOffset(x, 3), Size = UDim2.fromOffset(w, 32)}, Enum.EasingStyle.Back) end
 			end
 			x += w + 3
 		end
 		if navW ~= x then
 			navW = x
-			tween(nav, 0.35, {Size = UDim2.fromOffset(x + 1, 28)})
+			tween(nav, 0.35, {Size = UDim2.fromOffset(x + 1, 38)})
 		end
 	end
 
@@ -75078,7 +75175,8 @@ Util.Shell = (function()
 			Settings = {"Settings", "Make it feel like yours"},
 			Plus = {"Plus", "Extra commands"},
 		}
-		title.Text, subtitle.Text = heads[name][1], heads[name][2]
+		local hd = heads[name] or S.Extra.heads[name] or {name, ""}
+		title.Text, subtitle.Text = hd[1], hd[2]
 		title.Position, subtitle.Position = UDim2.fromOffset(36, 14), UDim2.fromOffset(36, 33)
 		title.TextTransparency, subtitle.TextTransparency = 1, 1
 		tween(title, 0.4, {Position = UDim2.fromOffset(50, 14), TextTransparency = 0})
@@ -75243,10 +75341,153 @@ Util.Shell = (function()
 		end
 	end)
 	S.NavItems, S.ToggleBtn = items, toggle -- [TUTORIAL]
+	S.Kit = {canvas = canvas, pages = pages, menuHolder = menuHolder, new = new, frame = frame, text = text, button = button, row = row, list = list, clear = clear, tween = tween, corner = corner, mount = mount, empty = empty, page = page, card = card, tile = tile, title = title, subtitle = subtitle}
+	if not pcall(S.Extra.build, S.Kit) then warn("[FeatureTabs] extra tab pages failed to build") end
 	S.Part = {all = all, people = people, player = player, lib = lib, catCard = catCard, main = main, qs = qs, short = short}
 	return S
 end)()
 
+
+-- [FEATURE CENTER -> TABS] Every Feature Center category and tool lives in the tab it belongs to. The "Tools" chip next to the Menu pill opens a drawer for the current tab that
+-- hosts the ORIGINAL Feature Center pages (same widgets, callbacks and settings: the window content is docked into the drawer, nothing is re-implemented).
+-- Scripts keeps hosting the whole original window and lists every category and tool. Util.FC.Goto (Feature Center) switches pages without the hub round trip.
+do
+	local okTabs, errTabs = pcall(function()
+		local Shell = Util.Shell
+		local K = Shell and Shell.Kit
+		if not K then return end
+		local WHITE, BOLD, SUBC = Color3.new(1, 1, 1), Enum.FontWeight.Bold, Util.FX.Matte.TextSecondary
+		local CARD, CHIP = Color3.fromHex("#101012"), Color3.fromHex("#1D1D21")
+		-- tab -> Feature Center page keys: the same assignment as the cards on each tab
+		local TOOLS = Shell.Extra and Shell.Extra.assign or {}
+		local EXTRA = {
+			main = {"Main Page", "Controls that sit outside the categories"},
+			hub = {"Feature Center", "Every category and tool in one hub"},
+			studio = {"Animation Studio", "Create custom dances and movesets frame by frame"},
+			blocks = {"Building Limb Blocks", "Use reanimated limbs as building blocks"},
+			bse = {"Be Someone's Effect", "Be someone's effect"},
+			share = {"Active User Registry", "Verify your account to join the global active-user registry"},
+			log = {"Live Player Log", "Global roster of every active script user"},
+			bugreport = {"I have a bug issue", "Join the Discord server and report bugs"},
+		}
+		local function info()
+			local out = {}
+			for k, v in EXTRA do out[k] = v end
+			if Util.FC and Util.FC.Categories then
+				for _, c in Util.FC.Categories() do out[c[1]] = {c[2], c[3]} end
+			end
+			return out
+		end
+		local function available(key)
+			local FC = Util.FC
+			if not FC then return false end
+			if key == "main" or key == "hub" then return FC.Goto ~= nil end
+			if not (FC.Page and FC.Page(key)) then return false end
+			if key == "log" then
+				local l = Util.LivePlayerLog
+				local ok, can = pcall(function() return l and l.CanView() end)
+				return ok and can == true
+			end
+			return true
+		end
+		local function go(key)
+			local FC = Util.FC
+			if not FC then return false end
+			if FC.Goto then return FC.Goto(key) end
+			return FC.Open and FC.Open(key)
+		end
+
+		local canvas = K.canvas
+		local scrim = K.new("TextButton", canvas, {Size = UDim2.new(1, 0, 1, -56), BackgroundColor3 = Color3.new(), BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, Text = "", Visible = false})
+		local dr = K.frame(canvas, 0, 0, 486, 244, CARD, 14, 0.02)
+		dr.AnchorPoint, dr.Position, dr.Visible, dr.Active = Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 0.5, 26), false, true
+		K.new("UIStroke", dr, {Color = Util.FX.Matte.Border, Transparency = 0.45, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
+		local head = K.text(dr, "Tools", 14, 7, 380, 18, 13, WHITE, BOLD)
+		local sub = K.text(dr, "", 14, 25, 420, 12, 9, SUBC)
+		local rail = K.list(dr, 6, 42, 106, 196)
+		local ph = K.new("Frame", nil, {})
+		local holder = K.mount(ph, dr, 118, 42, 360, 196, 1)
+		ph:Destroy()
+		local isOpen, token, rows = false, 0, {}
+
+		local function dock(h)
+			WindowContent.Parent = h
+			WindowContent.AnchorPoint, WindowContent.Position, WindowContent.Size = Vector2.zero, UDim2.new(), UDim2.fromScale(1, 1)
+		end
+		local function pick(key)
+			for k, r in rows do
+				r:SetAttribute("Sel", k == key)
+				K.tween(r, 0.2, {BackgroundTransparency = k == key and 0 or 1})
+			end
+			local n = info()[key]
+			if n then head.Text, sub.Text = n[1], n[2] end
+			go(key)
+		end
+		local function closeDrawer(instant)
+			if not isOpen then return end
+			isOpen = false
+			token += 1
+			local my = token
+			dock(K.menuHolder)
+			local function finish()
+				if token == my then scrim.Visible, dr.Visible = false, false end
+			end
+			if instant then finish() return end
+			K.tween(scrim, 0.25, {BackgroundTransparency = 1})
+			K.tween(dr, 0.25, {Position = UDim2.new(0.5, 0, 0.5, 26)})
+			task.delay(0.27, finish)
+		end
+		local function openDrawer(tab, want)
+			if not (Shell.attached and TOOLS[tab]) then return end
+			local names, first = info(), nil
+			K.clear(rail)
+			rows = {}
+			for _, key in TOOLS[tab] do
+				if names[key] and available(key) then
+					first = first or key
+					local r = K.row(rail, 34, function() pick(key) end)
+					local t = K.text(r, names[key][1], 8, 0, 92, 34, 10, WHITE, BOLD)
+					t.TextWrapped = true
+					rows[key] = r
+				end
+			end
+			if not first then K.empty(rail, "Nothing is available here yet", 0, 0, 100, 60) end
+			head.Text, sub.Text = tab .. " tools", "Feature Center"
+			token += 1
+			isOpen = true
+			dock(holder)
+			scrim.BackgroundTransparency = 1
+			scrim.Visible, dr.Visible = true, true
+			dr.Position = UDim2.new(0.5, 0, 0.5, 26)
+			K.tween(scrim, 0.3, {BackgroundTransparency = 0.45})
+			K.tween(dr, 0.4, {Position = UDim2.new(0.5, 0, 0.5, -6)}, Enum.EasingStyle.Back)
+			if want and rows[want] then first = want end
+			if first then pick(first) end
+		end
+		scrim.Activated:Connect(function() closeDrawer() end)
+		local x = K.button(dr, 448, 7, 30, 24, "✕", CHIP, function() closeDrawer() end, 11)
+		-- the drawer and scrim were created last, so they draw above every page
+		local show, close0 = Shell.Show, Shell.Close
+		function Shell.Show(name)
+			if isOpen and name ~= nil and name ~= Shell.current then closeDrawer(true) end
+			local r = show(name)
+			local X = Shell.Extra
+			if X and X.refresh then pcall(X.refresh, available) end
+			return r
+		end
+		Shell.Hide = function(n)
+			local X = Shell.Extra
+			local k = X and X.keys[n]
+			return k ~= nil and not available(k)
+		end
+		function Shell.Close()
+			closeDrawer(true)
+			return close0()
+		end
+		Shell.Tools = {Map = TOOLS, Info = info, Available = available, Go = go, Open = openDrawer, Close = closeDrawer}
+	end)
+	if not okTabs then warn("[FeatureTabs] " .. tostring(errTabs)) end
+end
 
 -- [NOVOLINE UI] host bindings: connects Util.Shell to the existing v739 features (nothing is re-implemented here)
 do
@@ -75355,10 +75596,26 @@ do
 		cmdList = out
 		local scripts = {}
 		if Util.FC and Util.FC.Categories then
-			for _, c in Util.FC.Categories() do
-				scripts[#scripts + 1] = {name = c[2], desc = c[3], run = function() Shell.Show("Scripts") Util.FC.Open(c[1]) end}
+			local T = Shell.Tools
+			local function go(k) Shell.Show("Scripts") if T then T.Go(k) elseif Util.FC.Open then Util.FC.Open(k) end end
+			if T and Util.FC.Goto then
+				local names = T.Info()
+				scripts[#scripts + 1] = {name = names.main[1], desc = names.main[2], run = function() go("main") end}
 			end
-			if Util.FC.OpenHub then scripts[#scripts + 1] = {name = "More tools", desc = "Bug report, user registry, player log", run = function() Shell.Show("Scripts") Util.FC.OpenHub() end} end
+			for _, c in Util.FC.Categories() do
+				scripts[#scripts + 1] = {name = c[2], desc = c[3], run = function() go(c[1]) end}
+			end
+			if T then
+				local names = T.Info()
+				for _, k in {"studio", "blocks", "bse", "share", "log", "bugreport"} do
+					if Util.FC.Page and Util.FC.Page(k) and names[k] then
+						scripts[#scripts + 1] = {name = names[k][1], desc = names[k][2], run = function()
+							if T.Available(k) then go(k) else say(names[k][1] .. " is not available for your account") end
+						end}
+					end
+				end
+			end
+			if Util.FC.OpenHub then scripts[#scripts + 1] = {name = "Feature Center", desc = "Every category and tool in one hub", run = function() Shell.Show("Scripts") Util.FC.OpenHub() end} end
 		end
 		return {
 			commands = out,
