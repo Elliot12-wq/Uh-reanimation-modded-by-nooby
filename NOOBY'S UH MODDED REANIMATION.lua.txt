@@ -5972,8 +5972,15 @@ if not FX.Settings.Transitions then return end
 local n = 0
 local bb = FX.BtnBase
 -- [DANCEFIX] depth-first walk with early exit instead of page:GetDescendants(); lists marked "NoCascade" (Movesets / Dances rows) are never entered
+local seenN = 0
 local function walk(parent)
 for _, d in ipairs(parent:GetChildren()) do
+-- [FREEZEFIX] a hidden page cannot show a visible widget: its subtree is skipped, layout / stroke objects are never entered, and one sweep is capped
+if onlyVisible then
+if d:IsA("UIComponent") or (d:IsA("GuiObject") and not d.Visible) then continue end
+seenN += 1
+if seenN > 1200 then return true end
+end
 local isBtn = d:IsA("TextButton") and d:GetAttribute("FXB")
 local isPop = not isBtn and d:IsA("Frame") and (d:GetAttribute("FXS") or d:GetAttribute("FXK"))
 if (isBtn or isPop) and (not onlyVisible or Util.IsGuiVisible(d)) then
@@ -9113,9 +9120,15 @@ end
 -- page / window reveal: button labels come into focus on the same stagger the bubble-pop cascade uses
 local function focus_in(page, onlyVisible)
 if not on() or plevel() > 3 then return end
-local n = 0
+local n, seenN = 0, 0
 local function walk(parent)
 for _, d in ipairs(parent:GetChildren()) do
+-- [FREEZEFIX] same pruning as FX.Cascade: hidden subtrees and layout / stroke objects are skipped, sweep capped
+if onlyVisible then
+if d:IsA("UIComponent") or (d:IsA("GuiObject") and not d.Visible) then continue end
+seenN += 1
+if seenN > 1200 then return true end
+end
 if d:IsA("TextButton") and d:GetAttribute("FXB") and (not onlyVisible or Util.IsGuiVisible(d)) then
 n = n + 1
 if n > 26 then return true end
@@ -9690,8 +9703,49 @@ if o.Parent and not o:FindFirstChildOfClass("UICorner") and (kinds[o.ClassName] 
 pcall(Util.FX.RoundCorner, o)
 end
 end
+-- [FREEZEFIX] shared budgeted work queue: per-descendant task.defer closures (UI construction bursts while modules load) drain across frames inside a small time budget instead of all in one frame
+Util.UIWork = Util.UIWork or (function()
+local W = {}
+local qf, qa, head, tail, running = {}, {}, 1, 0, false
+local function limit()
+local dev = type(_G) == "table" and _G.UHDevProfile
+local tier = type(dev) == "table" and tonumber(dev.Tier) or 3
+return tier <= 2 and 0.0018 or 0.0035
+end
+local function pump()
+while head <= tail do
+local t0, lim = os.clock(), limit()
+while head <= tail do
+local f, a = qf[head], qa[head]
+qf[head], qa[head] = nil, nil
+head += 1
+pcall(f, a)
+if os.clock() - t0 >= lim then break end
+end
+if head <= tail then task.wait() end
+end
+head, tail, running = 1, 0, false
+end
+function W.Add(f, a)
+tail += 1
+qf[tail], qa[tail] = f, a
+if not running then
+running = true
+task.defer(pump)
+end
+end
+W.ClickLate = function(d)
+local reg = Util.RegisterClickSnd
+if reg and d.Parent and (d:IsA("GuiButton") or d:IsA("TextBox")) then reg(d) end
+end
+W.ClickSndLate = function(o)
+local reg = Util.RegisterClickSnd
+if reg and o.Parent and (o:IsA("GuiButton") or o:IsA("TextBox") or o:IsA("ScrollingFrame") or o.Active) then reg(o) end
+end
+return W
+end)()
 UIMainFrame.DescendantAdded:Connect(function(o)
-if kinds[o.ClassName] ~= nil then task.defer(round, o) end
+if kinds[o.ClassName] ~= nil then Util.UIWork.Add(round, o) end
 end)
 end
 local SaveData = {}
@@ -11906,24 +11960,7 @@ Util.RegisterClickSnd = _registerclicksnd
 _registerclicksnd(UIMainWindow)
 UIMainWindow.DescendantAdded:Connect(function(v)
 if not v:IsA("GuiObject") then return end
-local q = Util.ClickSndQueue
-if not q then q = {n = 0, on = false} Util.ClickSndQueue = q end
-q.n = q.n + 1
-q[q.n] = v
-if q.on then return end
-q.on = true
-task.defer(function()
-q.on = false
-local n = q.n
-q.n = 0
-for i = 1, n do
-local o = q[i]
-q[i] = nil
-if o.Parent and (o:IsA("GuiButton") or o:IsA("TextBox") or o:IsA("ScrollingFrame") or o.Active) then
-_registerclicksnd(o)
-end
-end
-end)
+Util.UIWork.Add(Util.UIWork.ClickSndLate, v)
 end)
 local TopBarFrame = Util.Instance("Frame", UIMainWindow)
 TopBarFrame.Position = UDim2.new(0, 0, 0, 0)
@@ -13945,14 +13982,33 @@ Util.Goo = Util.Goo or (function()
 	end
 
 	-- cards: a squashed body, four drops that race to the corners, and the strands joining them
+	-- [FREEZEFIX] blob kits (holder + 9 blobs) are pooled and reused instead of being created / destroyed for every card on every page switch
+	local pool, BUILDS_PER_FRAME = {}, 3
 	local function build(s)
 		local card = s.card
-		local holder = Util.Instance("Frame", card.Parent)
-		holder.AnchorPoint, holder.Position, holder.Size = card.AnchorPoint, card.Position, card.Size
-		holder.BackgroundTransparency, holder.ZIndex = 1, card.ZIndex
-		s.holder, s.w, s.h = holder, card.Size.X.Offset, card.Size.Y.Offset
-		s.body, s.drops, s.necks = blob(holder), {}, {}
-		for i = 1, 4 do s.necks[i], s.drops[i] = blob(holder), blob(holder) end
+		local kit = table.remove(pool)
+		if not kit then
+			local holder = Util.Instance("Frame", nil)
+			holder.BackgroundTransparency = 1
+			kit = {holder = holder, body = blob(holder), drops = {}, necks = {}}
+			for i = 1, 4 do kit.necks[i], kit.drops[i] = blob(holder), blob(holder) end
+		end
+		local holder = kit.holder
+		holder.AnchorPoint, holder.Position, holder.Size, holder.ZIndex = card.AnchorPoint, card.Position, card.Size, card.ZIndex
+		holder.Parent = card.Parent
+		s.kit, s.holder, s.w, s.h = kit, holder, card.Size.X.Offset, card.Size.Y.Offset
+		s.body, s.drops, s.necks = kit.body, kit.drops, kit.necks
+	end
+	local function release(s)
+		local kit = s.kit
+		s.kit, s.holder = nil, nil
+		if not kit then return end
+		if #pool < 16 and kit.holder.Parent then
+			kit.holder.Parent = nil
+			pool[#pool + 1] = kit
+		else
+			kit.holder:Destroy()
+		end
 	end
 	local function draw(s, t)
 		if not s.holder then build(s) end
@@ -13973,7 +14029,7 @@ Util.Goo = Util.Goo or (function()
 	end
 	local function settle(s)
 		live[s] = nil
-		if s.holder then s.holder:Destroy() s.holder = nil end
+		release(s)
 		local cover, stroke = s.cover, s.stroke
 		cover.Visible, cover.BackgroundTransparency = true, 0
 		stroke.Transparency = 1
@@ -13989,10 +14045,15 @@ Util.Goo = Util.Goo or (function()
 		for _, tw in s.fades do tw:Play() end
 	end
 	local function step()
-		local now = os.clock()
+		local now, builds = os.clock(), 0
 		for s in live do
 			local t = now - s.start
-			if t >= CARD_TIME then settle(s) elseif t > 0 then draw(s, t) end
+			if t >= CARD_TIME then settle(s)
+			elseif t > 0 then
+				if s.holder then draw(s, t)
+				elseif builds < BUILDS_PER_FRAME then builds += 1 draw(s, t)
+				else s.start = now end -- over this frame's build budget: the card stays hidden and starts next frame
+			end
 		end
 		if not next(live) then
 			conn:Disconnect()
@@ -14003,7 +14064,7 @@ Util.Goo = Util.Goo or (function()
 		local s = states[card]
 		if not s then return end
 		states[card], live[s] = nil, nil
-		if s.holder then s.holder:Destroy() end
+		release(s)
 		for _, tw in s.fades or {} do tw:Cancel() end
 		s.cover.Visible = false
 		s.stroke.Transparency = s.rest
@@ -22398,7 +22459,7 @@ end
 function P.ApplyFont(slice)
 if not P.fontConn then
 P.fontConn = (P.root or UIMainWindow).DescendantAdded:Connect(function(d)
-if (cfg().UIFont or 1) ~= 1 then task.defer(function() pcall(fontFor, d) end) end
+if (cfg().UIFont or 1) ~= 1 then Util.UIWork.Add(fontFor, d) end
 end)
 end
 P.fontRun = (P.fontRun or 0) + 1
@@ -74939,6 +75000,7 @@ Util.Shell = (function()
 		table.clear(rows)
 		filter = "All"
 		local cats, seen, homeN = {"All", "Favorites", "Toggles"}, {}, 0
+		local sliceT = os.clock()
 		SaveData.ShellFavorites = SaveData.ShellFavorites or {}
 		for _, c in H.commands or {} do
 			if c.cat and not seen[c.cat] then seen[c.cat] = true table.insert(cats, c.cat) end
@@ -74965,6 +75027,7 @@ Util.Shell = (function()
 				tile(quickHost, homeN * 58, 0, 55, 34, c.name, homeN == 0 and "amber" or "red", "✦", function() run(c) end)
 				homeN += 1
 			end
+			if S.SliceBuild and os.clock() - sliceT >= 0.005 then task.wait() sliceT = os.clock() end -- [FREEZEFIX] background rebuilds give the frame back
 		end
 		if homeN == 0 then empty(quickHost, "No pinned commands", 0, 0, 113, 34) end
 		tabs(catRow, 0, 1, cats, function(n) filter = n applyFilter() end)
@@ -75159,9 +75222,7 @@ Util.Shell = (function()
 	end
 	WindowContent.ChildAdded:Connect(function(c) task.defer(fill, c) end)
 	WindowContent.DescendantAdded:Connect(function(d)
-		task.defer(function()
-			if d.Parent and (d:IsA("GuiButton") or d:IsA("TextBox")) then Util.RegisterClickSnd(d) end
-		end)
+		if d:IsA("GuiButton") or d:IsA("TextBox") then Util.UIWork.Add(Util.UIWork.ClickLate, d) end
 	end)
 	local sc = card(scripts, scripts.R, 176, 95, 159, 205)
 	text(sc, "Scripts", 8, 6, 100, 9, 7, WHITE, BOLD)
@@ -75927,8 +75988,10 @@ do
 	local cmdList = {}
 	local function build()
 		local out, seen = {}, {}
-		for _, e in Search.Entries do
+		local entries, sliceT = table.clone(Search.Entries), os.clock() -- [FREEZEFIX] snapshot: the registry keeps growing while a sliced scan yields
+		for _, e in entries do
 			if #out >= 300 then break end
+			if Shell.SliceBuild and os.clock() - sliceT >= 0.004 then task.wait() sliceT = os.clock() end
 			local okN, name = pcall(e.GetName)
 			if okN and type(name) == "string" and name ~= "" and e.Obj and e.Obj.Parent and e.Parent and e.Parent:IsDescendantOf(WindowContent) and not seen[name:lower()] then
 				local cat = Search.Titles[e.Parent] or Search.Headers[e.Parent] or "Other"
@@ -75936,7 +75999,7 @@ do
 				if e.Kind == "switch" and e.Lever then
 					c = {name = name, desc = e.Section or "", cat = cat, lever = e.Lever}
 				elseif e.Kind == "button" and e.Button and name:sub(-1) ~= ">" and not name:find("&gt;", 1, true) then
-					c = {name = name, desc = e.Section or "", cat = cat, run = function() press(e.Button) end}
+					c = {name = name, desc = e.Section or "", cat = cat, btn = e.Button, run = function() press(e.Button) end}
 				end
 				if c then
 					seen[name:lower()] = true
@@ -75951,7 +76014,7 @@ do
 			if c.run and hn < 2 then c.home = true hn += 1 end
 		end
 		local steps = {}
-		for _, e in Search.Entries do
+		for _, e in entries do
 			if #steps >= 3 then break end
 			if e.Kind == "input" and e.Sub == "slider" and e.Select and e.Obj and e.Obj.Parent and e.Parent and e.Parent:IsDescendantOf(WindowContent) then
 				local okN, name = pcall(e.GetName)
@@ -76082,15 +76145,53 @@ do
 		}
 	end
 	local bound = -1
+	-- [FREEZEFIX] a rebuild only happens when the command set really changed (the entry count also moves for sliders, dropdowns, music rows...)
 	local function rebind()
 		bound = #Search.Entries
-		Shell.Bind(build())
+		local t = build()
+		local R = Shell.RB
+		if not R then R = {} Shell.RB = R end
+		local oc, nc, same = R.cmds, t.commands, false
+		if oc and #oc == #nc and R.scripts == #t.scripts and #R.steps == #t.steppers then
+			same = true
+			for i = 1, #nc do
+				local o, n = oc[i], nc[i]
+				if o.name ~= n.name or o.lever ~= n.lever or o.btn ~= n.btn or o.cat ~= n.cat or o.desc ~= n.desc or o.quick ~= n.quick or o.home ~= n.home then same = false break end
+			end
+			if same then
+				for i, st in R.steps do
+					local n = t.steppers[i]
+					if st.value ~= n.value or st.label ~= n.label then same = false break end
+				end
+			end
+		end
+		if same then return end
+		R.cmds, R.steps, R.scripts = nc, t.steppers, #t.scripts
+		Shell.Bind(t)
 	end
-	rebind()
-	-- features register their controls as the script finishes loading: refresh the command lists when a page that shows them opens
+	rebind() -- first bind stays synchronous (nothing is on screen yet)
+	-- features register their controls as the script finishes loading: refresh the command lists in the background when a page that shows them opens (never inside the tab / restore transition)
 	local show = Shell.Show
 	function Shell.Show(name)
-		if (name == "Commands" or name == "Home" or name == nil) and #Search.Entries ~= bound then pcall(rebind) end
+		if (name == "Commands" or name == "Home" or name == nil) and #Search.Entries ~= bound then
+			local R = Shell.RB
+			if not R then R = {} Shell.RB = R end
+			if R.busy then R.queued = true
+			else
+				R.busy = true
+				task.spawn(function()
+					repeat
+						task.wait(math.max(0.5, 1.5 - (os.clock() - (R.last or 0))))
+						R.queued = false
+						Shell.SliceBuild = true
+						pcall(rebind)
+						Shell.SliceBuild = false
+						R.last = os.clock()
+					until not R.queued
+					R.busy = false
+				end)
+			end
+		end
 		return show(name)
 	end
 end
