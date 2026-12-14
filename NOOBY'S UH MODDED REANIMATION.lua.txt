@@ -13981,6 +13981,109 @@ Util.Goo = Util.Goo or (function()
 		b[2].CornerRadius = UDim.new(0, r)
 	end
 
+	-- [LIQUID STRETCH] one connected strand from the tapped option into a card: pooled tube segments along a curve,
+	-- driven by the same step as the cards. Timings are seconds at animation speed 1.
+	local SEGS, FLY, IMPACT, TAIL_END = 10, 0.28, 0.23, 0.46
+	local LIGHT, DARK = Color3.new(1, 1, 1), Color3.new()
+	local tubes = {}
+	local function clamp01(v) return math.clamp(v, 0, 1) end
+	local function smooth(v) v = clamp01(v) return v * v * (3 - 2 * v) end
+	local function bez(a, b, c, u) local v = 1 - u return v * v * a + 2 * v * u * b + u * u * c end
+	-- card rect in the canvas's design space, from Position / Size only (the card is hidden while this runs)
+	local function rect(o, canvas)
+		if o == canvas then return 0, 0, canvas.Size.X.Offset, canvas.Size.Y.Offset end
+		local px, py, pw, ph = rect(o.Parent, canvas)
+		local pos, size, anchor = o.Position, o.Size, o.AnchorPoint
+		local w, h = size.X.Scale * pw + size.X.Offset, size.Y.Scale * ph + size.Y.Offset
+		return px + pos.X.Scale * pw + pos.X.Offset - anchor.X * w, py + pos.Y.Scale * ph + pos.Y.Offset - anchor.Y * h, w, h
+	end
+	-- glass tube shading: bright specular line, body, deep side, thin rim reflection
+	local function glass(f, color)
+		local g = f:FindFirstChildOfClass("UIGradient") or Util.Instance("UIGradient", f)
+		g.Rotation = 90
+		g.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, color:Lerp(LIGHT, 0.1)),
+			ColorSequenceKeypoint.new(0.2, color:Lerp(LIGHT, 0.7)),
+			ColorSequenceKeypoint.new(0.38, color),
+			ColorSequenceKeypoint.new(0.78, color:Lerp(DARK, 0.3)),
+			ColorSequenceKeypoint.new(1, color:Lerp(LIGHT, 0.28)),
+		})
+	end
+	local function newTube()
+		local k = table.remove(tubes)
+		if k then return k end
+		local root = Util.Instance("Frame", nil)
+		root.BackgroundTransparency, root.Size, root.ZIndex = 1, UDim2.fromScale(1, 1), 50
+		k = {root = root, pill = blob(root), segs = {}}
+		for i = 1, SEGS do k.segs[i] = blob(root) end
+		k.head = blob(root)
+		k.parts = {k.pill, k.head, table.unpack(k.segs)}
+		for _, b in k.parts do b[1].ZIndex = 50 end
+		k.glow = Util.Instance("UIStroke", k.head[1])
+		k.glow.Thickness = 5
+		return k
+	end
+	local function dropTube(s)
+		local k = s.tube
+		if not k then return end
+		s.tube = nil
+		if #tubes < 8 and k.root.Parent then
+			k.root.Parent = nil
+			tubes[#tubes + 1] = k
+		else
+			k.root:Destroy()
+		end
+	end
+	local function strand(s, t)
+		local src, k = s.src, s.tube
+		if not k then
+			k = newTube()
+			s.tube = k
+			for _, b in k.parts do glass(b[1], s.liquid) end
+			k.glow.Color = Util.FX.Matte.Accent
+			k.root.Parent = src.canvas
+		end
+		local x0, y0 = src.x + src.w / 2, src.y + src.h * 0.3
+		local x1, y1 = s.x + s.ix, s.y + s.iy
+		local mx, my = x0, lerp(y0, y1, 0.75) -- rises straight out of the option, then bends to the card
+		local head, tail = smooth(t / FLY), smooth((t - 0.14) / (TAIL_END - 0.14))
+		local pull = clamp01(math.sqrt((x1 - x0) ^ 2 + (y1 - y0) ^ 2) * (head - tail) / 220)
+		local thick = lerp(1, 0.74, pull) * (1 - 0.45 * tail)
+
+		local ax, ay = bez(x0, mx, x1, tail), bez(y0, my, y1, tail)
+		for i = 1, SEGS do
+			local u = lerp(tail, head, i / SEGS)
+			local bx, by = bez(x0, mx, x1, u), bez(y0, my, y1, u)
+			local m = (i - 0.5) / SEGS
+			local width = math.max(lerp(20, 23, m) * thick * (1 - (0.25 + 0.45 * pull) * math.sin(m * math.pi)), 3)
+			local dx, dy = bx - ax, by - ay
+			put(k.segs[i], LIGHT, (ax + bx) / 2, (ay + by) / 2, math.sqrt(dx * dx + dy * dy) + width, width, width / 2, math.deg(math.atan2(dy, dx)))
+			ax, ay = bx, by
+		end
+
+		-- the leading bead flattens and spreads as it lands, then the card liquid takes over
+		if t < FLY + 0.08 then
+			local land = clamp01((t - FLY * 0.8) / 0.14)
+			local d = 24 * thick + 3
+			local hw, hh = lerp(d, 54, land), lerp(d, 28, land)
+			put(k.head, LIGHT, ax, ay, hw, hh, hh / 2)
+			k.glow.Transparency = lerp(0.74, 1, land)
+		else
+			k.head[1].Visible = false
+		end
+
+		-- the option itself swells, stretches upward and is drawn into the strand
+		local grow, gone = smooth(t / 0.12), smooth((t - 0.12) / 0.16)
+		if s.lead and gone < 1 then
+			local pw = lerp(lerp(src.w * 0.9, src.w * 0.44, grow), 8, gone)
+			local ph = lerp(lerp(src.h * 0.8, src.h * 1.35, grow), 6, gone)
+			put(k.pill, LIGHT, x0, src.y + src.h * 0.9 - ph / 2 - src.h * 0.5 * gone, pw, ph, math.min(pw, ph) / 2)
+			k.pill[1].BackgroundTransparency = lerp(0.65, 0, grow)
+		else
+			k.pill[1].Visible = false
+		end
+	end
+
 	-- cards: a squashed body, four drops that race to the corners, and the strands joining them
 	-- [FREEZEFIX] blob kits (holder + 9 blobs) are pooled and reused instead of being created / destroyed for every card on every page switch
 	local pool, BUILDS_PER_FRAME = {}, 3
@@ -13992,12 +14095,14 @@ Util.Goo = Util.Goo or (function()
 			holder.BackgroundTransparency = 1
 			kit = {holder = holder, body = blob(holder), drops = {}, necks = {}}
 			for i = 1, 4 do kit.necks[i], kit.drops[i] = blob(holder), blob(holder) end
+			kit.gloss = blob(holder)
+			kit.gloss[1].ZIndex, kit.gloss[1].Visible = 2, false
 		end
 		local holder = kit.holder
 		holder.AnchorPoint, holder.Position, holder.Size, holder.ZIndex = card.AnchorPoint, card.Position, card.Size, card.ZIndex
 		holder.Parent = card.Parent
 		s.kit, s.holder, s.w, s.h = kit, holder, card.Size.X.Offset, card.Size.Y.Offset
-		s.body, s.drops, s.necks = kit.body, kit.drops, kit.necks
+		s.body, s.drops, s.necks, s.gloss = kit.body, kit.drops, kit.necks, kit.gloss
 	end
 	local function release(s)
 		local kit = s.kit
@@ -14017,42 +14122,74 @@ Util.Goo = Util.Goo or (function()
 		local lead = spring(t, 13, 13)
 		local color = s.card.BackgroundColor3:Lerp(Color3.new(1, 1, 1), 0.1 * math.clamp(1 - t / CARD_TIME, 0, 1))
 		local bw, bh = lerp(w * 0.6, w, sx), lerp(h * 0.24, h, sy)
-		put(s.body, color, w / 2, h / 2, bw, bh, lerp(math.min(bw, bh) / 2, CARD_CORNER, math.clamp(t / 0.35, 0, 1)))
-		local d = lerp(math.max(math.min(w, h) * 0.46, 14), CARD_CORNER * 2, math.clamp(lead, 0, 1))
+		local ox, oy, grown = w / 2, h / 2, 1
+		if s.src then
+			color = s.liquid:Lerp(s.card.BackgroundColor3, clamp01(t / 0.42))
+			local q = math.exp(-8 * t) * math.sin(20 * t) * 0.11 -- impact squash, then elastic rebound
+			bw, bh = lerp(48, w, sx) * (1 + q), lerp(26, h, sy) * (1 - q)
+			ox, oy = lerp(s.ix, ox, lead), lerp(s.iy, oy, lead)
+			grown = math.clamp(t / 0.14, 0.3, 1)
+		end
+		put(s.body, color, ox, oy, bw, bh, lerp(math.min(bw, bh) / 2, CARD_CORNER, math.clamp(t / 0.35, 0, 1)))
+		if s.src then
+			local gh = math.max(bh * 0.06, 3)
+			put(s.gloss, LIGHT, ox, oy - bh / 2 + math.max(bh * 0.1, 5), bw * 0.62, gh, gh / 2)
+			s.gloss[1].BackgroundTransparency = lerp(0.68, 1, clamp01(t / CARD_TIME))
+		else
+			s.gloss[1].Visible = false
+		end
+		local d = lerp(math.max(math.min(w, h) * 0.46, 14), CARD_CORNER * 2, math.clamp(lead, 0, 1)) * grown
 		local thick = d * lerp(0.32, 0.8, math.clamp(sy, 0, 1))
 		for i = 1, 4 do
-			local dx = ((i % 2 == 1 and CARD_CORNER or w - CARD_CORNER) - w / 2) * lead
-			local dy = ((i <= 2 and CARD_CORNER or h - CARD_CORNER) - h / 2) * lead
-			put(s.drops[i], color, w / 2 + dx, h / 2 + dy, d, d, d / 2)
-			put(s.necks[i], color, w / 2 + dx / 2, h / 2 + dy / 2, math.sqrt(dx * dx + dy * dy), thick, thick / 2, math.deg(math.atan2(dy, dx)))
+			local dx = ((i % 2 == 1 and CARD_CORNER or w - CARD_CORNER) - ox) * lead
+			local dy = ((i <= 2 and CARD_CORNER or h - CARD_CORNER) - oy) * lead
+			put(s.drops[i], color, ox + dx, oy + dy, d, d, d / 2)
+			put(s.necks[i], color, ox + dx / 2, oy + dy / 2, math.sqrt(dx * dx + dy * dy), thick, thick / 2, math.deg(math.atan2(dy, dx)))
 		end
 	end
 	local function settle(s)
 		live[s] = nil
 		release(s)
+		dropTube(s)
 		local cover, stroke = s.cover, s.stroke
 		cover.Visible, cover.BackgroundTransparency = true, 0
 		stroke.Transparency = 1
 		s.card.Visible = true
 		local info = TweenInfo.new(0.22, Enum.EasingStyle.Quad)
+		local coverGoal, strokeGoal = {BackgroundTransparency = 1}, {Transparency = s.rest}
+		if s.src then
+			info = TweenInfo.new(0.36 / s.speed, Enum.EasingStyle.Quad)
+			cover.BackgroundColor3 = s.card.BackgroundColor3:Lerp(s.liquid, 0.22)
+			stroke.Color, stroke.Thickness, stroke.Transparency = Util.FX.Matte.Accent, s.thick + 1.8, 0.1
+			coverGoal.BackgroundColor3 = s.coverColor
+			strokeGoal.Color, strokeGoal.Thickness = s.color, s.thick
+		end
 		s.fades = {
-			TweenService:Create(cover, info, {BackgroundTransparency = 1}),
-			TweenService:Create(stroke, info, {Transparency = s.rest}),
+			TweenService:Create(cover, info, coverGoal),
+			TweenService:Create(stroke, info, strokeGoal),
 		}
 		s.fades[1].Completed:Once(function(state)
-			if state == Enum.PlaybackState.Completed then cover.Visible = false end
+			if state == Enum.PlaybackState.Completed then
+				cover.Visible = false
+				s.src = nil -- finished: a later Cancel must not restore stale colours
+			end
 		end)
 		for _, tw in s.fades do tw:Play() end
 	end
 	local function step()
 		local now, builds = os.clock(), 0
 		for s in live do
-			local t = now - s.start
+			local t = (now - s.start) * s.speed
+			if s.src then
+				if t <= 0 then continue end
+				if t < TAIL_END then strand(s, t) else dropTube(s) end
+				t -= IMPACT
+			end
 			if t >= CARD_TIME then settle(s)
 			elseif t > 0 then
 				if s.holder then draw(s, t)
 				elseif builds < BUILDS_PER_FRAME then builds += 1 draw(s, t)
-				else s.start = now end -- over this frame's build budget: the card stays hidden and starts next frame
+				else s.start = now - (s.src and IMPACT / s.speed or 0) end -- over this frame's build budget: the card stays hidden and starts next frame
 			end
 		end
 		if not next(live) then
@@ -14065,14 +14202,30 @@ Util.Goo = Util.Goo or (function()
 		if not s then return end
 		states[card], live[s] = nil, nil
 		release(s)
+		dropTube(s)
 		for _, tw in s.fades or {} do tw:Cancel() end
+		if s.src then
+			s.cover.BackgroundColor3, s.stroke.Color, s.stroke.Thickness = s.coverColor, s.color, s.thick
+		end
 		s.cover.Visible = false
 		s.stroke.Transparency = s.rest
 		card.Visible = true
 	end
-	function Goo.Reveal(card, cover, stroke, rest, delay)
+	-- src (optional) = {canvas, x, y, w, h}: the option the liquid stretches out of, in canvas design space
+	function Goo.Reveal(card, cover, stroke, rest, delay, src)
 		Goo.Cancel(card)
-		local s = {card = card, cover = cover, stroke = stroke, rest = rest, start = os.clock() + delay}
+		local s = {card = card, cover = cover, stroke = stroke, rest = rest, start = os.clock() + delay, speed = 1}
+		if src and card:IsDescendantOf(src.canvas) then
+			local x, y, w, h = rect(card, src.canvas)
+			s.src, s.x, s.y = src, x, y
+			s.lead, src.used = not src.used, true
+			s.speed = math.max(0.2, Util.FX.Cfg.UIAnimSpeed or 1)
+			s.start = os.clock() + delay / s.speed + (src.wait or 0)
+			s.ix = math.clamp(src.x + src.w / 2 - x, math.min(24, w / 2), math.max(w / 2, w - 24))
+			s.iy = math.clamp(src.y - y, math.min(24, h / 2), math.max(h / 2, h - 24))
+			s.liquid = Util.FX.Matte.Accent:Lerp(card.BackgroundColor3, 0.35)
+			s.color, s.thick, s.coverColor = stroke.Color, stroke.Thickness, cover.BackgroundColor3
+		end
 		states[card], live[s] = s, true
 		card.Visible = false
 		conn = conn or RunService.RenderStepped:Connect(step)
@@ -74769,13 +74922,13 @@ Util.Shell = (function()
 		S.Tilt.bind(c, false, flat)
 		return c
 	end
-	local function enter(p)
+	local function enter(p, src)
 		p.token += 1
 		p.frame.Visible = true
 		local gooey = FX.Settings.Transitions and not (FX.Lite and FX.Lite())
 		for i, e in p.cards do
 			if gooey then -- [GOO]
-				Util.Goo.Reveal(e[1], e[2], e[3], e[4], math.min(i - 1, 9) * 0.045)
+				Util.Goo.Reveal(e[1], e[2], e[3], e[4], math.min(i - 1, 9) * (src and math.min(0.07, 0.36 / #p.cards) or 0.045), src)
 			else
 				Util.Goo.Cancel(e[1])
 				e[2].Visible = false
@@ -75631,7 +75784,12 @@ Util.Shell = (function()
 		if not (switching and TabBlur.Pulse()) then pcall(FX.UIBlur, 8, 0.12, 0.3) end
 		header(name)
 		layoutNav()
-		enter(pages[name])
+		local src
+		local pv = navPrev[name]
+		if pv then -- where the selected tab comes to rest once layoutNav's tween lands
+			src = {canvas = canvas, x = canvas.Size.X.Offset / 2 - (navW + 1) / 2 + pv.x, y = canvas.Size.Y.Offset - 50, w = pv.w, h = 32, wait = switching and 0 or 0.14}
+		end
+		enter(pages[name], src)
 		if name == "Players" then select(target) renderPeople()
 		elseif name == "Music" then renderSongs()
 		elseif name == "Plus" then renderUsers() end
