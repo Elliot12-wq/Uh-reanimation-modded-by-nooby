@@ -74045,7 +74045,8 @@ Util.Shell = (function()
 		local b = new("TextButton", parent, {Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BackgroundColor3 = color or CHIP, BorderSizePixel = 0,
 			AutoButtonColor = false, Text = str or "", TextColor3 = WHITE, TextSize = math.max(size or 7, 8), FontFace = Font.new(FONT, BOLD)})
 		corner(b, math.min(9, h // 2))
-		if stateful then springPress(b) else pcall(FX.EnhanceButton, b) end
+		if stateful == "tab" then -- main tabs run their own hover/touch lift (S.TabFx) instead of the generic press spring
+		elseif stateful then springPress(b) else pcall(FX.EnhanceButton, b) end
 		b.Activated:Connect(function()
 			pcall(FX.Click, "click")
 			if fn then task.spawn(fn) end
@@ -75005,12 +75006,73 @@ Util.Shell = (function()
 	S.Extra.addIcons(S.IconOff, S.IconOn)
 	local items = {}
 	for _, n in ORDER do
-		local b = button(nav, 4, 3, 38, 32, "", CHIP, function() S.Show(n) end, 7, true)
+		local b = button(nav, 4, 3, 38, 32, "", CHIP, function() S.Show(n) end, 7, "tab")
 		b.BackgroundTransparency, b.ClipsDescendants = 1, true
-		local ic = text(b, S.IconOff[n], 5, 0, 28, 32, 15, WHITE, BOLD, MID)
+		-- the button stays put as a stable hit area; its contents live in `lf`, which the hover/touch lift moves
+		local lf = new("Frame", b, {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0})
+		local ic = text(lf, S.IconOff[n], 5, 0, 28, 32, 15, WHITE, BOLD, MID)
 		ic.TextStrokeColor3, ic.TextStrokeTransparency = WHITE, 1
-		items[n] = {button = b, label = text(b, n, 36, 0, 50, 32, 10, WHITE, BOLD), icon = ic, scale = Instance.new("UIScale", ic)}
+		items[n] = {button = b, lf = lf, label = text(lf, n, 36, 0, 50, 32, 10, WHITE, BOLD), icon = ic, scale = Instance.new("UIScale", ic), hover = false, press = false}
 	end
+	-- [TAB LIFT] mouse hover (PC) and touch press (mobile) raise a tab LIFT px and scale it up, same timing on both. It runs on AnchorPoint + UIScale so it never competes with layoutNav's
+	-- Position/Size tweens, and on the tab's contents (plus the selection pill while that tab is current) so the hit area never slides out from under the cursor (no enter/leave jitter).
+	-- Each rig keeps its two live tweens and cancels them before starting the next, so rapid hover/tap changes replace instead of fight; a touch release holds the lift HOLD s so a quick tap still reads.
+	S.TabFx = (function()
+		local LIFT, SCALE, H, HOLD = 2.5, 1.05, 32, 0.09
+		local k = 0.5 - 0.5 / SCALE -- AnchorPoint offset that keeps the UIScale growth centred on the tab
+		local UP, DOWN = Vector2.new(k, k + LIFT / (SCALE * H)), Vector2.zero
+		local function rig(o) return {o = o, sc = Instance.new("UIScale", o), up = false} end
+		local function go(r, up, hold)
+			if r.up == up then return end
+			r.up = up
+			if r.a then r.a:Cancel() r.s:Cancel() end
+			local t, d = up and 0.2 or 0.28, not up and hold or nil
+			r.a = tween(r.o, t, {AnchorPoint = up and UP or DOWN}, Enum.EasingStyle.Quint, d)
+			r.s = tween(r.sc, t, {Scale = up and SCALE or 1}, Enum.EasingStyle.Quint, d)
+		end
+		local pill = rig(indicator)
+		local fx = {}
+		local function hot(it) return it.hover or it.press end
+		local function sync(n, hold)
+			local it = items[n]
+			go(it.rig, hot(it), hold)
+			if n == S.current then go(pill, hot(it), hold) end
+		end
+		function fx.pill() -- the pill follows whichever tab is current (called after every layoutNav)
+			local it = items[S.current]
+			go(pill, it ~= nil and hot(it) or false)
+		end
+		function fx.reset(n)
+			local it = items[n]
+			if hot(it) then it.hover, it.press = false, false sync(n) end
+		end
+		function fx.drop() for _, n in ORDER do fx.reset(n) end end
+		for _, n in ORDER do
+			local it = items[n]
+			it.rig = rig(it.lf)
+			it.button.InputBegan:Connect(function(i)
+				local t = i.UserInputType
+				if t == Enum.UserInputType.MouseMovement then it.hover = true
+				elseif t == Enum.UserInputType.Touch then it.press = true
+				else return end
+				sync(n)
+			end)
+			it.button.InputEnded:Connect(function(i)
+				local t = i.UserInputType
+				if t == Enum.UserInputType.MouseMovement then it.hover = false sync(n)
+				elseif t == Enum.UserInputType.Touch then it.press = false sync(n, HOLD) end
+			end)
+		end
+		-- a touch that ends or is cancelled off its button must still let go, so nothing stays raised
+		Util.LinkDestroyI2C(nav, UserInputService.InputEnded:Connect(function(i)
+			if i.UserInputType ~= Enum.UserInputType.Touch then return end
+			for _, n in ORDER do
+				local it = items[n]
+				if it.press then it.press = false sync(n, HOLD) end
+			end
+		end))
+		return fx
+	end)()
 	function S.SwapIcon(n, on, instant)
 		local it = items[n]
 		local glyph = on and S.IconOn[n] or S.IconOff[n]
@@ -75030,7 +75092,7 @@ Util.Shell = (function()
 	local function layoutNav()
 		local x = 4
 		for _, n in ORDER do
-			if S.Hide and S.Hide(n) then items[n].button.Visible = false continue end
+			if S.Hide and S.Hide(n) then items[n].button.Visible = false S.TabFx.reset(n) continue end
 			items[n].button.Visible = true
 			local on = n == S.current
 			local w = on and 88 or 38
@@ -75046,6 +75108,7 @@ Util.Shell = (function()
 			end
 			x += w + 3
 		end
+		S.TabFx.pill()
 		if navW ~= x then
 			navW = x
 			tween(nav, 0.35, {Size = UDim2.fromOffset(x + 1, 38)})
@@ -75182,9 +75245,47 @@ Util.Shell = (function()
 		tween(title, 0.4, {Position = UDim2.fromOffset(50, 14), TextTransparency = 0})
 		tween(subtitle, 0.4, {Position = UDim2.fromOffset(50, 33), TextTransparency = 0}, nil, 0.05)
 	end
+	-- [TAB BLUR] one reused BlurEffect + a dim ease so the blur reads through the overlay; one live tween pair, the newest switch cancels the rest
+	local TabBlur = (function()
+		local B, PEAK, LIFT, REST = {}, 40, 0.5, 0.15
+		local Lighting = game:GetService("Lighting")
+		local fx, bt, dt, conn
+		local function stop()
+			if conn then conn:Disconnect() conn = nil end
+			if bt then bt:Cancel() bt = nil end
+			if dt then dt:Cancel() dt = nil end
+		end
+		local function phase(t, style, dir, size, dimTr, after)
+			bt = TweenService:Create(fx, TweenInfo.new(t, style, dir), {Size = size})
+			dt = S.open and TweenService:Create(dim, TweenInfo.new(t, style, dir), {BackgroundTransparency = dimTr}) or nil
+			conn = bt.Completed:Connect(function(state)
+				conn:Disconnect()
+				conn = nil
+				if state == Enum.PlaybackState.Completed then after() end
+			end)
+			bt:Play()
+			if dt then dt:Play() end
+		end
+		function B.Pulse()
+			if not (FX.Settings.Transitions and FX.Settings.Blur) or (FX.Lite and FX.Lite()) then return false end
+			stop()
+			if not (fx and fx.Parent) then
+				fx = new("BlurEffect", Lighting, {Name = "TabBlur", Size = 0, Enabled = false})
+			end
+			fx.Enabled = true
+			phase(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, PEAK, LIFT, function()
+				phase(0.65, Enum.EasingStyle.Cubic, Enum.EasingDirection.InOut, 0, REST, function()
+					fx.Enabled = false
+				end)
+			end)
+			return true
+		end
+		return B
+	end)()
 	function S.Show(name)
 		name = pages[name] and name or S.current or "Home"
 		if S.open and S.current == name then return end
+		local switching = S.open
 		if not S.open then
 			S.open = true
 			dim.Visible, nav.Visible, title.Visible, subtitle.Visible = true, true, true, true
@@ -75200,7 +75301,7 @@ Util.Shell = (function()
 			leave(pages[S.current])
 		end
 		S.current = name
-		pcall(FX.UIBlur, 8, 0.12, 0.3)
+		if not (switching and TabBlur.Pulse()) then pcall(FX.UIBlur, 8, 0.12, 0.3) end
 		header(name)
 		layoutNav()
 		enter(pages[name])
@@ -75214,6 +75315,7 @@ Util.Shell = (function()
 		S.open = false
 		pcall(FX.Click, "close")
 		pcall(FX.DimWorld, false)
+		S.TabFx.drop()
 		leave(pages[S.current])
 		tween(dim, 0.35, {BackgroundTransparency = 1})
 		tween(nav, 0.3, {Position = UDim2.new(0.5, 0, 1, 30)})
