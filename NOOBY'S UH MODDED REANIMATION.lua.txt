@@ -14552,6 +14552,219 @@ if gate.active and WindowContent.Visible then gate.Pump() end
 end))
 return gate
 end
+-- [DANCEVIRT] Dances / Favorite Dances: the dances stay plain data (store) and a few row instances are re-bound while scrolling.
+function G.Virtual(page, store, favOnly)
+local box = page:FindFirstChild("List")
+local ROW, OVER, PER_FRAME, MAX_ROWS = 56, 2, 3, 40
+local gate = {box = box, view = {}, pool = {}, filter = "", shown = 0, total = 0,
+token = 0, dirty = true, queued = false, pumping = false, broken = false, active = false}
+gates[box] = gate
+box:SetAttribute("NoCascade", true)
+local top, bottom, queue
+local function spacer(order)
+local f = Util.Instance("Frame", box)
+f.BackgroundTransparency = 1
+f.BorderSizePixel = 0
+f.Size = UDim2.new(1, 0, 0, 0)
+f.LayoutOrder = order
+return f
+end
+local function matches(rec)
+return gate.filter == "" or string.find(rec.key, gate.filter, 1, true) ~= nil
+end
+function gate.Build()
+gate.dirty = false
+local order = Util.Fav and Util.Fav.Order
+local favs, rest, total = {}, {}, 0
+for _, rec in store do
+local o = order and order("dance", rec.m.Hash)
+if o then total += 1 end
+if (o or not favOnly) and matches(rec) then
+if o then
+rec.fav = o
+favs[#favs + 1] = rec
+else
+rest[#rest + 1] = rec
+end
+end
+end
+table.sort(favs, function(a, b) return a.fav < b.fav end)
+table.move(rest, 1, #rest, #favs + 1, favs)
+gate.view, gate.total = favs, total
+end
+local function makeRow()
+local item = UI.CreateItemListItem(box)
+local row = item.Parent
+-- pool rows are not search entries: every dance has its own data entry
+local S = Util.Search
+local e = S.Items[item]
+if e then
+S.Items[item] = nil
+local i = table.find(S.Entries, e)
+if i then table.remove(S.Entries, i) end
+end
+row.Visible = false
+row.AutomaticSize = Enum.AutomaticSize.None
+row.Size = UDim2.new(1, 0, 0, ROW)
+item.AutomaticSize = Enum.AutomaticSize.None
+item.Size = UDim2.new(1, 0, 1, 0)
+local name = UI.CreateText(item, " ", 20, Enum.TextXAlignment.Left)
+local desc = UI.CreateText(item, " ", 12, Enum.TextXAlignment.Left)
+name.Name, desc.Name = "LabelName", "LabelDesc"
+for _, l in {name, desc} do
+l.TextWrapped = false
+l.TextTruncate = Enum.TextTruncate.AtEnd
+end
+name.Parent.Size = UDim2.new(1, 0, 0, 25)
+desc.Parent.Size = UDim2.new(1, 0, 0, 17)
+local r = {row = row, name = name, desc = desc}
+Util.LinkDestroyI2C(item, item.Activated:Connect(function()
+if r.rec then r.rec.open(page) end
+end))
+if Util.Fav and Util.Fav.PoolHeart then
+local ok, heart = pcall(Util.Fav.PoolHeart, "dance", item, function() return r.rec and r.rec.m end)
+if ok then r.heart = heart end
+end
+gate.pool[#gate.pool + 1] = r
+end
+-- one worker at a time, a few rows per frame, cancelled when the page closes or the list is reset
+function gate.Grow(want)
+if gate.pumping or gate.broken then return end
+gate.pumping = true
+local tok = gate.token
+task.spawn(function()
+while gate.token == tok and page.Visible and not gate.broken and #gate.pool < want do
+for _ = 1, math.min(PER_FRAME, want - #gate.pool) do
+local ok, err = pcall(makeRow)
+if not ok then
+gate.broken = true
+warn("[Dances] row build failed: " .. tostring(err))
+break
+end
+end
+queue()
+task.wait()
+end
+if gate.token == tok then gate.pumping = false end
+end)
+end
+function gate.Render()
+if not page.Visible or box.Parent == nil then return end
+if gate.dirty then gate.Build() end
+if not (top and top.Parent == box) then top = spacer(-1) end
+if not (bottom and bottom.Parent == box) then bottom = spacer(2 ^ 30) end
+local view, pool = gate.view, gate.pool
+local n = #view
+local rowH = ROW
+for _, r in pool do
+if r.row.Visible and r.row.AbsoluteSize.Y > 0 then
+rowH = r.row.AbsoluteSize.Y
+break
+end
+end
+local win = box.AbsoluteWindowSize.Y
+if win < 60 then win = 240 end
+local want = math.min(n, math.ceil(win / rowH) + OVER * 2 + 1, MAX_ROWS)
+if #pool < want then gate.Grow(want) end
+local have = #pool
+local first = math.clamp(math.floor(box.CanvasPosition.Y / rowH) - OVER, 0, math.max(0, n - have))
+local used = math.min(have, n - first)
+local live = {}
+for i = first + 1, first + used do
+local slot = (i - 1) % have + 1
+local r, rec = pool[slot], view[i]
+live[slot] = true
+if r.rec ~= rec then
+r.rec = rec
+r.name.Text = rec.m.Name .. " &gt;"
+r.desc.Text = rec.sub
+end
+r.row.LayoutOrder = i
+r.row.Visible = true
+if r.heart then Util.Fav.PaintHeart("dance", r.heart, rec.m.Hash) end
+end
+for slot = 1, have do
+if not live[slot] then
+pool[slot].rec = nil
+pool[slot].row.Visible = false
+end
+end
+top.Size = UDim2.new(1, 0, 0, first * ROW)
+bottom.Size = UDim2.new(1, 0, 0, (n - first - used) * ROW)
+gate.shown = used
+end
+queue = function()
+if gate.queued then return end
+gate.queued = true
+task.defer(function()
+gate.queued = false
+gate.Render()
+end)
+end
+gate.Queue = queue
+function gate.Add() end
+function gate.Collapse() end
+function gate.SetActive(on)
+gate.active = on and true or false
+if gate.active then queue() end
+end
+function gate.Push(rec)
+store[#store + 1] = rec
+gate.dirty = true
+queue()
+end
+function gate.Search(text)
+local f = string.lower(text or "")
+local old = gate.filter
+gate.filter = f
+if not gate.dirty and string.sub(f, 1, #old) == old then
+-- the query only got longer: narrow the current matches
+local view, w = gate.view, 0
+for i = 1, #view do
+local rec = view[i]
+view[i] = nil
+if matches(rec) then
+w += 1
+view[w] = rec
+end
+end
+else
+gate.dirty = true
+end
+box.CanvasPosition = Vector2.zero
+queue()
+end
+function gate.Reset()
+gate.token += 1
+gate.pumping, gate.broken = false, false
+for _, r in gate.pool do pcall(r.row.Destroy, r.row) end
+table.clear(gate.pool)
+gate.view, gate.dirty, gate.shown, gate.total = {}, true, 0, 0
+if not favOnly then
+local S, dead, keep = Util.Search, {}, {}
+for _, rec in store do
+if rec.entry then dead[rec.entry] = true end
+end
+for _, e in S.Entries do
+if not dead[e] then keep[#keep + 1] = e end
+end
+S.Entries = keep
+table.clear(store)
+end
+queue()
+end
+Util.LinkDestroyI2C(box, box:GetPropertyChangedSignal("CanvasPosition"):Connect(queue))
+Util.LinkDestroyI2C(box, box:GetPropertyChangedSignal("AbsoluteWindowSize"):Connect(queue))
+Util.LinkDestroyI2C(box, page:GetPropertyChangedSignal("Visible"):Connect(function()
+if page.Visible then
+queue()
+else
+gate.token += 1
+gate.pumping = false
+end
+end))
+return gate
+end
 return G
 end)()
 function UI.CreateItemListPage()
@@ -15503,6 +15716,8 @@ trigger(e.Button.Activated)
 elseif k == "item" then
 if e.Use and not alt then
 e.Use()
+elseif e.Open then
+e.Open()
 else
 trigger(e.Button.Activated)
 end
@@ -57571,7 +57786,9 @@ end
 paint(heart)
 heart.Activated:Connect(function()
 pcall(Util.FX.Click, "click", 1, 1)
-F.Toggle(st.kind, m, heart)
+local target = m
+if type(target) == "function" then target = target() end -- pooled row: whatever it shows now
+F.Toggle(st.kind, target, heart)
 end)
 return heart
 end
@@ -57744,12 +57961,33 @@ if changed then gate.Sync() end
 updateEmpty(st)
 end
 local schedule
+local function refreshVirtual(st)
+prep(st)
+local gate = st.favGate
+if gate then
+gate.Build()
+st.nFav = gate.total
+gate.Queue()
+updateEmpty(st)
+end
+local main = st.page and Util.ListGate.Get(st.page.List)
+if main then
+main.dirty = true
+main.Queue()
+end
+end
 local function worker(st)
 st.pending = false
 if st.busy then return end
 st.busy = true
+if st.virtual then
+table.clear(st.dirty)
+table.clear(st.favDirty)
+pcall(refreshVirtual, st)
+else
 pcall(flushOrig, st)
 pcall(flushFav, st)
+end
 st.busy = false
 if next(st.dirty) ~= nil then schedule(st) end
 end
@@ -57808,7 +58046,23 @@ st.favDirty[hash] = true
 schedule(st)
 note(st, on, m.Name)
 end
--- called by AddMoveset / AddDance for every row: draws the heart; an already-favorite row is moved to the top by the coalesced worker
+function F.Order(kind, hash)
+local st = state(kind)
+prep(st)
+return hash and st.ord[hash]
+end
+function F.PoolHeart(kind, item, getModule)
+return makeHeart(state(kind), getModule, item, false)
+end
+function F.PaintHeart(kind, heart, hash)
+local st = state(kind)
+prep(st)
+paint(heart, st.set[hash] == true)
+end
+function F.Touch(kind)
+schedule(state(kind))
+end
+-- called by AddMoveset for every row: draws the heart; an already-favorite row is moved to the top by the coalesced worker
 function F.Attach(kind, m, item, opener)
 local st = state(kind)
 local row = item.Parent
@@ -57878,7 +58132,8 @@ page.Position = UDim2.new(0.5, 360, 0.5, 0)
 page.Interactable = false
 page.Visible = false
 st.favPage = page
-st.favGate = Util.ListGate.Attach(page)
+st.virtual = kind == "dance"
+st.favGate = st.virtual and Util.ListGate.Virtual(page, Util.DanceStore, true) or Util.ListGate.Attach(page)
 local button = UI.CreateButton(MainPage, TITLE[kind] .. " &gt;", 20)
 BindListPageNav(page, st.favGate, button)
 updateEmpty(st)
@@ -57906,7 +58161,8 @@ DancesPage.ZIndex = 1
 DancesPage.Position = UDim2.new(0.5, 360, 0.5, 0)
 DancesPage.Interactable = false
 DancesPage.Visible = false
-local DancesGate = Util.ListGate.Attach(DancesPage)
+Util.DanceStore = {}
+local DancesGate = Util.ListGate.Virtual(DancesPage, Util.DanceStore, false)
 local DancesOpenButton = UI.CreateButton(MainPage, "Dances &gt;", 20)
 BindListPageNav(DancesPage, DancesGate, DancesOpenButton)
 if Util.Fav and not pcall(Util.Fav.Setup, "dance", DancesPage) then warn("[Favorites] Favorite Dances page failed to build") end
@@ -58869,32 +59125,6 @@ pcall(m.LoadConfig, SaveData.ModuleConfigs[m.Hash])
 end
 end
 table.insert(DanceableDances, m)
-local item = UI.CreateItemListItem(DancesPage.List)
-local msname = UI.CreateText(item, m.Name .. " &gt;", 20, Enum.TextXAlignment.Left)
-local msdesc = UI.CreateText(item, string.split(m.Description, "\n")[1], 12, Enum.TextXAlignment.Left)
-msname.Name = "LabelName"
-msdesc.Name = "LabelDesc"
-item.Parent.Name = m.Name .. " " .. m.Description
-pcall(function()
-Util.Search.Hook(item, {
-Group = "dance",
-Hint = "tap = play / stop, hold = open",
-Use = function()
-if Util.EffectLockBlocked and Util.EffectLockBlocked("dance") then return end
-if CurrentDance == m then
-CurrentDance = nil
-Util.Notify("Dance stopped: " .. m.Name)
-else
-CurrentDance = m
-Util.Notify("Dance: " .. m.Name)
-end
-end,
-State = function()
-if CurrentDance == m then return "PLAYING" end
-return nil
-end,
-})
-end)
 local detail
 local function openDetail(host)
 if detail and detail.Parent then return end
@@ -58957,8 +59187,44 @@ tween.Completed:Once(function()
 page.Interactable = true
 end)
 end
-Util.LinkDestroyI2C(item, item.Activated:Connect(function() openDetail(DancesPage) end))
-if Util.Fav then pcall(Util.Fav.Attach, "dance", m, item, openDetail) end
+-- [DANCEVIRT] no row instances per dance: Dances / Favorite Dances draw from Util.DanceStore
+local sub = string.split(m.Description, "\n")[1]
+local full = m.Name .. " " .. m.Description
+local list = DancesPage.List
+local rec = {m = m, sub = sub, key = string.lower(full), open = openDetail}
+pcall(function()
+local label = (tostring(m.Name):gsub("<[^<>]->", ""))
+rec.entry = {
+Kind = "item",
+Group = "dance",
+Obj = list,
+Parent = list,
+Hint = "tap = play / stop, hold = open",
+GetName = function() return label end,
+GetDesc = function() return sub end,
+GetExtra = function() return full end,
+Open = function() openDetail(DancesPage) end,
+Use = function()
+if Util.EffectLockBlocked and Util.EffectLockBlocked("dance") then return end
+if CurrentDance == m then
+CurrentDance = nil
+Util.Notify("Dance stopped: " .. m.Name)
+else
+CurrentDance = m
+Util.Notify("Dance: " .. m.Name)
+end
+end,
+State = function()
+if CurrentDance == m then return "PLAYING" end
+return nil
+end,
+}
+local S = Util.Search
+S.Entries[#S.Entries + 1] = rec.entry
+end)
+local gate = Util.ListGate.Get(list)
+if gate then gate.Push(rec) end
+if Util.Fav then pcall(function() if Util.Fav.Order("dance", m.Hash) then Util.Fav.Touch("dance") end end) end
 return m.Name
 end
 end
