@@ -13961,7 +13961,7 @@ end
 Util.Goo = Util.Goo or (function()
 	local Goo = {}
 	local RunService, TweenService = game:GetService("RunService"), game:GetService("TweenService")
-	local CARD_TIME, CARD_CORNER, ROW = 0.55, 12, 20
+	local CARD_TIME, CARD_CORNER, ROW = 0.62, 12, 20
 	local states, live, conn = {}, {}, nil
 
 	local function lerp(a, b, k) return a + (b - a) * k end
@@ -13981,111 +13981,31 @@ Util.Goo = Util.Goo or (function()
 		b[2].CornerRadius = UDim.new(0, r)
 	end
 
-	-- [LIQUID STRETCH] one connected strand from the tapped option into a card: pooled tube segments along a curve,
-	-- driven by the same step as the cards. Timings are seconds at animation speed 1.
-	local SEGS, FLY, IMPACT, TAIL_END = 10, 0.28, 0.23, 0.46
-	local LIGHT, DARK = Color3.new(1, 1, 1), Color3.new()
-	local tubes = {}
+	-- [LIQUID STRETCH] cards are pulled out of one another: each card (the first one out of the tapped option) bulges out of the
+	-- previous card on a thick, pinching strand, rides separate damped springs past its size, then settles while the strand
+	-- thins, snaps back and is absorbed. Each card body is two overlapping rounded blobs (a wide bar and a tall bar).
+	-- Timings are seconds at animation speed 1.
+	local NECK, GAP = 5, 0.085
+	local lastS -- previous card of the batch being revealed
 	local function clamp01(v) return math.clamp(v, 0, 1) end
 	local function smooth(v) v = clamp01(v) return v * v * (3 - 2 * v) end
-	local function bez(a, b, c, u) local v = 1 - u return v * v * a + 2 * v * u * b + u * u * c end
-	-- card rect in the canvas's design space, from Position / Size only (the card is hidden while this runs)
-	local function rect(o, canvas)
-		if o == canvas then return 0, 0, canvas.Size.X.Offset, canvas.Size.Y.Offset end
-		local px, py, pw, ph = rect(o.Parent, canvas)
+	-- rect of a card in the root's design space, from Position / Size only (the card is hidden while this runs)
+	local function rect(o, root)
+		if o == root then return 0, 0, root.Size.X.Offset, root.Size.Y.Offset end
+		local px, py, pw, ph = rect(o.Parent, root)
 		local pos, size, anchor = o.Position, o.Size, o.AnchorPoint
 		local w, h = size.X.Scale * pw + size.X.Offset, size.Y.Scale * ph + size.Y.Offset
 		return px + pos.X.Scale * pw + pos.X.Offset - anchor.X * w, py + pos.Y.Scale * ph + pos.Y.Offset - anchor.Y * h, w, h
 	end
-	-- glass tube shading: bright specular line, body, deep side, thin rim reflection
-	local function glass(f, color)
-		local g = f:FindFirstChildOfClass("UIGradient") or Util.Instance("UIGradient", f)
-		g.Rotation = 90
-		g.Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, color:Lerp(LIGHT, 0.1)),
-			ColorSequenceKeypoint.new(0.2, color:Lerp(LIGHT, 0.7)),
-			ColorSequenceKeypoint.new(0.38, color),
-			ColorSequenceKeypoint.new(0.78, color:Lerp(DARK, 0.3)),
-			ColorSequenceKeypoint.new(1, color:Lerp(LIGHT, 0.28)),
-		})
-	end
-	local function newTube()
-		local k = table.remove(tubes)
-		if k then return k end
-		local root = Util.Instance("Frame", nil)
-		root.BackgroundTransparency, root.Size, root.ZIndex = 1, UDim2.fromScale(1, 1), 50
-		k = {root = root, pill = blob(root), segs = {}}
-		for i = 1, SEGS do k.segs[i] = blob(root) end
-		k.head = blob(root)
-		k.parts = {k.pill, k.head, table.unpack(k.segs)}
-		for _, b in k.parts do b[1].ZIndex = 50 end
-		k.glow = Util.Instance("UIStroke", k.head[1])
-		k.glow.Thickness = 5
-		return k
-	end
-	local function dropTube(s)
-		local k = s.tube
-		if not k then return end
-		s.tube = nil
-		if #tubes < 8 and k.root.Parent then
-			k.root.Parent = nil
-			tubes[#tubes + 1] = k
-		else
-			k.root:Destroy()
-		end
-	end
-	local function strand(s, t)
-		local src, k = s.src, s.tube
-		if not k then
-			k = newTube()
-			s.tube = k
-			for _, b in k.parts do glass(b[1], s.liquid) end
-			k.glow.Color = Util.FX.Matte.Accent
-			k.root.Parent = src.canvas
-		end
-		local x0, y0 = src.x + src.w / 2, src.y + src.h * 0.3
-		local x1, y1 = s.x + s.ix, s.y + s.iy
-		local mx, my = x0, lerp(y0, y1, 0.75) -- rises straight out of the option, then bends to the card
-		local head, tail = smooth(t / FLY), smooth((t - 0.14) / (TAIL_END - 0.14))
-		local pull = clamp01(math.sqrt((x1 - x0) ^ 2 + (y1 - y0) ^ 2) * (head - tail) / 220)
-		local thick = lerp(1, 0.74, pull) * (1 - 0.45 * tail)
-
-		local ax, ay = bez(x0, mx, x1, tail), bez(y0, my, y1, tail)
-		for i = 1, SEGS do
-			local u = lerp(tail, head, i / SEGS)
-			local bx, by = bez(x0, mx, x1, u), bez(y0, my, y1, u)
-			local m = (i - 0.5) / SEGS
-			local width = math.max(lerp(20, 23, m) * thick * (1 - (0.25 + 0.45 * pull) * math.sin(m * math.pi)), 3)
-			local dx, dy = bx - ax, by - ay
-			put(k.segs[i], LIGHT, (ax + bx) / 2, (ay + by) / 2, math.sqrt(dx * dx + dy * dy) + width, width, width / 2, math.deg(math.atan2(dy, dx)))
-			ax, ay = bx, by
-		end
-
-		-- the leading bead flattens and spreads as it lands, then the card liquid takes over
-		if t < FLY + 0.08 then
-			local land = clamp01((t - FLY * 0.8) / 0.14)
-			local d = 24 * thick + 3
-			local hw, hh = lerp(d, 54, land), lerp(d, 28, land)
-			put(k.head, LIGHT, ax, ay, hw, hh, hh / 2)
-			k.glow.Transparency = lerp(0.74, 1, land)
-		else
-			k.head[1].Visible = false
-		end
-
-		-- the option itself swells, stretches upward and is drawn into the strand
-		local grow, gone = smooth(t / 0.12), smooth((t - 0.12) / 0.16)
-		if s.lead and gone < 1 then
-			local pw = lerp(lerp(src.w * 0.9, src.w * 0.44, grow), 8, gone)
-			local ph = lerp(lerp(src.h * 0.8, src.h * 1.35, grow), 6, gone)
-			put(k.pill, LIGHT, x0, src.y + src.h * 0.9 - ph / 2 - src.h * 0.5 * gone, pw, ph, math.min(pw, ph) / 2)
-			k.pill[1].BackgroundTransparency = lerp(0.65, 0, grow)
-		else
-			k.pill[1].Visible = false
-		end
+	local function place(card, src)
+		local root = src and src.canvas or (card.Parent and card.Parent.Parent and card.Parent.Parent.Parent)
+		if not (root and typeof(root) == "Instance" and root:IsA("GuiObject") and card:IsDescendantOf(root)) then return end
+		if root.Size.X.Scale ~= 0 or root.Size.Y.Scale ~= 0 then return end
+		local ok, x, y, w, h = pcall(rect, card, root)
+		if ok then return root, x, y, w, h end
 	end
 
-	-- cards: a squashed body, four drops that race to the corners, and the strands joining them
-	-- [FREEZEFIX] blob kits (holder + 9 blobs) are pooled and reused instead of being created / destroyed for every card on every page switch
+	-- [FREEZEFIX] blob kits (holder + 2 body blobs + strand segments) are pooled and reused instead of being created / destroyed for every card on every page switch
 	local pool, BUILDS_PER_FRAME = {}, 3
 	local function build(s)
 		local card = s.card
@@ -14093,16 +14013,15 @@ Util.Goo = Util.Goo or (function()
 		if not kit then
 			local holder = Util.Instance("Frame", nil)
 			holder.BackgroundTransparency = 1
-			kit = {holder = holder, body = blob(holder), drops = {}, necks = {}}
-			for i = 1, 4 do kit.necks[i], kit.drops[i] = blob(holder), blob(holder) end
-			kit.gloss = blob(holder)
-			kit.gloss[1].ZIndex, kit.gloss[1].Visible = 2, false
+			kit = {holder = holder, wide = blob(holder), tall = blob(holder), necks = {}}
+			for i = 1, NECK do kit.necks[i] = blob(holder) end
 		end
+		for _, b in kit.necks do b[1].Visible = false end
 		local holder = kit.holder
 		holder.AnchorPoint, holder.Position, holder.Size, holder.ZIndex = card.AnchorPoint, card.Position, card.Size, card.ZIndex
 		holder.Parent = card.Parent
 		s.kit, s.holder, s.w, s.h = kit, holder, card.Size.X.Offset, card.Size.Y.Offset
-		s.body, s.drops, s.necks, s.gloss = kit.body, kit.drops, kit.necks, kit.gloss
+		s.wide, s.tall, s.necks = kit.wide, kit.tall, kit.necks
 	end
 	local function release(s)
 		local kit = s.kit
@@ -14118,60 +14037,61 @@ Util.Goo = Util.Goo or (function()
 	local function draw(s, t)
 		if not s.holder then build(s) end
 		local w, h = s.w, s.h
-		local sx, sy = spring(t, 10, 12), spring(t - 0.05, 9, 12) -- height trails width: the viscous wobble
-		local lead = spring(t, 13, 13)
-		local color = s.card.BackgroundColor3:Lerp(Color3.new(1, 1, 1), 0.1 * math.clamp(1 - t / CARD_TIME, 0, 1))
-		local bw, bh = lerp(w * 0.6, w, sx), lerp(h * 0.24, h, sy)
-		local ox, oy, grown = w / 2, h / 2, 1
-		if s.src then
-			color = s.liquid:Lerp(s.card.BackgroundColor3, clamp01(t / 0.42))
-			local q = math.exp(-8 * t) * math.sin(20 * t) * 0.11 -- impact squash, then elastic rebound
-			bw, bh = lerp(48, w, sx) * (1 + q), lerp(26, h, sy) * (1 - q)
-			ox, oy = lerp(s.ix, ox, lead), lerp(s.iy, oy, lead)
-			grown = math.clamp(t / 0.14, 0.3, 1)
+		local ox, oy = s.ox, s.oy -- where the liquid is pulled from (previous card / tapped option), in this card's space
+		local sx, sy = spring(t, 9, 11), spring(t - 0.07, 8, 11) -- height trails width: the viscous stretch, then thicken
+		local q = math.exp(-7 * t) * math.sin(15 * t) * 0.05 -- volume-keeping wobble while it settles
+		local k = clamp01(t / 0.4)
+		local color = s.card.BackgroundColor3:Lerp(s.liquid, 0.45 * (1 - smooth(k)))
+		local sag = math.sin(k * math.pi) * h * 0.02 -- a faint sag as the liquid pools
+		local cx, cy, from = w / 2, h / 2 + sag, 1
+		if ox then
+			local lead = spring(t, 9, 9) -- the bulge is dragged out of its source and overshoots a touch
+			cx, cy, from = lerp(ox, w / 2, lead), lerp(oy, h / 2, lead) + sag, 0.55
 		end
-		put(s.body, color, ox, oy, bw, bh, lerp(math.min(bw, bh) / 2, CARD_CORNER, math.clamp(t / 0.35, 0, 1)))
-		if s.src then
-			local gh = math.max(bh * 0.06, 3)
-			put(s.gloss, LIGHT, ox, oy - bh / 2 + math.max(bh * 0.1, 5), bw * 0.62, gh, gh / 2)
-			s.gloss[1].BackgroundTransparency = lerp(0.68, 1, clamp01(t / CARD_TIME))
-		else
-			s.gloss[1].Visible = false
-		end
-		local d = lerp(math.max(math.min(w, h) * 0.46, 14), CARD_CORNER * 2, math.clamp(lead, 0, 1)) * grown
-		local thick = d * lerp(0.32, 0.8, math.clamp(sy, 0, 1))
-		for i = 1, 4 do
-			local dx = ((i % 2 == 1 and CARD_CORNER or w - CARD_CORNER) - ox) * lead
-			local dy = ((i <= 2 and CARD_CORNER or h - CARD_CORNER) - oy) * lead
-			put(s.drops[i], color, ox + dx, oy + dy, d, d, d / 2)
-			put(s.necks[i], color, ox + dx / 2, oy + dy / 2, math.sqrt(dx * dx + dy * dy), thick, thick / 2, math.deg(math.atan2(dy, dx)))
+		local aw, ah = math.max(lerp(w * 0.5 * from, w, sx) * (1 + q), 2), math.max(lerp(h * 0.3 * from, h, sy) * (1 - q), 2)
+		local bw, bh = math.max(lerp(w * 0.3 * from, w, sx) * (1 - q), 2), math.max(lerp(h * 0.6 * from, h, sy) * (1 + q), 2)
+		local round = smooth(k)
+		put(s.wide, color, cx, cy, aw, ah, lerp(math.min(aw, ah) / 2, CARD_CORNER, round))
+		put(s.tall, color, cx, cy, bw, bh, lerp(math.min(bw, bh) / 2, CARD_CORNER, round))
+		if not ox then return end
+
+		-- the strand: pinches in the middle as it stretches, then its tail slides in and it snaps off the source
+		local tail = smooth((t - 0.16) / 0.34)
+		if tail < 1 then
+			s.necking = true
+			local ax, ay = lerp(ox, cx, tail), lerp(oy, cy, tail)
+			local dx, dy = cx - ax, cy - ay
+			local dist = math.sqrt(dx * dx + dy * dy)
+			local pull = clamp01(dist / 200)
+			local base = math.clamp(math.min(w, h) * 0.5, 12, 30) * smooth(t / 0.1) * (1 - 0.55 * tail)
+			local ang = math.deg(math.atan2(dy, dx))
+			for i = 1, NECK do
+				local m = (i - 0.5) / NECK
+				local thick = math.max(base * (1 - (0.2 + 0.5 * pull) * math.sin(m * math.pi)), 2)
+				put(s.necks[i], color, lerp(ax, cx, m), lerp(ay, cy, m), dist / NECK + thick, thick, thick / 2, ang)
+			end
+		elseif s.necking then
+			s.necking = false
+			for _, b in s.necks do b[1].Visible = false end
 		end
 	end
 	local function settle(s)
 		live[s] = nil
 		release(s)
-		dropTube(s)
 		local cover, stroke = s.cover, s.stroke
 		cover.Visible, cover.BackgroundTransparency = true, 0
-		stroke.Transparency = 1
+		cover.BackgroundColor3 = s.card.BackgroundColor3:Lerp(s.liquid, 0.22)
+		stroke.Color, stroke.Thickness, stroke.Transparency = s.accent, s.thick + 1.8, 0.1
 		s.card.Visible = true
-		local info = TweenInfo.new(0.22, Enum.EasingStyle.Quad)
-		local coverGoal, strokeGoal = {BackgroundTransparency = 1}, {Transparency = s.rest}
-		if s.src then
-			info = TweenInfo.new(0.36 / s.speed, Enum.EasingStyle.Quad)
-			cover.BackgroundColor3 = s.card.BackgroundColor3:Lerp(s.liquid, 0.22)
-			stroke.Color, stroke.Thickness, stroke.Transparency = Util.FX.Matte.Accent, s.thick + 1.8, 0.1
-			coverGoal.BackgroundColor3 = s.coverColor
-			strokeGoal.Color, strokeGoal.Thickness = s.color, s.thick
-		end
+		local info = TweenInfo.new(0.36 / s.speed, Enum.EasingStyle.Quad)
 		s.fades = {
-			TweenService:Create(cover, info, coverGoal),
-			TweenService:Create(stroke, info, strokeGoal),
+			TweenService:Create(cover, info, {BackgroundTransparency = 1, BackgroundColor3 = s.coverColor}),
+			TweenService:Create(stroke, info, {Transparency = s.rest, Color = s.color, Thickness = s.thick}),
 		}
 		s.fades[1].Completed:Once(function(state)
 			if state == Enum.PlaybackState.Completed then
 				cover.Visible = false
-				s.src = nil -- finished: a later Cancel must not restore stale colours
+				s.restore = nil -- finished: a later Cancel must not restore stale colours
 			end
 		end)
 		for _, tw in s.fades do tw:Play() end
@@ -14180,16 +14100,11 @@ Util.Goo = Util.Goo or (function()
 		local now, builds = os.clock(), 0
 		for s in live do
 			local t = (now - s.start) * s.speed
-			if s.src then
-				if t <= 0 then continue end
-				if t < TAIL_END then strand(s, t) else dropTube(s) end
-				t -= IMPACT
-			end
 			if t >= CARD_TIME then settle(s)
 			elseif t > 0 then
 				if s.holder then draw(s, t)
 				elseif builds < BUILDS_PER_FRAME then builds += 1 draw(s, t)
-				else s.start = now - (s.src and IMPACT / s.speed or 0) end -- over this frame's build budget: the card stays hidden and starts next frame
+				else s.start = now end -- over this frame's build budget: the card stays hidden and starts next frame
 			end
 		end
 		if not next(live) then
@@ -14202,30 +14117,36 @@ Util.Goo = Util.Goo or (function()
 		if not s then return end
 		states[card], live[s] = nil, nil
 		release(s)
-		dropTube(s)
 		for _, tw in s.fades or {} do tw:Cancel() end
-		if s.src then
+		if s.restore then
 			s.cover.BackgroundColor3, s.stroke.Color, s.stroke.Thickness = s.coverColor, s.color, s.thick
 		end
 		s.cover.Visible = false
 		s.stroke.Transparency = s.rest
 		card.Visible = true
 	end
-	-- src (optional) = {canvas, x, y, w, h}: the option the liquid stretches out of, in canvas design space
+	-- cards of one batch are revealed in order (delay 0 = first): each one is pulled out of the one before it, the first out of src (the tapped option)
 	function Goo.Reveal(card, cover, stroke, rest, delay, src)
 		Goo.Cancel(card)
-		local s = {card = card, cover = cover, stroke = stroke, rest = rest, start = os.clock() + delay, speed = 1}
-		if src and card:IsDescendantOf(src.canvas) then
-			local x, y, w, h = rect(card, src.canvas)
-			s.src, s.x, s.y = src, x, y
-			s.lead, src.used = not src.used, true
-			s.speed = math.max(0.2, Util.FX.Cfg.UIAnimSpeed or 1)
-			s.start = os.clock() + delay / s.speed + (src.wait or 0)
-			s.ix = math.clamp(src.x + src.w / 2 - x, math.min(24, w / 2), math.max(w / 2, w - 24))
-			s.iy = math.clamp(src.y - y, math.min(24, h / 2), math.max(h / 2, h - 24))
-			s.liquid = Util.FX.Matte.Accent:Lerp(card.BackgroundColor3, 0.35)
-			s.color, s.thick, s.coverColor = stroke.Color, stroke.Thickness, cover.BackgroundColor3
+		local cfg, matte = Util.FX.Cfg, Util.FX.Matte
+		local speed = math.max(0.2, cfg and cfg.UIAnimSpeed or 1)
+		local accent = matte and matte.Accent or card.BackgroundColor3
+		local s = {card = card, cover = cover, stroke = stroke, rest = rest, speed = speed, restore = true,
+			start = os.clock() + delay / speed + (src and src.wait or 0),
+			accent = accent, liquid = accent:Lerp(card.BackgroundColor3, 0.35),
+			color = stroke.Color, thick = stroke.Thickness, coverColor = cover.BackgroundColor3}
+		local prev = delay > 0 and lastS or nil
+		local root, x, y, w, h = place(card, src)
+		if root then
+			s.root, s.rx, s.ry, s.rw, s.rh = root, x, y, w, h
+			if prev and prev.root == root and states[prev.card] == prev then
+				s.ox, s.oy = prev.rx + prev.rw / 2 - x, prev.ry + prev.rh / 2 - y
+				s.start = math.max(s.start, prev.start + GAP / speed)
+			elseif src and src.canvas == root then
+				s.ox, s.oy = src.x + src.w / 2 - x, src.y + src.h * 0.3 - y
+			end
 		end
+		lastS = s
 		states[card], live[s] = s, true
 		card.Visible = false
 		conn = conn or RunService.RenderStepped:Connect(step)
@@ -34673,7 +34594,7 @@ function LimbReanimator.Config(parent, hiderKey)
 UI.CreateText(parent, "as mentioned in the README, this only works for SOME games,\nbecause 'modern' games create the Animator automatically which breaks limb reanimation", 10, Enum.TextXAlignment.Center)
 local modenames = LimbReanimator.GetModeNames()
 local dmode = UI.CreateDropdown(parent, "RootPart Mode", modenames, LimbReanimator.Mode + 1)
-local dvel = UI.CreateDropdown(parent, "RootPart Velocity", {"No Velocity", "Follow Character", "Fling-like"}, LimbReanimator.Velocity + 1)
+local dvel = UI.CreateDropdown(parent, "RootPart Velocity", {"No Velocity", "Follow Character", "Fling-like", "Smooth Follow", "Predictive Velocity"}, LimbReanimator.Velocity + 1)
 local dinit = UI.CreateDropdown(parent, "Init Mode", {"Reset Character", "CDSB + Reset", "CDSB + SSE + Kill"}, LimbReanimator.InitMode + 1)
 dmode.Changed:Connect(function(val)
 LimbReanimator.Mode = val - 1
@@ -34803,7 +34724,8 @@ end
 local BaseParts = {}
 local UnknownMotor6Ds = {}
 local Ragdoll = LimbReanimator.RagdollMode and true or false
-local VelInterp = LimbReanimator.VelInterpMode and LimbReanimator.VelInterpCore or false
+-- per-limb pose controller of the running mode (Velocity-Interpolated or Predictive Motion core, both expose Step / Reset / Clear); false for every other mode
+local VelInterp = LimbReanimator.VelInterpMode and LimbReanimator.VelInterpCore or LimbReanimator.PredictiveMode and LimbReanimator.PredictiveCore or false
 LimbReanimator.IJRun = LimbReanimator.IJMode and Reanimate.IndependentJoint or nil
 if LimbReanimator.IJRun then LimbReanimator.IJRun.Begin() end
 local RagdollParts, RagdollByPart, RGWC, RagdollWarned = {}, {}, {}, {}
@@ -36430,6 +36352,13 @@ if LimbReanimator.Velocity == 1 then
 rootvel = Reanimate.ClampRootVelocity(RCRootPart.Velocity)
 elseif LimbReanimator.Velocity == 2 then
 rootvel = Vector3.new(0, 16384, 0)
+elseif LimbReanimator.Velocity == 3 then
+rootvel = Reanimate.SmoothFollowVelocity(RCRootPart.Velocity, t)
+elseif LimbReanimator.Velocity == 4 then
+rootvel = Reanimate.PredictiveVelocity(RCRootPart.Velocity, t)
+else
+Reanimate.PredictiveState.T = nil -- Predictive Velocity restarts from the real velocity (history, acceleration and strength reset) when it is selected again
+Reanimate.SmoothFollowState.T = nil -- another method is active: Smooth Follow restarts from the real velocity when it is selected again
 end
 if LimbReanimator.Mode > LimbReanimator.PluginModeOffset then
 local pm = LimbReanimator.PluginModes[LimbReanimator.Mode - LimbReanimator.PluginModeOffset]
@@ -38488,6 +38417,300 @@ Reanimate.Stopping = false
 end
 end
 end
+-- ===== Predictive Motion Reanimation =====
+-- Every mapped limb measures the motion of its ORIGINAL animation target (map.CFrame, Motor6D transform space, never modified): linear and angular velocity from successive target samples (change / real elapsed time) and acceleration from the change of the measured velocity (clamped, smoothed). The pose written to the limb is the target plus a short, bounded lead: velocity x horizon + acceleration x horizon^2 / 2, so the real limb is already where the animation is about to be and the visible lag shrinks. The horizon is short and adaptive: it is scaled by a motion confidence (1 = consistent motion; it falls at once on abrupt changes and only rises again over CONF_RISE), by joint type and by the freshness of the last sample; the acceleration part is weighted down and can never dominate, braking never predicts a reversal and the lead is capped. A direction reversal replaces the old velocity at once and drops acceleration, confidence and the current lead; pose jumps / teleports / sampling gaps drop all measured motion; stale measurements fade out and are discarded. Between samples (ReplicateFPS10) the target is extrapolated along the measured velocity for at most one sample interval. All state lives in map.PM (cleared with the run: stop, method switch, respawn); the core owns no connection, loop or temporary object, runs only inside the Limb Reanimator's per-limb loop (same Step / Reset / Clear interface as the Velocity-Interpolated core) and falls back to the raw pose if a step errors.
+do
+local RS = SaveData.Reanimator
+local function num(k, d, lo, hi)
+	local v = math.clamp(tonumber(RS[k]) or d, lo, hi)
+	RS[k] = v
+	return v
+end
+local PC = {
+	Horizon = num("PredMotionHorizonMs", 25, 0, 100) / 1000,
+	AccWeight = num("PredMotionAccPct", 50, 0, 100) / 100,
+	Smooth = num("PredMotionSmoothMs", 25, 5, 100) / 1000,
+}
+LimbReanimator.PredictiveCfg = PC
+local exp, min, max, abs, PI = math.exp, math.min, math.max, math.abs, math.pi
+local ZERO = Vector3.zero
+-- MIN_DT / GAP: shortest interval a velocity is measured over / longest interval a measurement is trusted over; TELEPORT / JUMP_LIN / JUMP_ANG: target step (studs) / linear speed (studs/s) / angular speed (rad/s) above which a step is a pose jump, not motion; VF_TAU / VF_GAIN: velocity filter time constant for a steady motion and how much faster it follows a changing one; ACC_TAU / ACC_L / ACC_A: acceleration smoothing time and clamps (studs/s^2, rad/s^2); REV_L / REV_A: minimum linear / angular speed on both sides of a direction reversal; CHG_FREE / ABRUPT / CONF_RISE: relative velocity change that still counts as steady motion / above which no acceleration is estimated / time of consistent motion until full confidence; STALE_K / STALE_MIN / FADE: a measurement older than max(STALE_MIN, STALE_K x sample interval) fades out over FADE and is then discarded; EPS_L / EPS_A: speeds below which a limb counts as still (no lead); LEAD_L / LEAD_A: absolute lead caps (studs, rad)
+local MIN_DT, GAP = 0.008, 0.25
+local TELEPORT, JUMP_LIN, JUMP_ANG = 12, 60, 40
+local VF_TAU, VF_GAIN = 0.055, 3
+local ACC_TAU, ACC_L, ACC_A = 0.09, 150, 80
+local REV_L, REV_A = 1.0, 0.8
+local CHG_FREE, ABRUPT, CONF_RISE = 0.15, 0.4, 0.18
+local STALE_K, STALE_MIN, FADE = 2, 0.05, 0.06
+local EPS_L, EPS_A = 0.3, 0.2
+local LEAD_L, LEAD_A = 0.1, 0.07
+-- stability limits: HZ_K / AW_K scale the horizon / acceleration settings down internally (the settings still act proportionally), HZ_MAX caps the effective horizon (s), AW_MAX the acceleration weight, EXT_K damps the between-sample extrapolation, SM_MIN = shortest lead smoothing time (s), SLEW_L / SLEW_A = fastest the lead may change (studs/s, rad/s)
+local HZ_K, AW_K, HZ_MAX, AW_MAX, EXT_K = 0.6, 0.5, 0.03, 0.3, 0.8
+local SM_MIN, SLEW_L, SLEW_A = 0.045, 1.5, 1.2
+-- per joint type: hm scales the horizon, cm the lead caps (root / torso follow the body animation and get a shorter horizon, hands / feet move the most)
+local PROFILE = {
+	Root = {hm = 0.4, cm = 0.8},
+	Torso = {hm = 0.6, cm = 0.6},
+	Head = {hm = 0.6, cm = 0.6},
+	Limb = {hm = 0.9, cm = 0.9},
+	Distal = {hm = 1, cm = 1},
+}
+local function classify(map)
+	if map.RPart0 == "ROOT" or map.Part0 == "HumanoidRootPart" then return PROFILE.Root end
+	local n = string.lower(tostring(map.Part1 or map.RPart1 or ""))
+	if n:find("head", 1, true) then return PROFILE.Head end
+	if n:find("hand", 1, true) or n:find("foot", 1, true) then return PROFILE.Distal end
+	if n:find("arm", 1, true) or n:find("leg", 1, true) then return PROFILE.Limb end
+	return PROFILE.Torso
+end
+local function finite(v)
+	local m = v.Magnitude
+	return m == m and m < 1e9
+end
+local function finiteCF(cf)
+	return finite(cf.Position) and finite(cf.XVector) and finite(cf.YVector)
+end
+local function clampMag(v, m)
+	local l = v.Magnitude
+	if l > m then return v * (m / l) end
+	return v
+end
+local function rotVec(r)
+	local axis, ang = r:ToAxisAngle()
+	if ang > PI then ang -= 2 * PI end
+	if abs(ang) < 1e-7 then return ZERO end
+	return axis * ang
+end
+-- one measurement update of a velocity channel (linear or angular): V / A = filtered velocity / acceleration, RV = previous raw velocity, rv = new raw velocity measured over dt (da = time between the two velocity samples), c = confidence, revMin = minimum speed on both sides of a reversal, amax = acceleration clamp. Returns the new V, A and c
+local function measure(V, A, RV, rv, c, dt, da, revMin, amax)
+	local mv, mr = V.Magnitude, rv.Magnitude
+	if mv > revMin and mr > revMin and V:Dot(rv) < 0 then
+		-- direction reversal: the new direction replaces the old velocity at once, old acceleration and confidence are dropped
+		return rv, ZERO, 0
+	end
+	local dv = rv - V
+	local den = mv + mr
+	local chg = den > 1e-6 and dv.Magnitude / den or 0 -- 0 = same velocity, 1 = completely different
+	-- velocity: a steady motion is smoothed, a changing one is followed almost immediately
+	V += dv * (1 - exp(-dt * (1 + VF_GAIN * chg) / VF_TAU))
+	-- acceleration: from consecutive raw velocities, clamped against spikes and smoothed; an abrupt change is no acceleration estimate, the old estimate decays instead
+	if chg < ABRUPT then
+		A += (clampMag((rv - RV) / da, amax) - A) * (1 - exp(-dt / ACC_TAU))
+	else
+		A *= 0.5
+	end
+	-- confidence: falls at once with the change, rises again only over CONF_RISE of consistent motion
+	local s = max(0, 1 - max(0, chg - CHG_FREE) / (1 - CHG_FREE))
+	if s < c then c = s else c = min(s, c + dt / CONF_RISE) end
+	return V, A, c
+end
+-- predicted displacement over the horizon h: V h + A h^2 / 2 with A scaled by aw and limited to |A h| <= speed so it never dominates; the braking part of A only runs until the motion would stop (a deceleration never predicts a reversal), the sideways (turning) part stays; capped to `cap`
+local function lead(V, A, sp, h, aw, cap)
+	local u = V / sp
+	local a = clampMag(A * aw, 0.5 * sp / h)
+	local ap = a:Dot(u)
+	local ha = h
+	if ap < 0 then
+		local ts = sp / -ap
+		if ts < ha then ha = ts end
+	end
+	return clampMag(V * h + u * (ap * ha * (h - 0.5 * ha)) + (a - u * ap) * (0.5 * h * h), cap)
+end
+-- shared frame clock: one smoothing step per frame for every limb (GU = lead rising, GD = lead falling, which is 3x faster so a lead never lingers)
+local GN, GU, GD, GF = 0, 1, 1, 1 / 60
+local function frame(now)
+	if now == GN then return end
+	local fd = now - GN
+	GN = now
+	if not (fd > 0) then fd = 1 / 60 elseif fd > 0.1 then fd = 0.1 end
+	GF = fd
+	local sm = max(PC.Smooth, SM_MIN)
+	GU = 1 - exp(-fd / sm)
+	GD = 1 - exp(-fd / (sm * 0.5))
+end
+local Core = {Err = 0}
+LimbReanimator.PredictiveCore = Core
+function Core.Reset(map)
+	local st = map.PM
+	if st then st.Ready = false end
+end
+function Core.Clear(map)
+	map.PM = nil
+end
+-- tgt = original animation target (never modified), fresh = tgt was just sampled this call (a cached target is never a new sample), now = os.clock(); returns the predicted pose
+function Core.Impl(map, tgt, fresh, now)
+	local st = map.PM
+	if not st then
+		st = {Ready = false, P = classify(map), T = tgt, PT = tgt, TT = now, ST = now, PD = 0, SI = 0, N = 0, V = ZERO, A = ZERO, RV = ZERO, W = ZERO, WA = ZERO, RW = ZERO, CL = 0, CA = 0, SL = 0, SA = 0, LP = ZERO, LR = ZERO}
+		map.PM = st
+	end
+	frame(now)
+	local hl = Reanimate.HiddenLimbs
+	if hl and hl[map.RPart1] and (map.RPart0 == "ROOT" or not hl[map.RPart0]) then
+		st.Ready = false
+		return tgt
+	end
+	if not finiteCF(tgt) then
+		if not st.Ready then return tgt end
+		tgt, fresh = st.T, false
+	end
+	if not st.Ready then
+		st.Ready = true
+		st.T, st.PT, st.TT, st.ST, st.PD, st.SI, st.N = tgt, tgt, now, now, 0, 0, 0
+		st.V, st.A, st.RV, st.W, st.WA, st.RW = ZERO, ZERO, ZERO, ZERO, ZERO, ZERO
+		st.CL, st.CA, st.SL, st.SA = 0, 0, 0, 0
+		st.LP, st.LR = ZERO, ZERO
+		return tgt
+	end
+	if fresh then
+		local si = now - st.ST
+		if si > 0 and si <= GAP then
+			st.SI = st.SI > 0 and st.SI + (si - st.SI) * 0.25 or si
+		end
+		st.T, st.ST = tgt, now
+		local dt = now - st.TT
+		if dt < 0 then
+			-- clock went backwards: new measurement baseline
+			st.PT, st.TT = tgt, now
+		elseif dt >= MIN_DT then
+			local pp = st.PT
+			local dp = tgt.Position - pp.Position
+			local dr = rotVec(tgt * pp:Inverse())
+			st.PT, st.TT = tgt, now
+			local ml, ma = dp.Magnitude, dr.Magnitude
+			if dt > GAP or not (ml < TELEPORT and ml <= JUMP_LIN * dt and ma <= JUMP_ANG * dt) then
+				-- discontinuity (sampling gap, pose jump, animation switch, teleport, invalid data): nothing is measured from it, all measured motion and the lead are dropped so no outdated velocity keeps pulling the limb
+				st.N, st.PD = 0, 0
+				st.V, st.A, st.RV, st.W, st.WA, st.RW = ZERO, ZERO, ZERO, ZERO, ZERO, ZERO
+				st.CL, st.CA, st.SL, st.SA = 0, 0, 0, 0
+				st.LP, st.LR = ZERO, ZERO
+			else
+				local rl, rw = dp / dt, dr / dt
+				if st.N == 0 then
+					-- first velocity after a restart: seeded, no acceleration and no confidence yet
+					st.V, st.A, st.RV, st.W, st.WA, st.RW = rl, ZERO, rl, rw, ZERO, rw
+					st.N = 1
+				else
+					local da = st.PD > 0 and (dt + st.PD) * 0.5 or dt
+					local c0, c1 = st.CL, st.CA
+					local c
+					st.V, st.A, c = measure(st.V, st.A, st.RV, rl, c0, dt, da, REV_L, ACC_L)
+					st.CL, st.RV = c, rl
+					if c < c0 then st.LP *= c / c0 end
+					st.W, st.WA, c = measure(st.W, st.WA, st.RW, rw, c1, dt, da, REV_A, ACC_A)
+					st.CA, st.RW = c, rw
+					if c < c1 then st.LR *= c / c1 end
+				end
+				st.PD, st.SL, st.SA = dt, ml, ma
+			end
+		end
+	end
+	-- freshness of the measured motion: a measurement older than the expected sample interval fades out and is then discarded
+	local age = now - st.ST
+	if age < 0 then age = 0 end
+	local SI = st.SI
+	local lim = SI * STALE_K
+	if lim < STALE_MIN then lim = STALE_MIN end
+	local sf = 1
+	if age > lim then
+		sf = 1 - (age - lim) / FADE
+		if sf <= 0 then
+			sf = 0
+			if st.N > 0 then
+				st.N, st.PD = 0, 0
+				st.V, st.A, st.RV, st.W, st.WA, st.RW = ZERO, ZERO, ZERO, ZERO, ZERO, ZERO
+				st.CL, st.CA = 0, 0
+			end
+		end
+	end
+	-- target lead (tp / tr) and between-sample extrapolation (ox / oa) of both channels
+	local tp, tr, ox, oa = ZERO, ZERO, ZERO, ZERO
+	if sf > 0 then
+		local P = st.P
+		local hz = min(PC.Horizon * HZ_K, HZ_MAX) * P.hm * sf
+		local aw = min(PC.AccWeight * AW_K, AW_MAX)
+		local ex = age < SI * 1.25 and age or SI * 1.25
+		local V, cl = st.V, st.CL
+		local sp = V.Magnitude
+		if cl > 0.01 and sp > EPS_L then
+			local fs = min(1, (sp - EPS_L) / (EPS_L * 2))
+			if ex > 0.0005 then ox = clampMag(V * (ex * cl * cl * sf * fs * EXT_K), st.SL) end
+			local h = hz * cl * fs
+			if h > 0.0005 then tp = lead(V, st.A, sp, h, aw * cl, LEAD_L * P.cm) end
+		end
+		local W, ca = st.W, st.CA
+		local sw = W.Magnitude
+		if ca > 0.01 and sw > EPS_A then
+			local fs = min(1, (sw - EPS_A) / (EPS_A * 2))
+			if ex > 0.0005 then oa = clampMag(W * (ex * ca * ca * sf * fs * EXT_K), st.SA) end
+			local h = hz * ca * fs
+			if h > 0.0005 then tr = lead(W, st.WA, sw, h, aw * ca, LEAD_A * P.cm) end
+		end
+	end
+	-- the lead follows its target smoothly (falls faster than it rises); the extrapolation is added unsmoothed so the pose stays continuous when a new sample arrives
+	local lp, lr = st.LP, st.LR
+	lp += clampMag((tp - lp) * (tp.Magnitude < lp.Magnitude and GD or GU), SLEW_L * GF)
+	lr += clampMag((tr - lr) * (tr.Magnitude < lr.Magnitude and GD or GU), SLEW_A * GF)
+	st.LP, st.LR = lp, lr
+	local dpos, drot = lp + ox, lr + oa
+	local mp, mr = dpos.Magnitude, drot.Magnitude
+	if mp < 1e-6 and mr < 1e-6 then return tgt end
+	local rot = tgt.Rotation
+	if mr >= 1e-6 then rot = CFrame.fromAxisAngle(drot / mr, mr) * rot end
+	local out = rot + (tgt.Position + dpos)
+	if not finiteCF(out) then
+		st.Ready = false
+		return tgt
+	end
+	return out
+end
+-- safety net: should the controller ever raise an error the limb falls back to the raw animation pose (state restarts on the next call) instead of breaking the reanimation loop
+function Core.Step(map, tgt, fresh, now)
+	local ok, out = pcall(Core.Impl, map, tgt, fresh, now)
+	if ok and out then return out end
+	local st = map.PM
+	if st then st.Ready = false end
+	if not ok and Core.Err < 3 then
+		Core.Err += 1
+		warn("[Predictive Motion Reanimator] step error, the limb uses the raw animation pose: " .. tostring(out))
+	end
+	return tgt
+end
+local PMR = setmetatable({Name = "Predictive Motion Reanimation", HiderKey = "Predictive"}, {__index = LimbReanimator})
+Reanimate.PredictiveMotionReanimator = PMR
+function PMR.Config(parent)
+	UI.CreateText(parent, "Predictive Motion Reanimation: every limb measures the velocity and acceleration of the animation's own target pose and is written slightly ahead of it, so the real limbs lag less, especially when the animation changes direction. The look-ahead is short and adaptive: it fades out on direction changes, abrupt motion, stale or unreliable measurements and pose jumps, so responsiveness always wins over aggressive prediction. The animation's own pose is never overwritten, and it works with the Limb Reanimator's RootPart, init, fling and limb hider options.", 10, Enum.TextXAlignment.Center)
+	UI.CreateText(parent, "-=+ Predictive Motion Settings +=-", 12, Enum.TextXAlignment.Center)
+	local function slider(label, key, lo, hi, field, scale)
+		UI.CreateSlider(parent, label, RS[key], lo, hi, 1).Changed:Connect(function(val)
+			val = math.clamp(val, lo, hi)
+			RS[key] = val
+			PC[field] = val / scale
+		end)
+	end
+	slider("Prediction Horizon (ms)", "PredMotionHorizonMs", 0, 100, "Horizon", 1000)
+	slider("Acceleration Influence (%)", "PredMotionAccPct", 0, 100, "AccWeight", 100)
+	slider("Lead Smoothing (ms)", "PredMotionSmoothMs", 5, 100, "Smooth", 1000)
+	UI.CreateText(parent, "^^^ all settings apply live. The horizon is the maximum look-ahead (0 = prediction off, the limbs then use the raw animation pose); it is scaled down automatically per joint and by how consistent the measured motion is. Acceleration influence weights the acceleration part of the prediction (0 = velocity only). Lead smoothing is how quickly the lead follows changes of the measurement (it always falls faster than it rises).", 10, Enum.TextXAlignment.Center)
+	UI.CreateSeparator(parent)
+	UI.CreateText(parent, "RootPart / init / fling options below are shared with the Limb Reanimator.", 10, Enum.TextXAlignment.Center)
+	LimbReanimator.Config(parent, "Predictive")
+end
+function PMR.Start()
+	Core.Err = 0
+	LimbReanimator.PredictiveMode = true
+	local ok, err = pcall(LimbReanimator.Start)
+	LimbReanimator.PredictiveMode = nil
+	if not ok then
+		warn("[Predictive Motion Reanimator] failed to start: " .. tostring(err))
+		pcall(Util.Notify, "Predictive Motion Reanimator failed to start (see console): " .. tostring(err))
+		pcall(Reanimate.DestroyCharacter)
+		Reanimate.Starting = false
+		repeat task.wait() until Reanimate.Stopping
+		Reanimate.Stopping = false
+	end
+end
+end
 -- [HAT OWNERSHIP] Shared by the hat-based reanimators (Hats / Hair / Hat X Hair / Accessories). The SERVER decides who owns a part's physics: a client can only keep
 -- its claim by staying in range (SimulationRadius) and by writing consistent state - it can never force or hold ownership. This helper therefore only makes the
 -- existing logic tolerant and cheap:
@@ -38603,7 +38826,7 @@ HatReanimator.TorsoOffsetNames = {
 "7 - 6 but further from void (gl getting hatdrop)",
 "8 - STEVE's method V3 (most stable)",
 "9 - experimental do not use",
-"10 - NOOBY'S METHOD *EXPERIMENTAL!!!*",
+"10 - NOOBY'S METHOD",
 -- always listed: it used to be hidden whenever the character was not a loaded R15 rig at the moment this config was built; an R6 character falls back to method 7 when reanimating
 "11 - R15 Hat Reanimation (R15 only)",
 }
@@ -39969,14 +40192,13 @@ status.Permadeath = "pd errored, normal death used."
 end
 return res, fired
 end
--- dolteddown's pd COMPATIBILITY CHECKER [EXPERIMENTAL]. Reuses the shared pd detector above (pdStep / pdDeath / pdAsm / pdLive) PASSIVELY: it never sends the signal, never requests a Humanoid state, never touches Dead / joints / the character and never resets anything.
+-- dolteddown's pd COMPATIBILITY CHECKER. Reuses the shared pd detector above (pdStep / pdDeath / pdAsm / pdLive) PASSIVELY: it never sends the signal, never requests a Humanoid state, never touches Dead / joints / the character and never resets anything.
 -- A scan only judges once the detector confirms a REAL ragdoll (held 0.5s), then samples it for 1.2s. NOT COMPATIBLE is reserved for confirmed blockers (no replicatesignal, no Humanoid, ServerBreakJoints unreachable). Lost or missing evidence is "unavailable" or "partial", never "not compatible".
--- Wrapped in a function so it costs no extra local in this scope. UI: Util.PDCheckConfig(parent) for the UI.* pages, Util.PDCheck (State / Text() / Start / Stop / Active / Warn) for the glass page.
+-- Wrapped in a function so it costs no extra local in this scope. UI: Util.PDCheckConfig(parent) for the UI.* pages, Util.PDCheck (State / Text() / Start / Stop / Active) for the glass page.
 HatReanimator.PDCheck = (function()
 local PDC = {State = "idle", Summary = "", Lines = {}, Run = 0, Active = false, Status = {}}
-PDC.Name, PDC.Tag = "Dolteddown's Permadeath Checker", "[EXPERIMENTAL]"
+PDC.Name = "Dolteddown's Permadeath Checker"
 PDC.Ask = "Please ragdoll your character first so compatibility can be checked."
-PDC.Warn = "This compatibility checker is experimental. Results are estimates based on the conditions detected right now, and compatibility may vary between games, character configurations and ragdoll implementations. A result is never a guarantee."
 local HEAD = {
 idle = {"READY", "9A9AA8"}, waiting = {"WAITING FOR RAGDOLL", "DCA648"}, detected = {"RAGDOLL DETECTED", "5694E2"}, scanning = {"SCANNING COMPATIBILITY", "5694E2"},
 compatible = {"COMPATIBLE", "4EB27C"}, partial = {"PARTIALLY COMPATIBLE", "DCA648"}, incompatible = {"NOT COMPATIBLE", "D9645A"}, unavailable = {"SCAN UNAVAILABLE", "9A9AA8"},
@@ -40009,7 +40231,7 @@ return #out > 0 and table.concat(out, "; ") or "no ragdoll evidence"
 end
 function PDC.Text()
 local h = HEAD[PDC.State] or HEAD.idle
-local s = "<b><font color=\"#" .. h[2] .. "\">" .. h[1] .. "</font></b> <font color=\"#DCA648\">" .. PDC.Tag .. "</font>"
+local s = "<b><font color=\"#" .. h[2] .. "\">" .. h[1] .. "</font></b>"
 if PDC.Summary ~= "" then s ..= "\n" .. PDC.Summary end
 for _, l in PDC.Lines do
 local m = MARK[l[1]] or MARK.info
@@ -40195,8 +40417,7 @@ return true
 end
 -- UI.* pages (reanimator configs, Be someone's effect)
 function PDC.Config(parent)
-UI.CreateText(parent, "<b>" .. PDC.Name .. "</b> <font color=\"#DCA648\"><b>" .. PDC.Tag .. "</b></font>", 12, Enum.TextXAlignment.Center)
-UI.CreateText(parent, "<font color=\"#AAAAAA\">" .. PDC.Warn .. "</font>", 10, Enum.TextXAlignment.Center)
+UI.CreateText(parent, "<b>" .. PDC.Name .. "</b>", 12, Enum.TextXAlignment.Center)
 local btn, btxt = UI.CreateButton(parent, PDC.Active and "Cancel Check" or "Start Compatibility Check", 20)
 local out = UI.CreateText(parent, PDC.Text(), 11, Enum.TextXAlignment.Left)
 btn.Activated:Connect(function()
@@ -51974,6 +52195,67 @@ if m ~= m then return Vector3.zero end
 if m > 1500 then return vel * (1500 / m) end
 return vel
 end
+-- RootPart Velocity "Smooth Follow": exponential smoothing of the real character's root velocity, alpha = 1 - e^(-dt / tau) from real elapsed time (frame-rate independent, never overshoots). Tau = base time constant (s); it shortens as the gap to the real velocity grows (Ref = studs/s of gap that halves it) so real direction changes are not delayed, but never below TauMin; MaxAccel (studs/s^2) hard-bounds one step so a collision spike ramps instead of replicating; Gap / MaxDt = a longer pause restarts from the real velocity / longest dt integrated
+Reanimate.SmoothFollow = {Tau = 0.1, TauMin = 0.03, Ref = 16, MaxAccel = 1200, Gap = 0.25, MaxDt = 0.1}
+Reanimate.SmoothFollowState = {V = Vector3.zero, T = nil}
+function Reanimate.SmoothFollowVelocity(vel, now)
+local S, st = Reanimate.SmoothFollow, Reanimate.SmoothFollowState
+local target, last = Reanimate.ClampRootVelocity(vel), st.T
+st.T = now
+if not last or now - last > S.Gap then st.V = target return target end
+local dt = math.min(now - last, S.MaxDt)
+local v = st.V
+local err = target - v
+local step = err * (1 - math.exp(-dt / math.max(S.TauMin, S.Tau / (1 + err.Magnitude / S.Ref))))
+local cap, sm = S.MaxAccel * dt, step.Magnitude
+if sm > cap then step *= cap / sm end
+v += step
+st.V = v
+return v
+end
+-- RootPart Velocity "Predictive Velocity": the real root velocity plus a short, bounded acceleration lead. Acceleration = dv / real dt of successive samples (clamped to MaxAccel, smoothed with AccelTau). Lead = extra average velocity over Horizon (s) = 0.5 * accel * Horizon, so the extra distance never exceeds MaxDist (studs), it never reverses the measured direction (a stop is not predicted past zero) and it fades out below LowSpeed (studs/s). Adaptive strength: how much successive raw accelerations disagree (relative to their size, Floor = studs/s^2 of noise ignored) is averaged over IncTau; between IncLo and IncHi it smoothsteps the strength to 0, which falls with FadeTau and recovers with RiseTau, and the lead itself is low-passed with LeadTau, so nothing steps. Spike (studs/s^2) = collision / teleport: prediction is cut at once (fading out smoothly). Gap / MaxDt / MinDt = a longer pause restarts from the real velocity / longest dt integrated / samples closer than this are skipped
+Reanimate.Predictive = {Horizon = 0.08, MaxDist = 1.2, MaxAccel = 600, Spike = 4000, Floor = 40, AccelTau = 0.05, LeadTau = 0.04, IncTau = 0.15, IncLo = 0.3, IncHi = 0.7, RiseTau = 0.3, FadeTau = 0.08, LowSpeed = 4, Gap = 0.25, MaxDt = 0.1, MinDt = 0.004}
+Reanimate.PredictiveState = {V = Vector3.zero, A = Vector3.zero, R = Vector3.zero, L = Vector3.zero, O = Vector3.zero, I = 0, S = 0, T = nil}
+function Reanimate.PredictiveVelocity(vel, now)
+local P, st = Reanimate.Predictive, Reanimate.PredictiveState
+local v, last = Reanimate.ClampRootVelocity(vel), st.T
+if not last or now < last or now - last > P.Gap then
+st.V, st.A, st.R, st.L, st.O, st.I, st.S, st.T = v, Vector3.zero, Vector3.zero, Vector3.zero, v, 0, 0, now
+return v
+end
+local dt = now - last
+if dt < P.MinDt then return st.O end
+st.T = now
+local dc = math.min(dt, P.MaxDt)
+local raw = (v - st.V) / dt
+local rm = raw.Magnitude
+local spike = rm > P.Spike
+if rm > P.MaxAccel then raw *= P.MaxAccel / rm rm = P.MaxAccel end
+local rp = st.R
+st.R = raw
+local I = st.I
+if spike then I = 1 else I += ((raw - rp).Magnitude / (rm + rp.Magnitude + P.Floor) - I) * (1 - math.exp(-dc / P.IncTau)) end
+st.I = I
+local A = st.A + (raw - st.A) * (1 - math.exp(-dc / P.AccelTau))
+st.A = A
+local k = math.clamp((I - P.IncLo) / (P.IncHi - P.IncLo), 0, 1)
+local target, S = 1 - k * k * (3 - 2 * k), st.S
+S += (target - S) * (1 - math.exp(-dc / (target < S and P.FadeTau or P.RiseTau)))
+st.S = S
+local vm = v.Magnitude
+local lead = st.L
+lead += (A * (0.5 * P.Horizon * S * math.min(vm / P.LowSpeed, 1)) - lead) * (1 - math.exp(-dc / P.LeadTau))
+local lm, maxl = lead.Magnitude, P.MaxDist / P.Horizon
+if lm > maxl then lead *= maxl / lm end
+if vm > 1e-3 then
+local along = lead:Dot(v) / vm
+if along < -vm then lead += v * ((-vm - along) / vm) end
+end
+st.L, st.V = lead, v
+local out = v + lead
+st.O = out
+return out
+end
 -- world pose of the fake Torso rebuilt from the fake HumanoidRootPart and its own RootJoint (HumanoidRootPart * C0 * Transform * C1^-1), never read back from the Torso part: nothing that displaces the Torso (limb joints, welds, physics) can feed into a root target derived from it
 Reanimate._RootJointCache = setmetatable({}, {__mode = "k"})
 function Reanimate.StableTorsoRel(rcRoot, rcTorso)
@@ -52015,7 +52297,7 @@ pcall(function()
 local HM = {Wanted = false, On = false, Source = "phone", Shiftlock = false}
 -- Control source (HM.Source, saved as SaveData.Reanimator.DynamicHeadSource): "phone" = the sensor pipeline below, untouched; "camera" = the Roblox camera (third person), READ only through workspace.CurrentCamera (never moved, never forced). The camera feeds the SAME One Euro filter + critically damped spring + ease-in + adapters (HM.LimbHead / HM.HatFrame): it only replaces stage 1-3 (camStep) and owns no connection and no loop.
 Reanimate.HeadMotion = HM
-local ALLOW = {Limbs = true, Ragdoll = true, ["Servo-Joint"] = true, ["Hybrid-Joint"] = true, ["Skeletal Retargeting"] = true, ["Kinematic Reanimation"] = true, ["Velocity-Interpolated"] = true, Hats = true, Hair = true, HatHair = true, Accessories = true}
+local ALLOW = {Limbs = true, Ragdoll = true, ["Servo-Joint"] = true, ["Hybrid-Joint"] = true, ["Skeletal Retargeting"] = true, ["Kinematic Reanimation"] = true, ["Velocity-Interpolated"] = true, ["Predictive Motion Reanimation"] = true, Hats = true, Hair = true, HatHair = true, Accessories = true}
 local IDCF, PI = CFrame.identity, math.pi
 local TAU, RAD = PI * 2, PI / 180
 local LIM_P, LIM_PU, LIM_Y, LIM_R = 40 * RAD, 100 * RAD, 70 * RAD, 30 * RAD -- pitch (down / up: a phone can really be tilted up much further) / yaw / roll limits (soft)
@@ -55085,7 +55367,7 @@ if not SaveData.ReanimSelRagdoll then
 SaveData.ReanimSelRagdoll = true
 if SaveData.SelectedReanimator > 3 then SaveData.SelectedReanimator = 1 end
 end
-if SaveData.SelectedReanimator > 14 or SaveData.SelectedReanimator < 1 then SaveData.SelectedReanimator = 1 end
+if SaveData.SelectedReanimator > 15 or SaveData.SelectedReanimator < 1 then SaveData.SelectedReanimator = 1 end
 Util.FCMark("reanim")
 
 local ReanimMethods = {
@@ -55103,6 +55385,7 @@ local ReanimMethods = {
 {Reanimate.KinematicReanimator, "Kinematic Reanimation"},
 {Reanimate.VelocityInterpolatedReanimator, "Velocity-Interpolated Reanimation"},
 {Reanimate.IndependentJointReanimator, "Independent Joint Reanimation"},
+{Reanimate.PredictiveMotionReanimator, "Predictive Motion Reanimation"},
 }
 local ReanimMethodNames = {}
 for i, m in ReanimMethods do ReanimMethodNames[i] = m[2] end
@@ -55840,7 +56123,7 @@ end
 local hats
 if cur == HatReanimator then
 hats = true
-elseif cur == LimbReanimator or cur == Reanimate.RagdollReanimator or cur == Reanimate.ServoJointReanimator or cur == Reanimate.HybridJointReanimator or cur == Reanimate.IndependentJointReanimator or cur == Reanimate.SkeletalRetargetReanimator or cur == Reanimate.KinematicReanimator or cur == Reanimate.VelocityInterpolatedReanimator then
+elseif cur == LimbReanimator or cur == Reanimate.RagdollReanimator or cur == Reanimate.ServoJointReanimator or cur == Reanimate.HybridJointReanimator or cur == Reanimate.IndependentJointReanimator or cur == Reanimate.SkeletalRetargetReanimator or cur == Reanimate.KinematicReanimator or cur == Reanimate.VelocityInterpolatedReanimator or cur == Reanimate.PredictiveMotionReanimator then
 hats = false
 else
 hats = (SaveData.SelectedReanimator == 2)
@@ -71778,7 +72061,7 @@ Util.LimbBlocks = LB
 LB.Warning = "Creating inappropriate builds with your limbs is extremely prohibited, do not attempt to build inappropriate stuff or you can get blacklisted entirely from the script."
 LB.Limbs = {"Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg"}
 -- every limb reanimation variant: they all pose limbs through Reanimate.SafeLimbPose, so they share the Limb adapter (LB.LimbPose); Hat Reanimator keeps its own adapter (LB.HatPose)
-LB.LimbMethods = {Limbs = true, Ragdoll = true, Unanchored = true, ["Servo-Joint"] = true, ["Hybrid-Joint"] = true, ["Skeletal Retargeting"] = true, ["Kinematic Reanimation"] = true, ["Velocity-Interpolated"] = true}
+LB.LimbMethods = {Limbs = true, Ragdoll = true, Unanchored = true, ["Servo-Joint"] = true, ["Hybrid-Joint"] = true, ["Skeletal Retargeting"] = true, ["Kinematic Reanimation"] = true, ["Velocity-Interpolated"] = true, ["Predictive Motion Reanimation"] = true}
 LB.On, LB.Ack, LB.Sel, LB.GzMode = false, false, 1, "move"
 LB.Off, LB.Live, LB.Seen = {}, {}, {}
 local IDX, CFnew, idcf = {}, CFrame.new, CFrame.identity
@@ -72339,7 +72622,7 @@ return
 end
 if not LB.Gate() then
 local runCur = Reanimate.Current
-say(runCur and ("Building Limb Blocks: you are running " .. tostring(runCur.Name) .. ", which is not supported. Use Limb, Ragdoll, Unanchored, Servo-Joint, Hybrid, Skeletal Retargeting, Kinematic, Velocity-Interpolated or Hats Reanimation.") or "Building Limb Blocks: start a limb reanimation variant or Hats Reanimation first.")
+say(runCur and ("Building Limb Blocks: you are running " .. tostring(runCur.Name) .. ", which is not supported. Use Limb, Ragdoll, Unanchored, Servo-Joint, Hybrid, Skeletal Retargeting, Kinematic, Velocity-Interpolated, Predictive Motion or Hats Reanimation.") or "Building Limb Blocks: start a limb reanimation variant or Hats Reanimation first.")
 setPower(false)
 return
 end
@@ -77033,6 +77316,7 @@ BUILD.reanim = function()
 		["Accessories Reanimation"] = "Uses your accessories as the body parts.",
 		["Kinematic Reanimation"] = "R6 only. Arms and legs bend like real elbows and knees.",
 		["Velocity-Interpolated Reanimation"] = "A limb method that smooths limb movement using speed.",
+		["Predictive Motion Reanimation"] = "A limb method that moves limbs slightly ahead of the animation using measured speed and acceleration to reduce lag.",
 		["Independent Joint Reanimation"] = "A limb method where each joint can be controlled on its own.",
 	}
 	local per = 3
