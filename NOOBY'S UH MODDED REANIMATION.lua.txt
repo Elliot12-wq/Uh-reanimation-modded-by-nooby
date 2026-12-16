@@ -28948,6 +28948,7 @@ rg.Conn:Disconnect()
 rg.Conn = nil
 end
 if rg.Cut and rg.GS then pcall(function() rg.GS.Enabled = true end) end
+if rg.Undo then pcall(rg.Undo) end
 for _,o in {rg.AP, rg.AO, rg.DA, rg.BS, rg.A0, rg.A1, rg.PX} do
 pcall(o.Destroy, o)
 end
@@ -28966,7 +28967,7 @@ for _,d in model:GetDescendants() do
 if d:IsA("BallSocketConstraint") and d.Name ~= "RagdollSocket" then
 local a, b = d.Attachment0, d.Attachment1
 local x, y = a and a.Parent, b and b.Parent
-if (x == p0 and y == p1) or (x == p1 and y == p0) then return true end
+if (x == p0 and y == p1) or (x == p1 and y == p0) then return d end
 end
 end
 return false
@@ -29139,13 +29140,47 @@ end
 if LimbReanimator.Own then
 (function(LimbOwn)
 	-- SETTLE: the ragdoll must hold this long before anything starts; GRACE: a lost ragdoll is tolerated this long; EASE: drive fade-in
-	local SETTLE, GRACE, EASE = 0.35, 1.0, 0.4
+	local SETTLE, GRACE, EASE, BLEND = 0.35, 1.0, 0.4, 0.2
 	local OWN, Since, Lost = {}, nil, nil
+	-- the socket stays enabled: it keeps the limb in the character's mechanism, which is what replicates it to others.
+	-- While driven, its parent-side pivot follows the animated joint and its limits are lifted so it never pulls against the pose
+	local function follow(rg, pose, base)
+		local socket = rg.GS or rg.BS
+		local a0, a1 = socket and socket.Attachment0, socket and socket.Attachment1
+		if not (a0 and a1) then return end
+		if a1.Parent == rg.P0 then a0, a1 = a1, a0 end
+		if not rg.Undo then
+			local cf, lim, twist = a0.CFrame, socket.LimitsEnabled, socket.TwistLimitsEnabled
+			socket.LimitsEnabled, socket.TwistLimitsEnabled = false, false
+			rg.Undo = function()
+				rg.Undo = nil
+				a0.CFrame, socket.LimitsEnabled, socket.TwistLimitsEnabled = cf, lim, twist
+			end
+		end
+		a0.CFrame = base:ToObjectSpace(pose * a1.CFrame)
+	end
 	local function off(rg)
 		if rg.On then
 			rg.On = false
 			rg.AP.Enabled, rg.AO.Enabled = false, false
 		end
+		if rg.Undo then rg.Undo() end
+	end
+	-- velocity of the animated target, replicated with the part so the motion is interpolated instead of stepping
+	-- sampled over at least one frame: Drive runs twice per frame with unequal gaps
+	local function motion(rg, goal, now)
+		local dt = rg.VT and now - rg.VT
+		if not dt or dt > 0.1 then
+			rg.VG, rg.VT, rg.LV, rg.AV = goal, now, RagdollZero, RagdollZero
+		elseif dt >= 1 / 65 then
+			local lv = (goal.Position - rg.VG.Position) / dt
+			local axis, ang = (goal.Rotation * rg.VG.Rotation:Inverse()):ToAxisAngle()
+			local av = axis * (ang / dt)
+			rg.LV = lv.Magnitude < 100 and lv or RagdollZero
+			rg.AV = av.Magnitude < 35 and av or RagdollZero
+			rg.VG, rg.VT = goal, now
+		end
+		return rg.LV, rg.AV
 	end
 	-- the joint is whole again: back to the Motor6D drive, sockets back as they were
 	local function rejoin(rg)
@@ -29225,7 +29260,7 @@ if LimbReanimator.Own then
 		pcall(sethiddenproperty, Player, "SimulationRadius", r)
 		Util.HatOwn.RaiseMax(r)
 	end
-	local function drive(rg, goal, now)
+	local function drive(rg, goal, base, now)
 		local p1 = rg.P1
 		if not (rg.AP and rg.AP.Parent and rg.AO.Parent and rg.DA.Parent) then build(rg) end
 		local first = not rg.On
@@ -29235,9 +29270,23 @@ if LimbReanimator.Own then
 			rg.AO.CFrame = goal
 		end
 		-- hard sync: the aligns alone trail a torso that moves every frame, so the limb is also set onto its goal with its motion cleared
-		p1.CFrame = goal
-		p1.AssemblyLinearVelocity = RagdollZero
-		p1.AssemblyAngularVelocity = RagdollZero
+		-- on takeover, blend briefly from the free ragdoll pose (relative to the parent) instead of popping
+		if first then
+			rg.VT, rg.T1 = nil, now
+			rg.From = (p1.Position - goal.Position).Magnitude < 8 and base:ToObjectSpace(p1.CFrame) or nil
+		end
+		local at = goal
+		if rg.From then
+			local k = (now - rg.T1) / BLEND
+			if k < 1 then
+				at = base * rg.From:Lerp(base:ToObjectSpace(goal), k * k * (3 - 2 * k))
+			else
+				rg.From = nil
+			end
+		end
+		follow(rg, at, base)
+		p1.CFrame = at
+		p1.AssemblyLinearVelocity, p1.AssemblyAngularVelocity = motion(rg, goal, now)
 		if first then
 			-- takeover from the free ragdoll: drop leftover spin, then fade the drive in
 			local m = p1.AssemblyMass
@@ -29285,13 +29334,10 @@ if LimbReanimator.Own then
 					rg.Cut = rg.Hidden
 					socket.Enabled = not rg.Hidden
 				end
+				-- the exact animated pose, translation included
 				local goal = RagdollWorld(p1)
-				if p0 ~= CR and not rg.Hidden then
-					-- keep the pose's rotation but pivot on the parent's joint at the parent's target, so drive and socket never fight
-					goal = CFrame.new(parent_cf(p0) * rg.C0.Position) * goal.Rotation * CFrame.new(-rg.C1.Position)
-				end
 				if RagdollFiniteCF(goal) then
-					drive(rg, goal, CN)
+					drive(rg, goal, parent_cf(p0), CN)
 				else
 					off(rg)
 				end
@@ -29309,8 +29355,7 @@ if LimbReanimator.Own then
 			if RagdollFiniteCF(goal) then
 				pcall(Util.SetMotor6DTransform, rg.Motor, CFrame.identity)
 				p0.CFrame = goal * rg.C1 * rg.C0:Inverse()
-				p0.AssemblyLinearVelocity = RagdollZero
-				p0.AssemblyAngularVelocity = RagdollZero
+				p0.AssemblyLinearVelocity, p0.AssemblyAngularVelocity = motion(rg, goal, CN)
 			end
 		end
 	end
@@ -29330,7 +29375,7 @@ if LimbReanimator.Own then
 			rg.Motor = v
 		else
 			if rg then RagdollRelease(map) end
-			map.RG = {P0 = p0, P1 = p1, Motor = v, C0 = v.C0, C1 = v.C1, Cut = false, Hidden = false}
+			map.RG = {P0 = p0, P1 = p1, Motor = v, C0 = v.C0, C1 = v.C1, Cut = false, Hidden = false, Free = true}
 		end
 		RagdollByPart[p1] = map
 	end
@@ -30648,7 +30693,7 @@ else
 local mcf = map.CFrame
 if not mcf or (dorep and not (held and map.RPart0 ~= "ROOT")) then
 local cf = LimbPose(map, v, ReanimCharacter, RootPart, tcf)
-if cf ~= idcf then
+if cf ~= idcf or (lo and map.RPart0 == "ROOT") then
 map.CFrame = cf
 mcf = cf
 end
@@ -45309,7 +45354,7 @@ local cf, exact = Reanimate.LimbPoseCFrame(map, v, RC, RootPart, tcf)
 -- [BSE] Be someone's effect (limb mode): a limb placed in a formation is far from its animated joint by design, so the joint-reach clamp, head motion and building offsets do not apply to it
 local LE = Util.LimbEffect
 local bseLimb = LE ~= nil and LE.On and LE.RA == Reanimate.Current and LE.World[map.RPart1] ~= nil
-if bseLimb then exact = true end
+if bseLimb or (map.RG and map.RG.Free) then exact = true end
 cf = Reanimate.SanitizeLimbPose(map, v, cf, exact)
 local HMo = Reanimate.HeadMotion -- Dynamic Head Movement: additive neck rotation on the finished head pose, shared by every limb variant
 if HMo and HMo.On and not bseLimb and map.RPart1 == "Head" and map.RPart0 == "Torso" then
