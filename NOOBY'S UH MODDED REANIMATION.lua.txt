@@ -26168,21 +26168,29 @@ Util.Fling.Descriptions = {
 "Fling 2: adapted from the carpet-animation target-following fling sequence",
 "Fling 3: adapted from the hidden-fling target sweep + flight sequence",
 "Alt-fling: your Nameless Admin alt does the flinging. Your own character never flings.",
-"instant fling: saves your position, snaps your root + limbs onto the target's live position every frame for 0.90 seconds with 1e36 velocity + spin, reverting your own CFrame each frame",
-"overflow fling: instantly applies a finite 1 decillion (1e33) velocity and angular impulse across all axes with independent per-axis alternation, aperiodic drift and rapid spin; hard-capped at 1e36, no NaN, no infinity",
+"instant fling: saves your position, snaps your root + limbs onto the target's live position every frame for 0.55 seconds with 1e36 velocity + spin, reverting your own CFrame each frame",
+"overflow fling: holds your root on the target with lead/offset sampling and constant high linear + angular velocity; stops once the target is flung or dies",
 "PRoot fling: welds your HumanoidRootPart onto the target's HumanoidRootPart (locked to them every frame) and dumps huge linear + angular power into them for exactly 1 second, then your character snaps back to its normal reanimated position",
-"kill fling: fuses your HumanoidRootPart onto the target's HumanoidRootPart (zero offset) and clips every other limb onto that target's matching named part, then floods your whole assembly with 1e36 (Util.Fling.KillPower) linear and angular velocity — dominant constant downward Y, light 10% X/Z, full spin, all alternating at 480 Hz — so the kill vector isn't diluted by sideways thrash and the target is driven straight under the map and killed instead of sent flying",
+"kill fling: fuses your HumanoidRootPart onto the target's HumanoidRootPart (zero offset) and clips every other limb onto that target's matching named part, then floods your whole assembly for exactly 3 seconds with 1e38 (Util.Fling.KillFlingPower) linear and angular velocity — dominant constant downward Y, light 10% X/Z, full spin, all alternating at 480 Hz — so the kill vector isn't diluted by sideways thrash and the target is driven straight under the map and killed instead of sent flying",
 "under void fling: attaches your HumanoidRootPart to the target's HumanoidRootPart (zero offset, re-fetched every frame) and floods every limb with the same proven magnitude Kill Fling uses, purely downward with no spin, plus a small alternating X/Z component that breaks solver equilibrium — smashes the target straight down through the floor and under the void with no lateral launch and no risk of bouncing back upward",
 "sky fling: attaches your HumanoidRootPart to the target's HumanoidRootPart (zero offset, re-fetched every frame) and floods every limb with the same proven magnitude Kill Fling uses, purely upward with no spin and no lateral component at all — launches the target straight up, overwhelming gravity entirely and sending them flying far above the map with zero sideways drift",
 }
-Util.Fling.InstantDuration = 0.90 -- ApplyRoot's mode==8 branch reverts your own CFrame via PostSimulation:Once EVERY frame it runs, so this doesn't hold you glued to the target like a continuous-lock mode does -- it repeats the snap+Util.Fling.InstantPower-velocity+revert pulse ~54 times (60fps) across the window, each one an independent shot at the ownership-handoff/replication race.
-Util.Fling.InstantPower = 1e36 -- Instant Fling magnitude per axis (linear + angular); finite float32, clamped to 3e38 by InstantMagnitude
+Util.Fling.InstantDuration = 0.55 -- exact Instant Fling window in seconds; Step enforces it for mode 8 and ignores any caller-supplied Duration
+Util.Fling.InstantPower = 1e36 -- magnitude per axis (linear + angular); finite float32, clamped to 3e38 by InstantMagnitude
+Util.Fling.InstantRequireOwnership = false -- true: skip a pulse on any frame where our root is not locally simulated (ReceiveAge ~= 0)
 Util.Fling.PRootDuration = 1.0
 Util.Fling.PRootPower = 9e8
-Util.Fling.KillDuration = 1.5 -- ends early the moment the target dies (Step checks TargetAlive)
-Util.Fling.KillPower = 1e36 -- Kill Fling magnitude; float32-finite, same hard cap as Overflow Fling. If it ever goes inert, lower it (float32 max is ~3.4e38)
+Util.Fling.DefaultDuration = 1.25 -- Default Fling minimum run time (raised from the caller's 0.5/1s so the ownership handoff has time to land); ends early once the target is flung >150 studs away
+Util.Fling.DefaultPower = 9e8 -- Default Fling magnitude per axis (linear + angular); same proven finite value Fling 1-3 / PRoot use, clamped to 3e38
+Util.Fling.KillDuration = 3.0 -- exactly 3 seconds per activation; no early end on target death (only ends sooner if the target's part is destroyed/removed from workspace)
+Util.Fling.KillFlingPower = 1e38 -- Kill Fling (mode 11) only: per-axis magnitude, clamped to 1.5e38 so the 3-axis vector length stays under float32 max (~3.4e38). If it ever goes inert, lower it
+Util.Fling.KillPower = 1e36 -- Under Void / Sky magnitude; float32-finite, same hard cap as Overflow Fling. If it ever goes inert, lower it (float32 max is ~3.4e38)
 Util.Fling.UnderVoidFlingDuration = 1.5
 Util.Fling.SkyFlingDuration = 1.5
+Util.Fling.DirectionalLateral = 0.002 -- Sky/Under Void: lateral velocity as a fraction of the vertical one (alternating sign, ~0.1 degrees off-axis); only there to keep the solver out of a degenerate contact
+Util.Fling.DirectionalBias = 2 -- Sky/Under Void: studs our parts sit below (Sky) / above (Under Void) the target in WORLD Y so the contact normal itself points the intended way
+Util.Fling.SkyDoneHeight = 400 -- Sky Fling ends early once the target is this many studs above where it started
+Util.Fling.VoidDoneDepth = 400 -- Under Void Fling ends early once the target is this many studs below where it started
 Util.Fling.WeakDuration = 0.4
 Util.Fling.NoobyMaxTime = 90
 Util.Fling.SourceFling1Duration = 2.0
@@ -26335,6 +26343,8 @@ elseif ft.Mode == 8 then
 dur = Util.Fling.InstantDuration
 elseif ft.Mode == 9 then
 dur = 1.5
+elseif ft.Mode == 1 then
+dur = math.max(defaultduration, Util.Fling.DefaultDuration)
 else
 dur = defaultduration
 end
@@ -26343,11 +26353,37 @@ if ft.Mode == 10 then dur = Util.Fling.PRootDuration end
 if ft.Mode == 11 then dur = Util.Fling.KillDuration end
 if ft.Mode == 12 then dur = Util.Fling.UnderVoidFlingDuration end
 if ft.Mode == 13 then dur = Util.Fling.SkyFlingDuration end
+if ft.Mode == 8 then
+local idur = tonumber(Util.Fling.InstantDuration)
+if not idur or idur ~= idur or idur <= 0 or idur > 60 then idur = 0.55 end
+dur = idur
+end
 ft.Time = t + dur
 Util.Fling.ReportStart(ft)
-elseif t > ft.Time then
+elseif t > ft.Time or (ft.Mode == 8 and t >= ft.Time) then
+ft.InstantDone = true
 table.remove(queue, 1)
 return nil, CFrame.identity, false
+end
+if ft.Mode == 3 and isinstance then
+	local tplr = ft.NoobyPlayer
+	if tplr == nil then
+		tplr = ft.Target:IsA("Model") and game:GetService("Players"):GetPlayerFromCharacter(ft.Target) or false
+		ft.NoobyPlayer = tplr
+	end
+	if part and part:IsDescendantOf(workspace) then
+		ft.NoobyLost = nil
+	elseif tplr then
+		local nc = tplr.Character
+		local np = nc and Util.Fling.TargetAlive(nc) and Util.Fling.GetPart(nc)
+		if np then
+			ft.Target, part, ft.NoobyLost = nc, np, nil
+		else
+			ft.NoobyLost = ft.NoobyLost or t
+			if t - ft.NoobyLost > 3 then table.remove(queue, 1) end
+			return nil, CFrame.identity, false
+		end
+	end
 end
 if isinstance then
 if not part or not part:IsDescendantOf(workspace) then
@@ -26363,10 +26399,6 @@ if ft.Mode == 3 and not Util.Fling.TargetAlive(ft.Target) then
 table.remove(queue, 1)
 return nil, CFrame.identity, true
 end
-if ft.Mode == 11 and not Util.Fling.TargetAlive(ft.Target) then
-table.remove(queue, 1)
-return nil, CFrame.identity, true
-end
 if ft.Mode == 12 and not Util.Fling.TargetAlive(ft.Target) then
 table.remove(queue, 1)
 return nil, CFrame.identity, true
@@ -26375,10 +26407,17 @@ if ft.Mode == 13 and not Util.Fling.TargetAlive(ft.Target) then
 table.remove(queue, 1)
 return nil, CFrame.identity, true
 end
+if (ft.Mode == 12 or ft.Mode == 13) and ft.StartPos and t - ft.Start > 0.15 then
+local dy = p.Y - ft.StartPos.Y
+if (ft.Mode == 13 and dy > Util.Fling.SkyDoneHeight) or (ft.Mode == 12 and -dy > Util.Fling.VoidDoneDepth) then
+table.remove(queue, 1)
+return nil, CFrame.identity, true
+end
+end
 if ft.Mode == 3 and t - ft.Start < Util.Fling.NoobyMaxTime then
 ft.Time = math.max(ft.Time, t + 1)
 end
-if ft.Mode == 5 and ft.StartPos and t - ft.Start > 0.15 and (p - ft.StartPos).Magnitude > 150 then
+if (ft.Mode == 5 or ft.Mode == 1) and ft.StartPos and t - ft.Start > 0.15 and (p - ft.StartPos).Magnitude > 150 then
 table.remove(queue, 1)
 return nil, CFrame.identity, true
 end
@@ -26471,7 +26510,16 @@ return ft, flingcf, false
 end
 -- Overflow Fling numerical scaling: magnitudes are carried as base-10 exponents (log scale, so 1e100 or 1e300 requests are representable) and only converted to a finite, clamped value right before they reach Roblox physics
 Util.Fling.OverflowPresets = {Million = 1e6, Billion = 1e9, Trillion = 1e12, Quadrillion = 1e15, Quintillion = 1e18, Sextillion = 1e21, Septillion = 1e24, Octillion = 1e27, Nonillion = 1e30, Decillion = 1e33, Undecillion = 1e36, Googol = 1e100}
-Util.Fling.OverflowMaxExp, Util.Fling.OverflowDefault = 36, 1e33 -- hard cap 1e36 | default magnitude: 1 decillion, applied instantly
+Util.Fling.OverflowMaxExp, Util.Fling.OverflowDefault = 18, 9e8 -- cap keeps vector length finite in float32
+Util.Fling.OverflowDuration = 1.5 -- minimum window, seconds
+Util.Fling.OverflowMaxDuration = 5
+Util.Fling.OverflowLead = 0.1 -- seconds per lead sample, uncalibrated
+Util.Fling.OverflowDoneSpeed = 500 -- uncalibrated
+Util.Fling.OverflowDoneDistance = 150
+Util.Fling.OverflowOffsets = {
+	Vector3.new(0, -0.5, 0), Vector3.new(0.5, 0, 0), Vector3.new(0, 0, 0.5), Vector3.new(0, 0.5, 0),
+	Vector3.new(-0.5, 0, 0), Vector3.new(0, 0, -0.5), Vector3.zero,
+}
 -- request (any number, preset name or scientific notation) -> finite physics magnitude in [0, 10^OverflowMaxExp]; NaN/inf/garbage can never pass through
 Util.Fling.OverflowScale = function(req)
 if type(req) == "string" then req = Util.Fling.OverflowPresets[req] or tonumber(req) end
@@ -26482,9 +26530,15 @@ return req
 end
 -- instant decillion: no ramp, full magnitude on the first frame and every frame after
 Util.Fling.OverflowMagnitude = function()
-return Util.Fling.OverflowScale(Util.Fling.OverflowDefault)
+	local mag = Util.Fling.OverflowScale(Util.Fling.OverflowDefault)
+	return mag > 0 and mag or 9e8
 end
 -- Kill Fling magnitude: always finite and clamped to [1, 3e38] so NaN/inf/garbage can never reach Roblox physics
+Util.Fling.KillFlingMagnitude = function()
+local p = tonumber(Util.Fling.KillFlingPower)
+if not p or p ~= p or p <= 0 then return 1e38 end
+return math.min(p, 1.5e38)
+end
 Util.Fling.KillMagnitude = function()
 local p = tonumber(Util.Fling.KillPower)
 if not p or p ~= p or p <= 0 then return 1e36 end
@@ -26495,6 +26549,148 @@ local p = tonumber(Util.Fling.InstantPower)
 if not p or p ~= p or p <= 0 then return 1e36 end
 return math.min(p, 3e38)
 end
+Util.Fling.InstantRestore = function(ft)
+local n = ft.InstantN
+if not n or n == 0 then return end
+ft.InstantN = 0
+local ps, cfs, lvs, avs = ft.InstantP, ft.InstantCF, ft.InstantLV, ft.InstantAV
+for i = 1, n do
+local p = ps[i]
+ps[i] = nil
+if p then
+p.CFrame = cfs[i]
+p.AssemblyLinearVelocity = lvs[i]
+p.AssemblyAngularVelocity = avs[i]
+end
+end
+end
+Util.Fling.InstantBind = function(ft)
+if ft.InstantConn then return end
+ft.InstantP, ft.InstantCF, ft.InstantLV, ft.InstantAV, ft.InstantN = {}, {}, {}, {}, 0
+ft.InstantConn = RunService.PostSimulation:Connect(function()
+pcall(Util.Fling.InstantRestore, ft)
+if ft.InstantDone or os.clock() >= (ft.Time or 0) then
+local c = ft.InstantConn
+ft.InstantConn = nil
+if c then c:Disconnect() end
+end
+end)
+end
+Util.Fling.OverflowApply = function(RootPart, ft, flingcf)
+	local now = os.clock()
+	local target = ft.Target
+	local step = ft.OverStep
+	if not step then
+		step = 0
+		local dur = math.max(Util.Fling.OverflowDuration, tonumber(ft.Duration) or 0)
+		ft.Time = (ft.Start or now) + math.min(dur, Util.Fling.OverflowMaxDuration)
+		if typeof(target) == "Instance" then
+			ft.OverPart = Util.Fling.GetPart(target)
+			ft.OverHum = target:IsA("Model") and target:FindFirstChildOfClass("Humanoid") or nil
+		end
+		ft.OverMag = Util.Fling.OverflowMagnitude()
+	end
+	ft.OverStep = step + 1
+
+	local part = ft.OverPart
+	if part and not part:IsDescendantOf(workspace) then
+		part = Util.Fling.GetPart(target)
+		ft.OverPart = part
+	end
+
+	local pos, vel = flingcf.Position, Vector3.zero
+	if part then
+		pos, vel = part.Position, part.AssemblyLinearVelocity
+	end
+	local speed = vel.Magnitude
+
+	if part then
+		if speed > Util.Fling.OverflowDoneSpeed then
+			ft.OverFastSince = ft.OverFastSince or now
+		else
+			ft.OverFastSince = nil
+		end
+		local hum, startpos = ft.OverHum, ft.StartPos
+		if (hum and hum.Health <= 0)
+			or (ft.OverFastSince and now - ft.OverFastSince >= 0.1)
+			or (startpos and now - ft.Start > 0.15 and (pos - startpos).Magnitude > Util.Fling.OverflowDoneDistance) then
+			ft.Time = 0 -- Step dequeues on its next call
+			RootPart.AssemblyLinearVelocity = Vector3.zero
+			RootPart.AssemblyAngularVelocity = Vector3.zero
+			return
+		end
+	end
+
+	-- negated comparisons also catch NaN
+	if not (speed <= 300) then
+		vel = Vector3.zero
+	elseif speed > 120 then
+		vel = vel.Unit * 120
+	end
+	local offsets = Util.Fling.OverflowOffsets
+	pos += vel * (Util.Fling.OverflowLead * (step % 3)) + offsets[step % #offsets + 1]
+	if not (pos.Magnitude <= 1e6) then
+		pos = ft.OverLastPos
+		if not pos then return end
+	else
+		ft.OverLastPos = pos
+	end
+
+	local m = ft.OverMag
+	RootPart.CFrame = CFrame.new(pos) * CFrame.Angles(math.pi / 2, step * 2.39996, 0)
+	RootPart.AssemblyLinearVelocity = Vector3.new(m * 0.1, m, m * 0.1)
+	RootPart.AssemblyAngularVelocity = Vector3.new(m, m, m)
+end
+-- Sky / Under Void shared force application. dir = +1 (up) or -1 (down), always in WORLD Y.
+-- Our whole assembly is pinned on the target's live part (+ clipped onto their matching parts), shifted
+-- by a world-space bias to the opposite side of the intended direction (below for Sky, above for Under
+-- Void), so the contact normal and the velocity point the same way. Lateral velocity is a tiny
+-- alternating fraction of the vertical one, angular velocity is zero.
+Util.Fling.ApplyDirectional = function(RootPart, ft, flingcf, dir)
+local t = os.clock()
+local tp = typeof(ft.Target) == "Instance" and Util.Fling.GetPart(ft.Target) or nil
+local liveCF = (tp and tp.Parent) and tp.CFrame or flingcf
+local lp = liveCF.Position
+if lp.X ~= lp.X or lp.Y ~= lp.Y or lp.Z ~= lp.Z or lp.Magnitude > 1e6 then
+liveCF = ft.DirCF or flingcf
+else
+ft.DirCF = liveCF
+end
+local lead = Vector3.zero
+if tp and tp.Parent then
+local tv = tp.AssemblyLinearVelocity
+local tm = tv.Magnitude
+if tm == tm and tm <= 120 then lead = Vector3.new(tv.X, 0, tv.Z) * 0.05 end
+end
+local kv = Util.Fling.KillMagnitude()
+local kf = (math.floor(t * 480) % 2 == 0) and 1 or -1
+local kg = (math.floor(t * 480 * 1.618034) % 2 == 0) and 1 or -1
+local lat = kv * Util.Fling.DirectionalLateral
+local lin = Vector3.new(lat * kf, kv * dir, -lat * kg)
+local shift = lead + Vector3.new(0, -dir * (Util.Fling.DirectionalBias + 0.5 * kf), 0)
+RootPart.CFrame = liveCF + shift
+RootPart.Velocity = lin
+RootPart.RotVelocity = Vector3.zero
+pcall(function()
+RootPart.AssemblyLinearVelocity = lin
+RootPart.AssemblyAngularVelocity = Vector3.zero
+end)
+local ourChar = RootPart.Parent
+if ourChar then
+for _, bp in ourChar:GetChildren() do
+if bp:IsA("BasePart") and bp ~= RootPart then
+local bpcf = Util.Fling.GetClipCFrame(ft.Target, bp.Name, liveCF) + shift
+pcall(function()
+bp.CFrame = bpcf
+bp.Velocity = lin
+bp.RotVelocity = Vector3.zero
+bp.AssemblyLinearVelocity = lin
+bp.AssemblyAngularVelocity = Vector3.zero
+end)
+end
+end
+end
+end
 Util.Fling.ApplyRoot = function(RootPart, ft, flingcf)
 local mode = ft.Mode or 1
 local t = os.clock()
@@ -26504,19 +26700,16 @@ RootPart.CFrame = CFrame.new(flingcf.Position + jitter) * CFrame.Angles(0, t * 1
 RootPart.Velocity = Vector3.new(math.sin(t * 25) * 26, -4, math.cos(t * 25) * 26)
 RootPart.RotVelocity = Vector3.new(0, 30, 0)
 elseif mode == 3 and typeof(ft.Target) == "Instance" then
--- Nooby's Method, strengthened: locked onto the target's live HumanoidRootPart CFrame every
--- call (full position + orientation, re-fetched every frame) instead of chasing a Position-only
--- snapshot with a flat world-space Y offset -- same zero-offset lock style Kill/Void/Sky Fling
--- rely on, so the attach no longer drifts off a rotated or moving target. Magnitude reuses
--- Util.Fling.KillMagnitude() (the same NaN/inf-safe, proven value Kill Fling relies on) instead
--- of the old flat 16384, which was far too weak to reliably win the solver. Y alternates sign at
--- 480 Hz (kv up, kv down) instead of one direction, so the target is thrashed in place rather
--- than driven straight down (Void) or up (Sky) -- that's what keeps this a clip + nullzone hold
--- instead of a kill or a launch. Small alternating X/Z at 10% breaks solver equilibrium the same
--- way Void/Sky's does. The whole reanimation assembly is flooded onto them, not just RootPart,
--- for the same contact-surface reason Kill/Void/Sky flood theirs.
+-- Nooby's Method: zero-offset lock on the target's live HumanoidRootPart, each of our parts clipped into their
+-- same-named part (GetClipCFrame), Kill-grade alternating-sign flood = in-place net-zero thrash (clip + nullzone).
+-- The last finite lock CFrame is cached on ft so one bad frame can't throw us off; Step rebinds ft.Target on respawn.
 local tp = Util.Fling.GetPart(ft.Target)
-local liveCF = (tp and tp.Parent) and tp.CFrame or flingcf
+local liveCF = (tp and tp.Parent) and tp.CFrame or nil
+if liveCF then
+	local lp = liveCF.Position
+	if lp.X ~= lp.X or lp.Y ~= lp.Y or lp.Z ~= lp.Z or lp.Magnitude > 1e6 then liveCF = nil end
+end
+if liveCF then ft.NoobyCF = liveCF else liveCF = ft.NoobyCF or flingcf end
 local kv = Util.Fling.KillMagnitude()
 local nf = (math.floor(t * 480) % 2 == 0) and 1 or -1
 local kf = (math.floor(t * 480 * 1.618034) % 2 == 0) and 1 or -1
@@ -26532,8 +26725,9 @@ local ourCharN = RootPart.Parent
 if ourCharN then
 for _, bp in ourCharN:GetChildren() do
 if bp:IsA("BasePart") and bp ~= RootPart then
+local bpCF = Util.Fling.GetClipCFrame(ft.Target, bp.Name, liveCF)
 pcall(function()
-bp.CFrame = liveCF
+bp.CFrame = bpCF
 bp.Velocity, bp.RotVelocity = klin, kang
 bp.AssemblyLinearVelocity, bp.AssemblyAngularVelocity = klin, kang
 end)
@@ -26560,48 +26754,48 @@ RootPart.CFrame = flingcf + jitter
 RootPart.Velocity = Vector3.new(9e7, 9e8, 9e7)
 RootPart.RotVelocity = Vector3.new(9e8, 9e8, 9e8)
 elseif mode == 8 then
--- Instant Fling: snap whole assembly onto the target's LIVE CFrame, Kill-grade finite velocity with per-axis sign alternation (480 Hz, incommensurate phases), revert on PostSimulation
-local iv = Util.Fling.InstantMagnitude()
-local ia = (math.floor(t * 480) % 2 == 0) and 1 or -1
-local ib = (math.floor(t * 480 * 1.618034) % 2 == 0) and 1 or -1
-local ic = (math.floor(t * 480 * 1.414214) % 2 == 0) and 1 or -1
-local ilin = Vector3.new(iv * ia, iv * ib, -iv * ic)
-local iang = Vector3.new(iv * ic, -iv * ia, iv * ib)
+-- Instant Fling: one pulse per frame inside the 0.55 s window. Snapshot own parts, snap them onto the target's live CFrame with finite deterministic-sign velocity, restore on PostSimulation via one persistent connection.
+Util.Fling.InstantBind(ft)
+Util.Fling.InstantRestore(ft)
 local ilp = typeof(ft.Target) == "Instance" and Util.Fling.GetPart(ft.Target)
 local ilcf = (ilp and ilp.Parent) and ilp.CFrame or flingcf
-local parts = {}
-for _, p in RootPart.Parent:GetChildren() do
-if p:IsA("BasePart") then parts[p] = p.CFrame end
+local ipos = ilcf.Position
+if ipos.X ~= ipos.X or ipos.Y ~= ipos.Y or ipos.Z ~= ipos.Z or ipos.Magnitude > 1e6 then
+ilcf = ft.InstantLastCF
+else
+ft.InstantLastCF = ilcf
 end
-for p in parts do
+local ichar = RootPart.Parent
+if ilcf and ichar and not (Util.Fling.InstantRequireOwnership and RootPart.ReceiveAge ~= 0) then
+local pulse = (ft.InstantPulse or 0) + 1
+ft.InstantPulse = pulse
+local iv = Util.Fling.InstantMagnitude()
+local ia = (pulse % 2 == 0) and 1 or -1
+local ib = (math.floor(pulse * 1.618034) % 2 == 0) and 1 or -1
+local ic = (math.floor(pulse * 1.414214) % 2 == 0) and 1 or -1
+local ilin = Vector3.new(iv * ia, iv * ib, -iv * ic)
+local iang = Vector3.new(iv * ic, -iv * ia, iv * ib)
+local ps, cfs, lvs, avs, n = ft.InstantP, ft.InstantCF, ft.InstantLV, ft.InstantAV, 0
+for _, p in ichar:GetChildren() do
+if p:IsA("BasePart") then
+n += 1
+local lv, av = p.AssemblyLinearVelocity, p.AssemblyAngularVelocity
+local lm, am = lv.Magnitude, av.Magnitude
+ps[n], cfs[n] = p, p.CFrame
+lvs[n] = (lm == lm and lm < 1e4) and lv or Vector3.zero
+avs[n] = (am == am and am < 1e4) and av or Vector3.zero
+end
+end
+ft.InstantN = n
+for i = 1, n do
+local p = ps[i]
 p.CFrame = ilcf
 p.AssemblyLinearVelocity = ilin
 p.AssemblyAngularVelocity = iang
 end
-RunService.PostSimulation:Once(function()
-for p, cf in parts do
-p.CFrame = cf
-p.AssemblyLinearVelocity, p.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
 end
-end)
 elseif mode == 9 then
--- Overflow Fling: scaled finite physics (see Util.Fling.OverflowMagnitude)
-local elapsed = math.max(0, t - (ft and ft.Start or t))
-local mag = Util.Fling.OverflowMagnitude(elapsed)
-local flipA = (math.floor(t * 480)             % 2 == 0) and 1 or -1
-local flipB = (math.floor(t * 480 * 1.618034)  % 2 == 0) and 1 or -1
-local flipC = (math.floor(t * 480 * 1.414214)  % 2 == 0) and 1 or -1
-local px = math.sin(elapsed * 331) * 1.5 + math.sin(elapsed * 677) * 0.35
-local py = math.cos(elapsed * 251) * 1.5 + math.cos(elapsed * 503) * 0.35
-local pz = math.sin(elapsed * 419) * 1.5 + math.sin(elapsed * 829) * 0.35
-RootPart.CFrame = CFrame.new(flingcf.Position + Vector3.new(px, py, pz) + jitter)
-	* CFrame.Angles(elapsed * 720, elapsed * 936, elapsed * 511)
-RootPart.Velocity    = Vector3.new(mag * flipA,      mag * flipB,       mag * flipC * -1)
-RootPart.RotVelocity = Vector3.new(mag * flipB,      mag * flipC * -1,  mag * flipA)
-pcall(function()
-RootPart.AssemblyLinearVelocity  = Vector3.new(mag * flipA,      mag * flipB,      mag * flipC * -1)
-RootPart.AssemblyAngularVelocity = Vector3.new(mag * flipC,      mag * flipA * -1, mag * flipB)
-end)
+	Util.Fling.OverflowApply(RootPart, ft, flingcf)
 elseif mode == 10 then
 -- PRoot fling: root is rigidly locked (welded) to the target's HumanoidRootPart every frame, with huge alternating linear + angular power; Step ends it after exactly PRootDuration and the reanimator then puts the root back at its normal position
 local pw = Util.Fling.PRootPower
@@ -26631,7 +26825,7 @@ elseif mode == 11 then
 -- axes stay at full kv (rotation doesn't fight the positional kill vector) for maximum thrash.
 local livePart = typeof(ft.Target) == "Instance" and Util.Fling.GetPart(ft.Target)
 local liveCF = (livePart and livePart.Parent) and livePart.CFrame or flingcf
-local kv = Util.Fling.KillMagnitude()
+local kv = Util.Fling.KillFlingMagnitude()
 local kf = (math.floor(t * 480) % 2 == 0) and 1 or -1
 local kg = (math.floor(t * 480 * 1.618034) % 2 == 0) and 1 or -1
 local klin = Vector3.new( kv * 0.1 * kf, -kv, -kv * 0.1 * kg)
@@ -26659,86 +26853,49 @@ end
 end
 end
 elseif mode == 12 then
-	-- Under void fling: pinned directly onto the target's live HumanoidRootPart every frame
-	-- (zero offset, re-fetched every call), same lock style as Kill Fling. Previously used a
-	-- flat 1.5e9 magnitude, which sat in an unstable middle ground: strong enough to fight the
-	-- floor's collision response but not always strong enough to win outright, so an occasional
-	-- frame could resolve the overlap the wrong way and bounce the target upward instead of down.
-	-- Now it reuses Util.Fling.KillMagnitude() -- the same proven, NaN/inf-safe magnitude Kill
-	-- Fling already relies on to reliably drive a target past FallenPartsDestroyHeight -- so the
-	-- downward push is never contested and can't flip direction. Y is a hard constant -kv (never
-	-- positive on this mode); X/Z alternate at 480 Hz at 10% magnitude purely to break solver
-	-- equilibrium (net lateral stays ~zero); angular velocity is held at zero so, unlike Kill
-	-- Fling, there's no spin -- the target just drops straight down into the void.
-	local livePart2 = typeof(ft.Target) == "Instance" and Util.Fling.GetPart(ft.Target)
-	local liveCF2 = (livePart2 and livePart2.Parent) and livePart2.CFrame or flingcf
-	local kv = Util.Fling.KillMagnitude()
-	local kf = (math.floor(t * 480) % 2 == 0) and 1 or -1
-	local kn = kv * 0.1 * kf  -- small alternating X/Z: breaks equilibrium, net-zero lateral, never upward
-	-- Pin our HRP directly onto their live HRP CFrame (re-fetched every call)
-	RootPart.CFrame = liveCF2
-	RootPart.Velocity    = Vector3.new(kn, -kv, -kn)
-	RootPart.RotVelocity = Vector3.zero
-	pcall(function()
-		RootPart.AssemblyLinearVelocity  = Vector3.new(kn, -kv, -kn)
-		RootPart.AssemblyAngularVelocity = Vector3.zero
-	end)
-	-- Flood every part of our own reanimation character with the same impulse.
-	-- Our client owns all our character parts so these writes replicate to the server.
-	-- Stacking our entire assembly at the target's position maximises contact surface
-	-- and concentrates the downward physics pressure onto their character every frame.
-	local ourChar = RootPart.Parent
-	if ourChar then
-		for _, bp in ourChar:GetChildren() do
-			if bp:IsA("BasePart") and bp ~= RootPart then
-				pcall(function()
-					bp.CFrame                   = liveCF2
-					bp.Velocity                 = Vector3.new(kn, -kv, -kn)
-					bp.RotVelocity              = Vector3.zero
-					bp.AssemblyLinearVelocity   = Vector3.new(kn, -kv, -kn)
-					bp.AssemblyAngularVelocity  = Vector3.zero
-				end)
-			end
-		end
-	end
+Util.Fling.ApplyDirectional(RootPart, ft, flingcf, -1) -- Under Void: DOWN
 elseif mode == 13 then
-	-- Sky fling: mirror of Under void fling but upward (+Y instead of -Y).
-	-- Pins our assembly onto the target's live HRP every frame, magnitude from
-	-- Util.Fling.KillMagnitude() (NaN/inf-safe, same as Kill/Void Fling). Y is a hard
-	-- constant +kv; X/Z alternate at 480 Hz at 10% magnitude (net lateral ~zero) so the
-	-- two coincident, axis-aligned assemblies never sit in a degenerate contact where
-	-- the solver separates them sideways and the upward velocity only reaches the
-	-- target through friction. No spin. Step now routes this mode through the same
-	-- zero-offset lock branch as Kill/Void instead of the prediction path.
-	local livePart3 = typeof(ft.Target) == "Instance" and Util.Fling.GetPart(ft.Target)
-	local liveCF3 = (livePart3 and livePart3.Parent) and livePart3.CFrame or flingcf
-	local kv = Util.Fling.KillMagnitude()
-	local kf = (math.floor(t * 480) % 2 == 0) and 1 or -1
-	local kn = kv * 0.1 * kf
-	local klin3 = Vector3.new(kn, kv, -kn)
-	-- Pin our HRP directly onto their live HRP CFrame (re-fetched every call)
-	RootPart.CFrame = liveCF3
-	RootPart.Velocity    = klin3
-	RootPart.RotVelocity = Vector3.zero
-	pcall(function()
-		RootPart.AssemblyLinearVelocity  = klin3
-		RootPart.AssemblyAngularVelocity = Vector3.zero
-	end)
-	-- Flood every part of our own reanimation character with the same upward impulse.
-	local ourChar3 = RootPart.Parent
-	if ourChar3 then
-		for _, bp in ourChar3:GetChildren() do
-			if bp:IsA("BasePart") and bp ~= RootPart then
-				pcall(function()
-					bp.CFrame                   = liveCF3
-					bp.Velocity                 = klin3
-					bp.RotVelocity              = Vector3.zero
-					bp.AssemblyLinearVelocity   = klin3
-					bp.AssemblyAngularVelocity  = Vector3.zero
-				end)
-			end
-		end
-	end
+Util.Fling.ApplyDirectional(RootPart, ft, flingcf, 1) -- Sky: UP
+elseif mode == 1 then
+-- Default Fling, strengthened: pinned onto the target's live part (velocity-led, so moving targets stay in contact), laid flat and spun, with a small aperiodic sweep so some collidable surface always overlaps theirs. Magnitude is a finite 9e8 (clamped, NaN-safe) with per-axis sign alternation at incommensurate 480 Hz phases -- the same recipe Overflow/Instant use -- instead of the old flat 16384 that lost to the solver. Limbs clip onto the victim's matching parts (Kill Fling v2 reasoning) for more contact area.
+local tp = typeof(ft.Target) == "Instance" and Util.Fling.GetPart(ft.Target) or nil
+if ft.DefGlue == nil then ft.DefGlue = Util.Fling.UseGlue(ft) and true or false end
+local base = flingcf
+if ft.DefGlue and tp and tp.Parent then
+local tv = tp.AssemblyLinearVelocity
+local tm = tv.Magnitude
+if tm ~= tm or tm > 300 then tv = Vector3.zero elseif tm > 120 then tv = tv.Unit * 120 end
+base = tp.CFrame * CFrame.Angles(math.pi / 2, 0, 0) + tv * 0.05
+end
+local bm = base.Position.Magnitude
+if bm ~= bm or bm > 1e6 then base = flingcf end
+local sweep = Vector3.new(math.sin(t * 90) * 0.6, math.cos(t * 70) * 0.6, math.sin(t * 110) * 0.6)
+RootPart.CFrame = base * CFrame.new(sweep) * CFrame.Angles(0, (t * 40) % (math.pi * 2), 0) + jitter
+local pw = tonumber(Util.Fling.DefaultPower)
+if not pw or pw ~= pw or pw <= 0 then pw = 9e8 end
+if pw > 3e38 then pw = 3e38 end
+local fa = (math.floor(t * 480) % 2 == 0) and 1 or -1
+local fb = (math.floor(t * 480 * 1.618034) % 2 == 0) and 1 or -1
+local fc = (math.floor(t * 480 * 1.414214) % 2 == 0) and 1 or -1
+local dlin = Vector3.new(pw * fa, pw * fb, -pw * fc)
+local dang = Vector3.new(pw * fc, -pw * fa, pw * fb)
+RootPart.Velocity, RootPart.RotVelocity = dlin, dang
+pcall(function()
+RootPart.AssemblyLinearVelocity, RootPart.AssemblyAngularVelocity = dlin, dang
+end)
+local ourCharD = RootPart.Parent
+if ourCharD then
+for _, bpart in ourCharD:GetChildren() do
+if bpart:IsA("BasePart") and bpart ~= RootPart then
+local bpcf = Util.Fling.GetClipCFrame(ft.Target, bpart.Name, base)
+pcall(function()
+bpart.CFrame = bpcf
+bpart.Velocity, bpart.RotVelocity = dlin, dang
+bpart.AssemblyLinearVelocity, bpart.AssemblyAngularVelocity = dlin, dang
+end)
+end
+end
+end
 else
 local df = (math.floor(t * 120) % 2 == 0) and 1 or -1
 RootPart.CFrame = flingcf + jitter
