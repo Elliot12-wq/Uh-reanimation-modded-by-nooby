@@ -2272,6 +2272,13 @@ local l = FX.Perf and FX.Perf.Level or 1
 if l < 3 and FX.Lite() then l = 3 end
 return l
 end
+-- [BLURFIX] blur strength follows only what the person chose (Low End UI Mode or a manually picked profile); the Auto governor stepping down after a frame dip no longer dims or removes UI blur
+function FX.BlurLvl()
+if FX.IsLowEnd() then return 5 end
+local pf = FX.Perf
+if pf and pf.Manual and pf.Manual() then return pf.Level or 1 end
+return 1
+end
 function FX.VQ() return lvl() end
 local function attach()
 if Blur.Parent then return true end
@@ -2323,7 +2330,7 @@ end
 local function comb(a, b) return math.sqrt(a * a + b * b) end
 function FX.BlurPulse(peak, inTime, outTime, soft, hold)
 if not FX.Settings.Blur or type(peak) ~= "number" or peak <= 0 then return end
-local k = PK[lvl()] or 1
+local k = PK[FX.BlurLvl()] or 1
 peak = math.max(1.4, math.min(peak * k, 22))
 inTime, outTime = inTime or 0.15, outTime or 0.45
 local releaseAt = os.clock() + (inTime + (hold or 0)) / math.max(0.2, FX.Cfg.UIAnimSpeed or 1)
@@ -2345,8 +2352,8 @@ function FX.UIBlur(peak, inTime, outTime, hold)
 FX.BlurPulse((peak or 6) * 1.5, inTime or 0.16, outTime or 0.7, true, hold or 0.1)
 end
 function FX.MotionBlur(peak, settle)
-if not FX.Settings.Blur or FX.IsLowEnd() or (FX.Gov and FX.Gov.Stride > 1) then return end
-local l = lvl()
+if not FX.Settings.Blur or FX.IsLowEnd() then return end -- [BLURFIX] no governor-stride gate
+local l = FX.BlurLvl()
 local now = os.clock()
 if now - B.mbLast < (MBGAP[l] or 0.08) then return end
 peak = math.min(peak or 2, 6)
@@ -2356,7 +2363,7 @@ FX.BlurPulse(peak, 0.09, math.clamp(settle or 0.4, 0.25, 1), true)
 end
 function FX.BlurBase(size)
 size = math.clamp(tonumber(size) or 0, 0, 24)
-if size > 0 then size = math.max(1.5, size * (BK[lvl()] or 1)) end
+if size > 0 then size = math.max(1.5, size * (BK[FX.BlurLvl()] or 1)) end
 if math.abs(size - B.base) < 0.05 then return end
 B.base = size
 if B.live then return end
@@ -28873,13 +28880,15 @@ math.random(-65536, 65536),
 math.random(60000, 70000),
 math.random(-65536, 65536)
 )
+-- Limb Ownership (new Ragdoll method): the player ragdolls by hand first; the character is never reset, killed or ragdolled by the script
+LimbReanimator.Own = LimbReanimator.RagdollMode and LimbReanimator.RagdollMethod == 2 and {Phys = false, Ready = false} or nil
 local InitCFrame = nil
 if Player.Character then
 local h = Player.Character:FindFirstChildOfClass("Humanoid")
 if h and h.RootPart then
 local r = h.RootPart
 InitCFrame = r.CFrame
-if h:GetState() ~= Enum.HumanoidStateType.Dead then
+if not LimbReanimator.Own and h:GetState() ~= Enum.HumanoidStateType.Dead then
 h:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
 h:ChangeState(Enum.HumanoidStateType.Dead)
 end
@@ -28938,6 +28947,7 @@ if rg.Conn then
 rg.Conn:Disconnect()
 rg.Conn = nil
 end
+if rg.Cut and rg.GS then pcall(function() rg.GS.Enabled = true end) end
 for _,o in {rg.AP, rg.AO, rg.DA, rg.BS, rg.A0, rg.A1, rg.PX} do
 pcall(o.Destroy, o)
 end
@@ -29124,6 +29134,269 @@ end
 end
 end
 end
+end
+-- ===== Limb Ownership (ragdoll-first Ragdoll Reanimation method): uses the ragdoll the player made by hand; nothing is ragdolled, reset or killed by the script =====
+if LimbReanimator.Own then
+(function(LimbOwn)
+	-- SETTLE: the ragdoll must hold this long before anything starts; GRACE: a lost ragdoll is tolerated this long; EASE: drive fade-in
+	local SETTLE, GRACE, EASE = 0.35, 1.0, 0.4
+	local OWN, Since, Lost = {}, nil, nil
+	local function off(rg)
+		if rg.On then
+			rg.On = false
+			rg.AP.Enabled, rg.AO.Enabled = false, false
+		end
+	end
+	-- the joint is whole again: back to the Motor6D drive, sockets back as they were
+	local function rejoin(rg)
+		off(rg)
+		if rg.BS then rg.BS.Enabled = false end
+		if rg.Cut and rg.GS then rg.GS.Enabled = true end
+		rg.Cut = false
+	end
+	-- the game's own ragdoll socket when it has one, otherwise one socket at the original joint frames
+	local function addJoint(rg)
+		rg.GS = GameHasSocket(rg.P0, rg.P1) or nil
+		if rg.GS then
+			if rg.BS then rg.BS.Enabled = false end
+			return
+		end
+		if not (rg.BS and rg.BS.Parent and rg.A0.Parent and rg.A1.Parent) then
+			for _,o in {rg.BS, rg.A0, rg.A1} do o:Destroy() end
+			local a0, a1 = Instance.new("Attachment"), Instance.new("Attachment")
+			a0.Name, a1.Name = "RagdollA0", "RagdollA1"
+			a0.CFrame, a1.CFrame = rg.C0, rg.C1
+			a0.Parent, a1.Parent = rg.P0, rg.P1
+			local bs = Instance.new("BallSocketConstraint")
+			bs.Name = "RagdollSocket"
+			bs.Attachment0, bs.Attachment1 = a0, a1
+			bs.Parent = rg.P1
+			rg.A0, rg.A1, rg.BS = a0, a1, bs
+		end
+		rg.BS.Enabled = true
+	end
+	local function build(rg)
+		for _,o in {rg.AP, rg.AO, rg.DA} do o:Destroy() end
+		local stiff = math.clamp(LimbReanimator.RagdollStiffness or 100, 10, 200)
+		local da = Instance.new("Attachment")
+		da.Name = "RagdollDrive"
+		da.Parent = rg.P1
+		local ap = Instance.new("AlignPosition")
+		ap.Name = "RagdollAP"
+		ap.Enabled = false
+		ap.Mode = Enum.PositionAlignmentMode.OneAttachment
+		ap.Attachment0 = da
+		ap.ApplyAtCenterOfMass = true
+		ap.MaxVelocity = 120
+		ap.Responsiveness = stiff
+		ap.Parent = rg.P1
+		local ao = Instance.new("AlignOrientation")
+		ao.Name = "RagdollAO"
+		ao.Enabled = false
+		ao.Mode = Enum.OrientationAlignmentMode.OneAttachment
+		ao.Attachment0 = da
+		ao.MaxAngularVelocity = 35
+		ao.Responsiveness = stiff
+		ao.Parent = rg.P1
+		rg.DA, rg.AP, rg.AO = da, ap, ao
+		rg.On = false
+	end
+	-- loose = the joint is gone and the limb is its own physics assembly: that is the ragdoll the player made by hand
+	local function loose(rg)
+		local p0, p1 = rg.P0, rg.P1
+		if not (p0.Parent and p1.Parent) then return false end
+		local asm = p1.AssemblyRootPart
+		return asm ~= nil and asm ~= p0.AssemblyRootPart
+	end
+	-- ownership is per assembly: one check per assembly per frame
+	local function owned(p, now)
+		local asm = p.AssemblyRootPart
+		if not asm then return false end
+		local o = OWN[asm]
+		if o == nil then
+			o = Util.HatOwn.Check(p, now) and true or false
+			OWN[asm] = o
+		end
+		return o
+	end
+	local function reach()
+		local r = Util.PlayerCount() * 1000
+		pcall(function() Player.SimulationRadius = r end)
+		pcall(sethiddenproperty, Player, "SimulationRadius", r)
+		Util.HatOwn.RaiseMax(r)
+	end
+	local function drive(rg, goal, now)
+		local p1 = rg.P1
+		if not (rg.AP and rg.AP.Parent and rg.AO.Parent and rg.DA.Parent) then build(rg) end
+		local first = not rg.On
+		if first or goal ~= rg.Goal then
+			rg.Goal = goal
+			rg.AP.Position = goal.Position
+			rg.AO.CFrame = goal
+		end
+		-- hard sync: the aligns alone trail a torso that moves every frame, so the limb is also set onto its goal with its motion cleared
+		p1.CFrame = goal
+		p1.AssemblyLinearVelocity = RagdollZero
+		p1.AssemblyAngularVelocity = RagdollZero
+		if first then
+			-- takeover from the free ragdoll: drop leftover spin, then fade the drive in
+			local m = p1.AssemblyMass
+			rg.FM, rg.TM, rg.T0, rg.Ease = m * (workspace.Gravity + 1200), m * 2000, now, true
+			p1.AssemblyAngularVelocity = RagdollZero
+			rg.AP.Enabled, rg.AO.Enabled = true, true
+			rg.On = true
+		end
+		if rg.Ease then
+			local k = (now - rg.T0) / EASE
+			if k >= 1 then k, rg.Ease = 1, false end
+			rg.AP.MaxForce, rg.AO.MaxTorque = rg.FM * k, rg.TM * k
+		end
+	end
+	local DONE, CR, CN, CC, ANY = {}, nil, 0, true, false
+	-- where a joint's parent is this frame: the goal it was just driven to, otherwise its pose target
+	local function parent_cf(p0)
+		local pm = RagdollByPart[p0]
+		local prg = pm and pm.RG
+		if prg and prg.On and prg.Goal then return prg.Goal end
+		return RagdollWorld(p0)
+	end
+	local function limb(map)
+		if DONE[map] then return end
+		DONE[map] = true
+		local rg = map.RG
+		if not (rg and map.RT) then return end
+		local p0, p1 = rg.P0, rg.P1
+		-- parents first, so a child pivots on a parent that already sits on this frame's goal
+		local pm = RagdollByPart[p0]
+		if pm then limb(pm) end
+		if loose(rg) then
+			local asm = p1.AssemblyRootPart
+			ANY = true
+			RagdollParts[asm] = true
+			-- limb joints and drive start only once the assembly is confirmed owned
+			if CC and not asm.Anchored and owned(p1, CN) then
+				if not rg.Phys then
+					rg.Phys = true
+					if p0 ~= CR then addJoint(rg) end
+				end
+				-- a hidden limb is cut free of its socket so it can reach the void
+				local socket = rg.GS or rg.BS
+				if socket and rg.Cut ~= rg.Hidden then
+					rg.Cut = rg.Hidden
+					socket.Enabled = not rg.Hidden
+				end
+				local goal = RagdollWorld(p1)
+				if p0 ~= CR and not rg.Hidden then
+					-- keep the pose's rotation but pivot on the parent's joint at the parent's target, so drive and socket never fight
+					goal = CFrame.new(parent_cf(p0) * rg.C0.Position) * goal.Rotation * CFrame.new(-rg.C1.Position)
+				end
+				if RagdollFiniteCF(goal) then
+					drive(rg, goal, CN)
+				else
+					off(rg)
+				end
+			else
+				off(rg)
+			end
+		elseif rg.Phys then
+			rg.Phys = false
+			rejoin(rg)
+		end
+		-- a torso still joined to the root is one assembly with it, and others follow that assembly's physics: the root carries the torso to its pose
+		if p0 == CR and CC and not rg.Hidden and p1.Parent and p1.AssemblyRootPart == p0.AssemblyRootPart
+			and not p0:IsGrounded() and LimbReanimator.FlingTargets[1] == nil then
+			local goal = RagdollWorld(p1)
+			if RagdollFiniteCF(goal) then
+				pcall(Util.SetMotor6DTransform, rg.Motor, CFrame.identity)
+				p0.CFrame = goal * rg.C1 * rg.C0:Inverse()
+				p0.AssemblyLinearVelocity = RagdollZero
+				p0.AssemblyAngularVelocity = RagdollZero
+			end
+		end
+	end
+	function LimbOwn.Reset()
+		LimbOwn.Ready, Since, Lost = false, nil, nil
+	end
+	function LimbOwn.Attach(map, v)
+		local p0, p1 = v.Part0, v.Part1
+		if not (p0 and p1) then return end
+		local hum = p1.Parent and p1.Parent:FindFirstChildOfClass("Humanoid")
+		if hum then
+			hum.RequiresNeck = false
+			hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+		end
+		local rg = map.RG
+		if rg and rg.P0 == p0 and rg.P1 == p1 then
+			rg.Motor = v
+		else
+			if rg then RagdollRelease(map) end
+			map.RG = {P0 = p0, P1 = p1, Motor = v, C0 = v.C0, C1 = v.C1, Cut = false, Hidden = false}
+		end
+		RagdollByPart[p1] = map
+	end
+	function LimbOwn.Drive(RootPart)
+		table.clear(RGWC)
+		table.clear(RagdollParts)
+		table.clear(OWN)
+		RGWC[RootPart] = RootPart.CFrame
+		local now = os.clock()
+		-- manual ragdoll first: every joint below the root joint must already be gone; nothing is acquired or driven before that
+		-- (RagdollMinLoose, default 1 = all of them, lets a game whose ragdoll keeps one joint, such as the R15 waist, still count)
+		local n, k = 0, 0
+		for _,map in LimbMapping do
+			local rg = map.RG
+			if rg and rg.P0 ~= RootPart then
+				n += 1
+				if loose(rg) then k += 1 end
+			end
+		end
+		if n > 0 and k >= math.ceil(n * math.clamp(LimbReanimator.RagdollMinLoose or 1, 0.1, 1)) then
+			Lost = nil
+			Since = Since or now
+			if not LimbOwn.Ready and now - Since >= SETTLE then
+				LimbOwn.Ready = true
+				reach()
+			end
+		else
+			Since = nil
+			if LimbOwn.Ready then
+				Lost = Lost or now
+				if now - Lost >= GRACE then LimbOwn.Ready, Lost = false, nil end
+			end
+		end
+		if not LimbOwn.Ready then
+			for _,map in LimbMapping do
+				local rg = map.RG
+				if rg then
+					if rg.Phys and not loose(rg) then
+						rg.Phys = false
+						rejoin(rg)
+					else
+						off(rg)
+					end
+				end
+			end
+			LimbOwn.Phys = false
+			return
+		end
+		-- core first: no limb is driven unless this client owns the torso
+		local core = true
+		for _,map in LimbMapping do
+			local rg = map.RG
+			if rg and rg.P0 == RootPart and rg.P1.Parent then
+				core = owned(rg.P1, now)
+			end
+		end
+		table.clear(DONE)
+		CR, CN, CC, ANY = RootPart, now, core, false
+		for _,map in LimbMapping do limb(map) end
+		local any = ANY
+		-- same refresh the hat reanimators use: periodic, plus once (rate limited) after a real ownership loss
+		if any and (Util.FX.SimDue() or Util.HatOwn.SimWanted()) then reach() end
+		LimbOwn.Phys = any
+	end
+	pcall(Util.Notify, "Ragdoll Reanimation (Limb Ownership): ragdoll your character yourself. It starts on its own once the ragdoll is detected; nothing is reset or ragdolled for you.")
+end)(LimbReanimator.Own)
 end
 local Servo = LimbReanimator.ServoMode and true or false
 local ServoByPart, ServoRoot, ServoBase, ServoConn, ServoDrive = {}, nil, nil, nil, nil
@@ -30152,9 +30425,12 @@ local CharOnDesc = function(v)
 if v:IsA("BasePart") then
 if not table.find(BaseParts, v) then
 table.insert(BaseParts, v)
-v.CanCollide = false
+-- Limb Ownership: collisions of the real character are left alone until the manual ragdoll is detected
+local lo = LimbReanimator.Own
+if not (lo and not lo.Ready) then v.CanCollide = false end
 v:GetPropertyChangedSignal("CanCollide"):Connect(function()
-if v.CanCollide then v.CanCollide = false end
+local o = LimbReanimator.Own
+if v.CanCollide and not (o and not o.Ready) then v.CanCollide = false end
 end)
 end
 elseif v:IsA("Motor6D") then
@@ -30167,7 +30443,7 @@ for _,map in LimbMapping do
 if map.Part0 == p0 and map.Part1 == p1 then
 map.Reference = v
 if VelInterp then VelInterp.Reset(map) end
-if Ragdoll then pcall(Ragdollize, map, v) end
+if Ragdoll then pcall(LimbReanimator.Own and LimbReanimator.Own.Attach or Ragdollize, map, v) end
 if Servo then pcall(ServoBuild, map, v) end
 if Hybrid then pcall(HJ.Build, map, v) end
 return
@@ -30247,6 +30523,7 @@ table.clear(UnknownMotor6Ds)
 if LimbReanimator.IJRun then LimbReanimator.IJRun.Respawn() end
 table.clear(RagdollParts)
 table.clear(RagdollByPart)
+if LimbReanimator.Own then LimbReanimator.Own.Reset() end
 for _,map in LimbMapping do
 map.Reference = nil
 if map.RG then RagdollRelease(map) end
@@ -30280,12 +30557,12 @@ local respawnConn = Player.CharacterAdded:Connect(function() gotRespawn = true e
 local respawnTimeout = 15
 pcall(function() respawnTimeout = math.clamp((tonumber(Players.RespawnTime) or 5) + 10, 15, 40) end)
 local respawnWaitStart = os.clock()
-while not gotRespawn and os.clock() - respawnWaitStart < respawnTimeout do
+while not LimbReanimator.Own and not gotRespawn and os.clock() - respawnWaitStart < respawnTimeout do
 task.wait()
 end
 respawnConn:Disconnect()
 if not gotRespawn then
-pcall(Util.Notify, "Limb Reanimator: the game did not respawn your character after the reset (waited " .. math.floor(os.clock() - respawnWaitStart) .. "s). Continuing in placeholder mode so you can still move and jump.")
+if not LimbReanimator.Own then pcall(Util.Notify, "Limb Reanimator: the game did not respawn your character after the reset (waited " .. math.floor(os.clock() - respawnWaitStart) .. "s). Continuing in placeholder mode so you can still move and jump.") end
 local current = Player.Character
 if current then
 task.spawn(OnLimbCharacter, current)
@@ -30312,6 +30589,12 @@ end
 return o
 end
 local function UpdateTransforms(ReanimCharacter, RootPart, rootcf, rootvel, flingtarget, flingcf, tcf, held)
+local lo = LimbReanimator.Own
+if lo and not lo.Ready then
+-- Limb Ownership: the real character stays untouched until the manual ragdoll is detected
+lo.Drive(RootPart)
+if not lo.Ready then return end
+end
 if flingtarget or not RootPart:IsGrounded() then
 if flingtarget then
 Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
@@ -30343,7 +30626,7 @@ if ij then ij.Tick() end
 for _,v in UnknownMotor6Ds do
 Util.SetMotor6DTransform(v, ij and ij.Extra(v) or CFrame.identity)
 end
-if Ragdoll then RagdollSample(RootPart) end
+if Ragdoll and not lo then RagdollSample(RootPart) end
 if Servo then
 SJ.Root = RootPart
 pcall(ServoSample)
@@ -30372,6 +30655,10 @@ end
 end
 map.RT = Reanimate.LimbHider.Void(map, mcf)
 local rg = map.RG
+if lo then
+local H, hl = Reanimate.LimbHider, Reanimate.HiddenLimbs
+rg.Hidden = H.Any and (H.HideName[map.RPart1] or (hl and hl[map.RPart1])) and true or false
+end
 if dorep or not rg.Out then rg.Out = rg.Act or map.RT end
 if rg.Out and not RagdollFiniteCF(rg.Out) then rg.Out = map.RT end
 if rg.Out then pcall(Util.SetMotor6DOffset, v, rg.Out) end
@@ -30418,7 +30705,9 @@ Util.SetMotor6DOffset(v, Reanimate.LimbHider.Void(map, mcf))
 end
 end
 end
-if Ragdoll then RagdollDrive(RootPart) end
+if Ragdoll then
+if lo then lo.Drive(RootPart) else RagdollDrive(RootPart) end
+end
 end
 do
 local UX = Reanimate.UnanchoredReanimator
@@ -30461,8 +30750,9 @@ Humanoid.JumpPower = 50
 end
 RootPart = Reanimate.ResolveRealRoot(Character, Humanoid)
 if RootPart and Humanoid:GetState() ~= Enum.HumanoidStateType.Dead then
-Humanoid:ChangeState(Enum.HumanoidStateType.Physics)
-ReanimOkay = LimbReanimator.FlingTargets[1] == nil
+local lo = LimbReanimator.Own
+if not lo then Humanoid:ChangeState(Enum.HumanoidStateType.Physics) end
+ReanimOkay = LimbReanimator.FlingTargets[1] == nil and (not lo or lo.Ready)
 end
 end
 end
@@ -30479,11 +30769,15 @@ if Camera and Camera.CameraSubject ~= RCHumanoid then
 Camera.CameraSubject = RCHumanoid
 end
 local nowc, fpb, vz, infoT = os.clock(), Reanimate.FirstPersonBody and true or false, LOPT.vz, LOPT.info
+local hold = LimbReanimator.Own
+hold = hold and not hold.Ready
 for _,v in BaseParts do
+if not hold then
 if v.CanCollide then v.CanCollide = false end
 if not RagdollParts[v] then
 if v.Velocity ~= vz then v.Velocity = vz end
 if v.RotVelocity ~= vz then v.RotVelocity = vz end
+end
 end
 local info = infoT[v]
 if not info or nowc - info.at > 1 or info.fpb ~= fpb then
@@ -30677,7 +30971,7 @@ if Player.Character then
 local h = Player.Character:FindFirstChild("Humanoid")
 if h then
 h:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
-h:ChangeState(Enum.HumanoidStateType.Dead)
+if not LimbReanimator.Own then h:ChangeState(Enum.HumanoidStateType.Dead) end
 end
 end
 Reanimate.Stopping = false
@@ -30686,10 +30980,18 @@ end
 do
 SaveData.Reanimator.RagdollStiffness = SaveData.Reanimator.RagdollStiffness or 100
 LimbReanimator.RagdollStiffness = SaveData.Reanimator.RagdollStiffness
+SaveData.Reanimator.RagdollMethod = SaveData.Reanimator.RagdollMethod == 2 and 2 or 1
+LimbReanimator.RagdollMethod = SaveData.Reanimator.RagdollMethod
 local RagdollReanimator = setmetatable({Name = "Ragdoll", HiderKey = "Ragdoll"}, {__index = LimbReanimator})
 Reanimate.RagdollReanimator = RagdollReanimator
 function RagdollReanimator.Config(parent)
 UI.CreateText(parent, "Ragdoll Reanimation: your real limbs are detached into BallSocket ragdoll limbs and physically driven to the reanimated pose.\nUses the Limb Reanimator settings below.", 10, Enum.TextXAlignment.Center)
+local dm = UI.CreateDropdown(parent, "Ragdoll Method", {"Original", "Limb Ownership (New)"}, LimbReanimator.RagdollMethod)
+dm.Changed:Connect(function(val)
+LimbReanimator.RagdollMethod = val
+SaveData.Reanimator.RagdollMethod = val
+end)
+UI.CreateText(parent, "Original: the existing ragdoll reanimation (resets your character).\nLimb Ownership (New): ragdoll your character yourself first. Nothing is reset or ragdolled for you; the ragdolled limbs are driven only after the ragdoll is detected and their ownership is confirmed (applies on the next Reanimate).", 10, Enum.TextXAlignment.Center)
 LimbReanimator.Config(parent, "Ragdoll")
 local sl = UI.CreateSlider(parent, "Ragdoll Stiffness", LimbReanimator.RagdollStiffness, 10, 200, 1)
 sl.Changed:Connect(function(val)
@@ -30703,6 +31005,7 @@ function RagdollReanimator.Start()
 LimbReanimator.RagdollMode = true
 local ok, err = pcall(LimbReanimator.Start)
 LimbReanimator.RagdollMode = nil
+LimbReanimator.Own = nil
 if not ok then
 warn("[Ragdoll Reanimator] failed to start: " .. tostring(err))
 pcall(Util.Notify, "Ragdoll Reanimator failed to start (see console): " .. tostring(err))
@@ -62992,7 +63295,7 @@ Util.Shell = (function()
 	local function enter(p, src)
 		p.token += 1
 		p.frame.Visible = true
-		local gooey = FX.Settings.Transitions and not (FX.Lite and FX.Lite())
+		local gooey = FX.Settings.Transitions and not (FX.UILite and FX.UILite()) -- [GOOFIX] only Low End UI Mode turns it off; governor step-downs no longer do
 		for i, e in p.cards do
 			if gooey then -- [GOO]
 				Util.Goo.Reveal(e[1], e[2], e[3], e[4], math.min(i - 1, 9) * (src and math.min(0.07, 0.36 / #p.cards) or 0.045), src)
@@ -63811,7 +64114,7 @@ Util.Shell = (function()
 			if dt then dt:Play() end
 		end
 		function B.Pulse()
-			if not (FX.Settings.Transitions and FX.Settings.Blur) or (FX.Lite and FX.Lite()) then return false end
+			if not (FX.Settings.Transitions and FX.Settings.Blur) or (FX.UILite and FX.UILite()) then return false end -- [BLURFIX]
 			stop()
 			if not (fx and fx.Parent) then
 				fx = new("BlurEffect", Lighting, {Name = "TabBlur", Size = 0, Enabled = false})
