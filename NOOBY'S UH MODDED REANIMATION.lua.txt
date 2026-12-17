@@ -28961,7 +28961,7 @@ SaveData.Reanimator.LimbOwnVelocity = val
 end)
 rows[4] = lownvel.Parent
 LimbReanimator.SyncOwnRows = function()
-local own = LimbReanimator.RagdollMethod == 2
+local own = LimbReanimator.RagdollMethod >= 2
 rows[1].Visible, rows[2].Visible, rows[3].Visible, rows[4].Visible = not own, not own, own, own
 end
 LimbReanimator.SyncOwnRows()
@@ -29032,6 +29032,59 @@ if i ~= lastDI then lastDI = i dinit.Value = i end
 if rows[3] then LimbReanimator.SyncOwnRows() end
 end))
 end
+-- R15 ownership reanimation: joint table for a real R15 rig. Each R6 limb stays one straight virtual limb and the R15 segments are
+-- rigidly attached to it (neck / shoulders / hips / root animate it, the inner joints hold rest). Geometry comes from the live motors.
+function LimbReanimator.R15Map()
+	local map, rootSrc = {}, {Type = 1, RPart0 = "ROOT", RPart1 = "Torso"}
+	local function rest(m)
+		return m.C0 * m.C1:Inverse()
+	end
+	local function locked(_, v)
+		return rest(v)
+	end
+	local function add(part0, part1, r0, r1, pose)
+		local e = {Part0 = part0, Part1 = part1, RPart0 = r0, RPart1 = r1, Pose = pose, Inner = pose == locked}
+		table.insert(map, e)
+		return e
+	end
+	local root = add("HumanoidRootPart", "LowerTorso", "ROOT", "Torso", function(_, v, RC, RootPart, tcf)
+		return Reanimate.SafeLimbPose(rootSrc, v, RC, RootPart, tcf) * rest(v)
+	end)
+	local waist = add("LowerTorso", "UpperTorso", "Torso", "Torso", locked)
+	-- pose of the R15 segment hanging off the torso, so that it moves exactly like the R6 limb (same pivot, same motion)
+	local function r6(limb, chain)
+		local src = {Type = 1, RPart0 = "Torso", RPart1 = limb, RG = {Free = true}} -- Free: exact pose, as R6 Limb Ownership
+		return function(_, v, RC, RootPart, tcf)
+			local torso, part, j = RC:FindFirstChild("Torso"), RC:FindFirstChild(limb), src.J
+			if not (j and j.Parent == torso and j.Part1 == part) then
+				j = nil
+				for _, m in torso and torso:GetChildren() or {} do
+					if m:IsA("Motor6D") and m.Part1 == part then j = m break end
+				end
+				src.J = j
+			end
+			if not (j and part) then return rest(v) end
+			local at = CFrame.identity -- the R15 torso segment in R6 torso space
+			for _, link in chain do
+				if link.Reference then at *= rest(link.Reference) end
+			end
+			local r = rest(j) -- unscaled joint spacing, so a scaled fake character moves the limbs as it does on R6
+			local delta = Reanimate.SafeLimbPose(src, j, RC, RootPart, tcf) * (r - r.Position * (1 - 1 / RC:GetScale())):Inverse()
+			return at:Inverse() * delta * at * rest(v)
+		end
+	end
+	add("UpperTorso", "Head", "Torso", "Head", r6("Head", {root, waist}))
+	for _, side in {"Left", "Right"} do
+		local arm, leg = side .. " Arm", side .. " Leg"
+		add("UpperTorso", side .. "UpperArm", "Torso", arm, r6(arm, {root, waist}))
+		add(side .. "UpperArm", side .. "LowerArm", arm, arm, locked)
+		add(side .. "LowerArm", side .. "Hand", arm, arm, locked)
+		add("LowerTorso", side .. "UpperLeg", "Torso", leg, r6(leg, {root}))
+		add(side .. "UpperLeg", side .. "LowerLeg", leg, leg, locked)
+		add(side .. "LowerLeg", side .. "Foot", leg, leg, locked)
+	end
+	return map
+end
 function LimbReanimator.Start()
 table.clear(LimbReanimator.FlingTargets)
 table.clear(LimbReanimator._TempNotFling)
@@ -29057,7 +29110,12 @@ math.random(60000, 70000),
 math.random(-65536, 65536)
 )
 -- Limb Ownership (new Ragdoll method): the player ragdolls by hand first; the character is never reset, killed or ragdolled by the script
-LimbReanimator.Own = LimbReanimator.RagdollMode and LimbReanimator.RagdollMethod == 2 and {Phys = false, Ready = false} or nil
+LimbReanimator.Own = LimbReanimator.RagdollMode and LimbReanimator.RagdollMethod >= 2 and {Phys = false, Ready = false} or nil
+-- R15 ownership reanimation (method 3): an R6 character runs it as plain Limb Ownership
+if LimbReanimator.Own and LimbReanimator.RagdollMethod == 3 then
+	local h = Player.Character and Player.Character:FindFirstChildOfClass("Humanoid")
+	LimbReanimator.Own.R15 = h ~= nil and h.RigType == Enum.HumanoidRigType.R15
+end
 local InitCFrame = nil
 if Player.Character then
 local h = Player.Character:FindFirstChildOfClass("Humanoid")
@@ -29070,7 +29128,7 @@ h:ChangeState(Enum.HumanoidStateType.Dead)
 end
 end
 end
-local LimbMapping = Util.LoadMap("d_limbmap.lua")
+local LimbMapping = LimbReanimator.Own and LimbReanimator.Own.R15 and LimbReanimator.R15Map() or Util.LoadMap("d_limbmap.lua")
 local FakeTools = {}
 local function CreateFakeTool()
 local FakeTool = Instance.new("Tool")
@@ -29576,7 +29634,7 @@ if LimbReanimator.Own then
 		local n, k = 0, 0
 		for _,map in LimbMapping do
 			local rg = map.RG
-			if rg and rg.P0 ~= RootPart then
+			if rg and rg.P0 ~= RootPart and not map.Inner then
 				n += 1
 				if loose(rg) then k += 1 end
 			end
@@ -30878,17 +30936,17 @@ pcall(Util.SetMotor6DTransform, v, CFrame.identity)
 else
 local mcf = map.CFrame
 if not mcf or (dorep and not (held and map.RPart0 ~= "ROOT")) then
-local cf = LimbPose(map, v, ReanimCharacter, RootPart, tcf)
+local cf = (map.Pose or LimbPose)(map, v, ReanimCharacter, RootPart, tcf)
 if cf ~= idcf or (lo and map.RPart0 == "ROOT") then
 map.CFrame = cf
 mcf = cf
 end
 end
-map.RT = Reanimate.LimbHider.Void(map, mcf)
+map.RT = map.Inner and mcf or Reanimate.LimbHider.Void(map, mcf) -- locked segments follow their hidden parent
 local rg = map.RG
 if lo then
 local H, hl = Reanimate.LimbHider, Reanimate.HiddenLimbs
-rg.Hidden = H.Any and (H.HideName[map.RPart1] or (hl and hl[map.RPart1])) and true or false
+rg.Hidden = not map.Inner and H.Any and (H.HideName[map.RPart1] or (hl and hl[map.RPart1])) and true or false
 end
 if dorep or not rg.Out then rg.Out = rg.Act or map.RT end
 if rg.Out and not RagdollFiniteCF(rg.Out) then rg.Out = map.RT end
@@ -31003,11 +31061,12 @@ Camera.CameraSubject = RCHumanoid
 end
 local nowc, fpb, vz, infoT = os.clock(), Reanimate.FirstPersonBody and true or false, LOPT.vz, LOPT.info
 local hold = LimbReanimator.Own
+local r15 = hold and hold.R15
 hold = hold and not hold.Ready
 for _,v in BaseParts do
 if not hold then
 if v.CanCollide then v.CanCollide = false end
-if not RagdollParts[v] then
+if not RagdollParts[r15 and v.AssemblyRootPart or v] then
 if v.Velocity ~= vz then v.Velocity = vz end
 if v.RotVelocity ~= vz then v.RotVelocity = vz end
 end
@@ -31213,7 +31272,7 @@ end
 do
 SaveData.Reanimator.RagdollStiffness = SaveData.Reanimator.RagdollStiffness or 100
 LimbReanimator.RagdollStiffness = SaveData.Reanimator.RagdollStiffness
-SaveData.Reanimator.RagdollMethod = SaveData.Reanimator.RagdollMethod == 2 and 2 or 1
+SaveData.Reanimator.RagdollMethod = table.find({2, 3}, SaveData.Reanimator.RagdollMethod) and SaveData.Reanimator.RagdollMethod or 1
 LimbReanimator.RagdollMethod = SaveData.Reanimator.RagdollMethod
 SaveData.Reanimator.LimbOwnVelocity = table.find({1, 2, 3, 4}, SaveData.Reanimator.LimbOwnVelocity) and SaveData.Reanimator.LimbOwnVelocity or 4
 LimbReanimator.OwnVelocity = SaveData.Reanimator.LimbOwnVelocity
@@ -31221,13 +31280,13 @@ local RagdollReanimator = setmetatable({Name = "Ragdoll", HiderKey = "Ragdoll"},
 Reanimate.RagdollReanimator = RagdollReanimator
 function RagdollReanimator.Config(parent)
 UI.CreateText(parent, "Ragdoll Reanimation: your real limbs are detached into BallSocket ragdoll limbs and physically driven to the reanimated pose.\nUses the Limb Reanimator settings below.", 10, Enum.TextXAlignment.Center)
-local dm = UI.CreateDropdown(parent, "Ragdoll Method", {"Original", "Limb Ownership (New)"}, LimbReanimator.RagdollMethod)
+local dm = UI.CreateDropdown(parent, "Ragdoll Method", {"Original", "Limb Ownership", "R15 ownership reanimation"}, LimbReanimator.RagdollMethod)
 dm.Changed:Connect(function(val)
 LimbReanimator.RagdollMethod = val
 SaveData.Reanimator.RagdollMethod = val
 if LimbReanimator.SyncOwnRows then LimbReanimator.SyncOwnRows() end
 end)
-UI.CreateText(parent, "Original: the existing ragdoll reanimation (resets your character).\nLimb Ownership (New): ragdoll your character yourself first. Nothing is reset or ragdolled for you; the ragdolled limbs are driven only after the ragdoll is detected and their ownership is confirmed (applies on the next Reanimate).", 10, Enum.TextXAlignment.Center)
+UI.CreateText(parent, "Original: the existing ragdoll reanimation (resets your character).\nLimb Ownership: ragdoll your character yourself first. Nothing is reset or ragdolled for you; the ragdolled limbs are driven only after the ragdoll is detected and their ownership is confirmed (applies on the next Reanimate).\nR15 ownership reanimation: Limb Ownership for R15, limbs move like R6 limbs (R6 characters run plain Limb Ownership).", 10, Enum.TextXAlignment.Center)
 LimbReanimator.Config(parent, "Ragdoll")
 local sl = UI.CreateSlider(parent, "Ragdoll Stiffness", LimbReanimator.RagdollStiffness, 10, 200, 1)
 sl.Changed:Connect(function(val)
