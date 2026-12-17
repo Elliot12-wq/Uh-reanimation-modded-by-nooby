@@ -28946,8 +28946,26 @@ end
 function LimbReanimator.Config(parent, hiderKey)
 UI.CreateText(parent, "as mentioned in the README, this only works for SOME games,\nbecause 'modern' games create the Animator automatically which breaks limb reanimation", 10, Enum.TextXAlignment.Center)
 local modenames = LimbReanimator.GetModeNames()
-local dmode = UI.CreateDropdown(parent, "RootPart Mode", modenames, LimbReanimator.Mode + 1)
-local dvel = UI.CreateDropdown(parent, "RootPart Velocity", {"No Velocity", "Follow Character", "Fling-like", "Smooth Follow", "Predictive Velocity"}, LimbReanimator.Velocity + 1)
+local rows = {}
+local dmode, lmode = UI.CreateDropdown(parent, "RootPart Mode", modenames, LimbReanimator.Mode + 1)
+rows[1] = lmode.Parent
+local dvel, lvel = UI.CreateDropdown(parent, "RootPart Velocity", {"No Velocity", "Follow Character", "Fling-like", "Smooth Follow", "Predictive Velocity"}, LimbReanimator.Velocity + 1)
+rows[2] = lvel.Parent
+if hiderKey == "Ragdoll" then -- Limb Ownership has its own restricted RootPart dropdowns
+local _, lownmode = UI.CreateDropdown(parent, "RootPart Mode", {"Keep RootPart Streamed"}, 1)
+rows[3] = lownmode.Parent
+local downvel, lownvel = UI.CreateDropdown(parent, "RootPart Velocity", {"Follow Character", "Fling-like", "Smooth Follow", "Predictive Velocity"}, LimbReanimator.OwnVelocity)
+downvel.Changed:Connect(function(val)
+LimbReanimator.OwnVelocity = val
+SaveData.Reanimator.LimbOwnVelocity = val
+end)
+rows[4] = lownvel.Parent
+LimbReanimator.SyncOwnRows = function()
+local own = LimbReanimator.RagdollMethod == 2
+rows[1].Visible, rows[2].Visible, rows[3].Visible, rows[4].Visible = not own, not own, own, own
+end
+LimbReanimator.SyncOwnRows()
+end
 local dinit = UI.CreateDropdown(parent, "Init Mode", {"Reset Character", "CDSB + Reset", "CDSB + SSE + Kill"}, LimbReanimator.InitMode + 1)
 dmode.Changed:Connect(function(val)
 LimbReanimator.Mode = val - 1
@@ -29011,6 +29029,7 @@ local m, v, i = math.min(LimbReanimator.Mode + 1, #modenames), LimbReanimator.Ve
 if m ~= lastDM then lastDM = m dmode.Value = m end
 if v ~= lastDV then lastDV = v dvel.Value = v end
 if i ~= lastDI then lastDI = i dinit.Value = i end
+if rows[3] then LimbReanimator.SyncOwnRows() end
 end))
 end
 function LimbReanimator.Start()
@@ -30968,7 +30987,9 @@ ReanimOkay = LimbReanimator.FlingTargets[1] == nil and (not lo or lo.Ready)
 end
 end
 end
-local rootcf = CFrame.new(LimbReanimator.Mode == 5 and skyposition or LimbReanimator.Mode == 6 and veryskyposition or LimbReanimator.Mode == 7 and rootposition * 2 or rootposition)
+LOPT.mode, LOPT.vel = LimbReanimator.Mode, LimbReanimator.Velocity
+if LimbReanimator.Own then LOPT.mode, LOPT.vel = 2, LimbReanimator.OwnVelocity end -- Limb Ownership: Keep RootPart Streamed only
+local rootcf = CFrame.new(LOPT.mode == 5 and skyposition or LOPT.mode == 6 and veryskyposition or LOPT.mode == 7 and rootposition * 2 or rootposition)
 local rootvel = Vector3.zero
 local tcf, held = nil, false
 local ltm = Reanimate.LocalTransparencyModifier
@@ -31020,43 +31041,43 @@ if Character and Humanoid and RootPart then
 RunService.Heartbeat:Wait()
 local t = os.clock()
 if RCRootPart and RCTorso then
-if LimbReanimator.Mode == 1 then
+if LOPT.mode == 1 then
 rootcf = CFrame.new(rootposition2)
 end
-if LimbReanimator.Mode == 5 then
+if LOPT.mode == 5 then
 rootcf = CFrame.new(skyposition)
 end
-if LimbReanimator.Mode == 6 then
+if LOPT.mode == 6 then
 rootcf = CFrame.new(veryskyposition)
 end
-if LimbReanimator.Mode == 7 then
+if LOPT.mode == 7 then
 rootcf = CFrame.new(rootposition * 2)
 end
-if LimbReanimator.Mode == 2 or workspace.StreamingEnabled then
+if LOPT.mode == 2 or workspace.StreamingEnabled then
 rootcf = CFrame.new(RCRootPart.Position + Vector3.new(0, -16, 0))
 end
-if LimbReanimator.Mode == 3 then
+if LOPT.mode == 3 then
 rootcf = RCRootPart.CFrame
 end
-if LimbReanimator.Mode == 4 then
+if LOPT.mode == 4 then
 local trel = Reanimate.StableTorsoRel(RCRootPart, RCTorso)
 LOPT.torsoRel = trel
 rootcf = Reanimate.StableTorsoCFrame(RCRootPart, RCTorso, trel)
 end
-if LimbReanimator.Velocity == 1 then
+if LOPT.vel == 1 then
 rootvel = Reanimate.ClampRootVelocity(RCRootPart.Velocity)
-elseif LimbReanimator.Velocity == 2 then
+elseif LOPT.vel == 2 then
 rootvel = Vector3.new(0, 16384, 0)
-elseif LimbReanimator.Velocity == 3 then
+elseif LOPT.vel == 3 then
 rootvel = Reanimate.SmoothFollowVelocity(RCRootPart.Velocity, t)
-elseif LimbReanimator.Velocity == 4 then
+elseif LOPT.vel == 4 then
 rootvel = Reanimate.PredictiveVelocity(RCRootPart.Velocity, t)
 else
 Reanimate.PredictiveState.T = nil -- Predictive Velocity restarts from the real velocity (history, acceleration and strength reset) when it is selected again
 Reanimate.SmoothFollowState.T = nil -- another method is active: Smooth Follow restarts from the real velocity when it is selected again
 end
-if LimbReanimator.Mode > LimbReanimator.PluginModeOffset then
-local pm = LimbReanimator.PluginModes[LimbReanimator.Mode - LimbReanimator.PluginModeOffset]
+if LOPT.mode > LimbReanimator.PluginModeOffset then
+local pm = LimbReanimator.PluginModes[LOPT.mode - LimbReanimator.PluginModeOffset]
 local usedplugin = false
 if pm and not pm.Failed then
 local ok, pcf, pvel = pcall(pm.GetRootCFrame, {
@@ -31086,7 +31107,7 @@ local okO, ocf = pcall(ovr, RCRootPart, RCTorso)
 if okO and typeof(ocf) == "CFrame" then rootcf = ocf end
 end
 if Reanimate.FiniteCF(rootcf) then LOPT.lastRoot = rootcf elseif LOPT.lastRoot then rootcf = LOPT.lastRoot end
-if LimbReanimator.Mode == 4 and not ovr then tcf = rootcf end
+if LOPT.mode == 4 and not ovr then tcf = rootcf end
 end
 do
 local q = LimbReanimator.FlingTargets
@@ -31124,7 +31145,7 @@ if Reanimate:ShouldRotationType() then
 Reanimate:CameraLockCharacter()
 end
 if Character and Humanoid and RootPart then
-if LimbReanimator.Mode == 4 and RCRootPart and RCTorso and not LimbReanimator.RootOverride then
+if LOPT.mode == 4 and RCRootPart and RCTorso and not LimbReanimator.RootOverride then
 -- the camera lock above re-yawed the fake character after rootcf was taken at Heartbeat: re-derive the torso target from the fake RootJoint so the real RootPart and the RootJoint pose are never split across two different torso states. The limb / neck joint poses are not sampled again (held): they stay the Heartbeat sample of the same simulation frame, only the root -> torso relation follows the new yaw
 local ncf = Reanimate.StableTorsoCFrame(RCRootPart, RCTorso, LOPT.torsoRel)
 if Reanimate.FiniteCF(ncf) then
@@ -31194,6 +31215,8 @@ SaveData.Reanimator.RagdollStiffness = SaveData.Reanimator.RagdollStiffness or 1
 LimbReanimator.RagdollStiffness = SaveData.Reanimator.RagdollStiffness
 SaveData.Reanimator.RagdollMethod = SaveData.Reanimator.RagdollMethod == 2 and 2 or 1
 LimbReanimator.RagdollMethod = SaveData.Reanimator.RagdollMethod
+SaveData.Reanimator.LimbOwnVelocity = table.find({1, 2, 3, 4}, SaveData.Reanimator.LimbOwnVelocity) and SaveData.Reanimator.LimbOwnVelocity or 4
+LimbReanimator.OwnVelocity = SaveData.Reanimator.LimbOwnVelocity
 local RagdollReanimator = setmetatable({Name = "Ragdoll", HiderKey = "Ragdoll"}, {__index = LimbReanimator})
 Reanimate.RagdollReanimator = RagdollReanimator
 function RagdollReanimator.Config(parent)
@@ -31202,6 +31225,7 @@ local dm = UI.CreateDropdown(parent, "Ragdoll Method", {"Original", "Limb Owners
 dm.Changed:Connect(function(val)
 LimbReanimator.RagdollMethod = val
 SaveData.Reanimator.RagdollMethod = val
+if LimbReanimator.SyncOwnRows then LimbReanimator.SyncOwnRows() end
 end)
 UI.CreateText(parent, "Original: the existing ragdoll reanimation (resets your character).\nLimb Ownership (New): ragdoll your character yourself first. Nothing is reset or ragdolled for you; the ragdolled limbs are driven only after the ragdoll is detected and their ownership is confirmed (applies on the next Reanimate).", 10, Enum.TextXAlignment.Center)
 LimbReanimator.Config(parent, "Ragdoll")
