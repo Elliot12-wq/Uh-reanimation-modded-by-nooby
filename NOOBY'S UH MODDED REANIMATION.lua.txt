@@ -29511,13 +29511,17 @@ if LimbReanimator.Own then
 			local goal = RagdollWorld(p1)
 			if RagdollFiniteCF(goal) then
 				pcall(Util.SetMotor6DTransform, rg.Motor, CFrame.identity)
-				p0.CFrame = goal * rg.C1 * rg.C0:Inverse()
-				p0.AssemblyLinearVelocity, p0.AssemblyAngularVelocity = motion(rg, goal, CN)
+				local cf = goal * rg.C1 * rg.C0:Inverse()
+				p0.CFrame = cf
+				LimbOwn.CarryRoot, LimbOwn.CarryAt, LimbOwn.Carry = p0, cf, RGWC[p0]:ToObjectSpace(cf)
+				-- unanimated torso velocity only: physics would integrate an animated one into the root and feed it back
+				p0.AssemblyLinearVelocity, p0.AssemblyAngularVelocity = motion(rg, RGWC[p0] * rg.C0 * rg.C1:Inverse(), CN)
 			end
 		end
 	end
 	function LimbOwn.Reset()
 		LimbOwn.Ready, Since, Lost = false, nil, nil
+		LimbOwn.CarryAt = nil
 	end
 	function LimbOwn.Attach(map, v)
 		local p0, p1 = v.Part0, v.Part1
@@ -29540,7 +29544,13 @@ if LimbReanimator.Own then
 		table.clear(RGWC)
 		table.clear(RagdollParts)
 		table.clear(OWN)
-		RGWC[RootPart] = RootPart.CFrame
+		-- the root may still carry last call's root-joint offset: strip it so the pose never stacks on itself
+		local rcf, at = RootPart.CFrame, LimbOwn.CarryAt
+		if at and LimbOwn.CarryRoot == RootPart and (rcf.Position - at.Position).Magnitude < 8 then
+			rcf *= LimbOwn.Carry:Inverse()
+		end
+		LimbOwn.CarryAt = nil
+		RGWC[RootPart] = rcf
 		local now = os.clock()
 		-- manual ragdoll first: every joint below the root joint must already be gone; nothing is acquired or driven before that
 		-- (RagdollMinLoose, default 1 = all of them, lets a game whose ragdoll keeps one joint, such as the R15 waist, still count)
