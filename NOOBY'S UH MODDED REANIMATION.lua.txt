@@ -59087,13 +59087,19 @@ local run = (Util.PreloadRun or 0) + 1
 Util.PreloadRun = run
 Util.PreloadIds = {}
 task.spawn(function()
+local function stale() return Util.PreloadRun ~= run end -- a newer load / preload replaced this run
 -- background work never competes with a running reanimation: it waits for it to end. false = this run was replaced / cancelled
 local function idle()
-while Reanimate.Character and Util.PreloadRun == run do task.wait(0.5) end
-return Util.PreloadRun == run
+while Reanimate.Character and not stale() do task.wait(0.5) end
+return not stale()
 end
-local DL_BATCH = slow and 2 or 4 -- assets requested at once (a module's whole asset list is no longer fired in one burst)
-local queue, seen, fails = {MovementStyles[MovementStyleIndex]}, {}, 0
+local DL_BATCH = slow and 2 or 4 -- assets requested at once (a module's whole asset list is never fired in one burst)
+local Files = Util.AssetTrack.Files
+local function dead(entry) -- that asset's download already ended in failure: waiting longer cannot help
+local f = type(entry) == "string" and Files[AssetGetPathFromFilename((string.split(entry, "@")[1]))]
+return not not (f and f.Status == "failed")
+end
+local queue, seen, fails, last = {MovementStyles[MovementStyleIndex]}, {}, 0, os.clock()
 for _, list in {MovementStyles, DanceableDances} do
 for _, m in list do queue[#queue + 1] = m end
 end
@@ -59101,34 +59107,49 @@ for _, m in queue do
 if not idle() then return end
 if not seen[m] and type(m.Assets) == "table" then
 seen[m] = true
-local ok = pcall(function()
+local worked = false -- did this module need any download / first-time registration (fully cached modules cost ~nothing)
+local ok, good = pcall(function()
 local assets = {}
 for _, entry in m.Assets do assets[#assets + 1] = entry end
-local bad = false
+local all = true
 for g = 1, #assets, DL_BATCH do
 local group = table.move(assets, g, math.min(g + DL_BATCH - 1, #assets), 1, {})
 local ready, w = AssetEnsure(group, m), 0
-while not ready and not bad and w < 24 and Util.PreloadRun == run do
-task.wait(0.5)
+if not ready then worked = true end
+while not ready and w < 48 and not stale() do -- ~12 s at most for downloads still in flight
+local lost = false
+for _, entry in group do
+if dead(entry) then lost = true break end
+end
+if lost then break end
+task.wait(0.25)
 w += 1
 ready = AssetEnsure(group, m)
 end
-if not ready then bad = true end -- keep requesting the remaining groups (no waiting) so every missing file of this module gets recorded
+if not ready then all = false end -- keep requesting the remaining groups so every missing file of this module gets recorded
 if not idle() then return end
 end
-if bad then error("assets unavailable", 0) end
-for _, entry in assets do
+for _, entry in assets do -- register whatever IS on disk, even when a sibling file of this module failed
 local name = type(entry) == "string" and string.split(entry, "@")[1]
 if name and name:sub(-5) ~= ".anim" and name:sub(-6) ~= ".anims" then
 if not idle() then return end
+local ids = Util.PreloadIds
+local had = ids and ids[name]
 AssetGetContentId(name)
-task.wait()
+if not had then worked = true task.wait() end -- first registration of a file: one frame; already registered files: nothing
 end
 end
+return all
 end)
-fails = ok and 0 or fails + 1
-if fails >= 3 then return end
-task.wait(slow and 0.5 or 0.2)
+if stale() then return end
+fails = (ok and good ~= false) and 0 or fails + 1 -- one bad module never ends the run; consecutive failures only back it off (network down), and it recovers by itself
+if worked then
+task.wait((slow and 0.5 or 0.2) + math.min(fails * 0.5, 3))
+last = os.clock()
+elseif os.clock() - last >= 0.004 then
+task.wait()
+last = os.clock()
+end
 end
 end
 end)
@@ -59325,6 +59346,7 @@ local t0 = os.clock()
 runNext()
 local cost = os.clock() - t0
 if cost > FRAME_BUDGET then task.wait(math.min(cost * 3, 0.12)) else task.wait() end
+slice = os.clock()
 end
 end
 if qHead > qTail then qHead, qTail = 1, 0 end
@@ -59344,6 +59366,11 @@ job.Left = n
 for k = 1, n do
 qTail += 1
 qJob[qTail], qIdx[qTail] = job, k
+end
+if loadMode == 4 then -- Slow: the compile + chunk run of this file already used part of the frame; a heavy one earns a longer pause
+local cost = os.clock() - slice
+if cost > FRAME_BUDGET then task.wait(math.min(cost * 3, 0.12)) end
+slice = os.clock()
 end
 Sched.Drain(false)
 end
@@ -59394,6 +59421,7 @@ InitLogsText.Add("\n[ERROR] Load step failed: " .. tostring(data))
 data = ""
 end
 SlowPause()
+if loadMode == 4 then Sched.Frame() end
 apply(i, x, data)
 end
 return
@@ -59418,7 +59446,7 @@ end
 end
 return
 end
-if loadMode == 1 or loadMode == 5 then
+-- Classic / Pre-load, and the non-module phases (maps) of every mode: strictly one file at a time, no helper tasks
 for i, x in items do
 local okW, data = pcall(work, i, x)
 if not okW then
@@ -59429,36 +59457,6 @@ task.wait()
 Util.ModuleYield(true) -- fresh frame: AddModules' per-module budget now includes this file's compile / chunk time
 apply(i, x, data)
 end
-end
-return
-end
-local size = (loadMode == 2 or lowTier) and 2 or math.max(1, #items)
-local i = 1
-while i <= #items do
-local last = math.min(i + size - 1, #items)
-local results, pending = {}, last - i + 1
-for k = i, last do
-task.spawn(function()
-local ok, res = pcall(work, k, items[k])
-results[k] = (ok and res) or ""
-pending -= 1
-end)
-end
-while pending > 0 do
-task.wait()
-end
-if apply then
-sliceT = os.clock()
-for k = i, last do
-if k > i then Breathe() end
-apply(k, items[k], results[k])
-results[k] = nil
-end
-end
-if loadMode == 2 then
-task.wait()
-end
-i = last + 1
 end
 end
 InitLogsText.Add("\n[LOG] Loading maps...")
@@ -59941,8 +59939,11 @@ UI.CreateDropdown(MainPage, "Module Loading", {
 "Slow (1 at a time, default)",
 "Pre-load (assets ahead of time)",
 }, SaveData.ModuleLoadMode).Changed:Connect(function(val)
+val = math.floor(tonumber(val) or 4)
+if val < 1 or val > 5 then val = 4 end
 SaveData.ModuleLoadMode = val
-LoadModeText.Text = (LoadModeInfo[val] or LoadModeInfo[1]) .. LoadModeNote
+SaveData.ModuleLoadModeSlowDefault = true -- an explicit choice is never migrated back to Slow
+LoadModeText.Text = (LoadModeInfo[val] or LoadModeInfo[4]) .. LoadModeNote
 end)
 LoadModeText = UI.CreateText(MainPage, (LoadModeInfo[SaveData.ModuleLoadMode] or LoadModeInfo[1]) .. LoadModeNote, 10, Enum.TextXAlignment.Center)
 end
@@ -64890,10 +64891,10 @@ do
 end
 
 -- [RELIABILITY MODE + RELIABLE UI]
--- Novoline UI = the Novoline shell above (Novoline_UI.lua; internal mode id stays "original"). Reliable UI = a separate compact interface: sidebar on PC, bottom bar on mobile, no tweens, no blur.
+-- Novoline UI = the Novoline shell above (Novoline_UI.lua; internal mode id stays "original"). Reliable UI = a separate compact interface: sidebar on PC, bottom bar on mobile, no blur; the Features tab uses one-shot tweens only (ANIM_ON flag).
 -- It reuses the shell's bound host data (Util.Shell.Host: commands, steppers, player actions, music, server) and hosts the ORIGINAL Feature Center pages
 -- (Util.FC.Goto into WindowContent), so no feature is re-implemented and switching interfaces only re-parents UI (reanimation / ownership untouched).
--- Preference: SaveData.ReliabilityMode (direct field, same convention as ShellStart / MuteUISound). nil = never saved = ON by default. ON = Reliable UI is the default choice.
+-- Preference: SaveData.ReliabilityMode (direct field, same convention as ShellStart / MuteUISound). nil = never saved = OFF by default (the Novoline UI is the recommended interface). ON = Reliable UI is the default choice.
 do
 	local okI, errI = pcall(function()
 		local Shell = Util.Shell
@@ -64905,7 +64906,7 @@ do
 			sub = C3("#A1A1AA"), accent = C3("#2563EB"), tag = C3("#60A5FA"), on = C3("#16A34A"), off = C3("#52525B"),
 		}
 		local NOTICE_TEXT = "Choose how you want to use Nooby's UH Reanimation. The interface you do not pick is removed for this session. You can choose again the next time you execute the script."
-		local MODE_INFO = "Recommended. Makes the simple, lightweight Reliable interface your default choice."
+		local MODE_INFO = "Makes the lightweight Reliable interface your default. Keep OFF for the best visuals (Novoline UI)."
 		local clip = setclipboard or toclipboard
 		local function say(t) pcall(Util.UINotify, t) end
 		local function warnErr(tag, e) warn("[ReliableUI] " .. tag .. ": " .. tostring(e)) end
@@ -64998,6 +64999,30 @@ do
 			return b
 		end
 
+		-- ---------- Features tab animations: one-shot TweenService tweens only (no RunService, no loops, no blur) ----------
+		local TS = game:GetService("TweenService")
+		local ANIM_ON = true -- false: every Features-tab transition is applied instantly
+		local ORIGINAL_FALLBACK = true -- a feature without a native builder (Iface.Native) still opens its original page, tagged "Classic"; set false once every feature has a native builder
+		local T_FAST = TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		local T_MED = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		local function tw(o, info, props)
+			if not (o and o.Parent) then return end
+			if not ANIM_ON then for k, v in props do o[k] = v end return end
+			pcall(function() TS:Create(o, info, props):Play() end)
+		end
+		local function isPress(i) return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch end
+		-- press/release feedback: a white shade child fades in on press and out on release; it never sinks input and is independent of the button's own color
+		local function pressable(b, r)
+			b.AutoButtonColor = false
+			local s = mk("Frame", b, {Name = "Shade", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = b.ZIndex + 1, Active = false})
+			corner(s, r or 8)
+			local function up() tw(s, T_FAST, {BackgroundTransparency = 1}) end
+			b.InputBegan:Connect(function(i) if isPress(i) then tw(s, T_FAST, {BackgroundTransparency = 0.86}) end end)
+			b.InputEnded:Connect(function(i) if isPress(i) then up() end end)
+			b.MouseLeave:Connect(up)
+			return b
+		end
+
 		-- ---------- state ----------
 		local Iface = {}
 		Util.Interface = Iface
@@ -65008,13 +65033,14 @@ do
 		local layer, canvas, panel, panelCorner, side, headerFrame, content, bottom, menuBtn, titleLbl, backBtn, closeBtn, card, sideTitle, sideSub, sideList
 		local sideBtns, bottomBtns, pageFrames, renderers = {}, {}, {}, {}
 		local featList, featHost, hostHolder, hostScale
+		local featView, featScroll, featCols = nil, nil, 1
 		local homeSearch, homeChips, homeList, musSearch, musList, plList, setList
 		local lockConn, fillConn, camConn
 		local lastKey
 
 		-- ---------- preference + Performance-page switch ----------
 		local listeners, perfTries = {}, 0
-		function Iface.Enabled() return SaveData.ReliabilityMode ~= false end
+		function Iface.Enabled() return SaveData.ReliabilityMode == true end
 		function Iface.SetEnabled(v)
 			v = v == true
 			if SaveData.ReliabilityMode == v then return end
@@ -65101,7 +65127,8 @@ do
 			end
 			layoutHost(cw, ch)
 			layoutPages()
-			local key = M.h2 .. ":" .. M.ts
+			featCols = cw >= 420 and 2 or 1
+			local key = M.h2 .. ":" .. M.ts .. ":" .. featCols
 			if key ~= lastKey then
 				lastKey = key
 				local r = R.attached and R.open and renderers[R.page]
@@ -65269,24 +65296,338 @@ do
 			end
 		end
 
-		-- ---------- page: Features (original pages) ----------
+		-- ---------- page: Features (native cards + native feature interfaces) ----------
+		-- Iface.Native(key, builder) registers the native interface of one Feature Center feature. builder(ui, sub) builds its controls with
+		-- ui.section(text) / ui.note(text) / ui.switch(name, desc, lever) / ui.toggle(name, desc, get, set) / ui.stepper(name, {value = lever, min, max, step}) /
+		-- ui.button(name, desc, fn, label, confirm) / ui.choice(name, desc, options, get, set) / ui.input(name, desc, get, set).
+		-- Every control calls the feature's own lever / callback directly; lever = table with .Value and .Changed (same shape as UI.CreateSwitch and Host.commands).
+		local NATIVE, lastFeat, FEAT_GAP = {}, nil, 6
+		function Iface.Native(key, builder)
+			NATIVE[key] = type(builder) == "function" and builder or nil
+			if built and R.attached and R.open and R.page == "Features" and not R.sub and renderers.Features then pcall(renderers.Features) end
+		end
+		local function plain(t)
+			t = tostring(t == nil and "" or t):gsub("<[^>]*>", ""):gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&amp;", "&"):gsub("%s+", " ")
+			return (t:gsub("^ ", ""):gsub(" $", ""))
+		end
+		local function nativeKit(list)
+			local n, ui = 0, {}
+			local function ord() n += 1 return n end
+			local function rowH(d) return (d and d ~= "") and M.h2 or M.row end
+			local function fmtNum(v) return type(v) == "number" and tostring(math.round(v * 1000) / 1000) or tostring(v) end
+			local function paintSwitch(sw, on) sw.Text, sw.BackgroundColor3 = on and "ON" or "OFF", on and COL.on or COL.off end
+			local function run(name, fn, ...)
+				local a = table.pack(...)
+				task.spawn(function()
+					local ok, e = pcall(fn, table.unpack(a, 1, a.n))
+					if not ok then warnErr(name, e) end
+				end)
+			end
+			function ui.section(t) return section(list, t, ord()) end
+			function ui.note(t)
+				local l = note(list, t, ord())
+				l.AutomaticSize = Enum.AutomaticSize.Y
+				return l
+			end
+			function ui.switch(name, desc, lever)
+				local f = itemFrame(list, rowH(desc), ord())
+				twoLine(f, name, desc, M.cw)
+				local sw = pressable(rightBtn(f, "OFF", function() lever.Value = not lever.Value end))
+				paintSwitch(sw, lever.Value == true)
+				Util.LinkDestroyI2C(sw, lever.Changed:Connect(function() paintSwitch(sw, lever.Value == true) end))
+				return f
+			end
+			function ui.toggle(name, desc, get, set)
+				local f = itemFrame(list, rowH(desc), ord())
+				twoLine(f, name, desc, M.cw)
+				local sw
+				local function paint() local ok, v = pcall(get) paintSwitch(sw, ok and v == true) end
+				sw = pressable(rightBtn(f, "OFF", function()
+					task.spawn(function()
+						local ok, cur = pcall(get)
+						local ok2, e = pcall(set, not (ok and cur == true))
+						if not ok2 then warnErr(name, e) end
+						if sw.Parent then paint() end
+					end)
+				end))
+				paint()
+				return f
+			end
+			function ui.button(name, desc, fn, text, confirm)
+				local f = itemFrame(list, rowH(desc), ord())
+				twoLine(f, name, desc, M.cw + 8)
+				local go = function() run(name, fn) end
+				pressable(confirm and confirmBtn(f, text or "Run", go) or rightBtn(f, text or "Run", go))
+				return f
+			end
+			-- full-width button whose caption follows the original button's label
+			function ui.action(textObj, fn)
+				local b = pressable(btn(list, plain(textObj.Text), fn, {Size = UDim2.new(1, 0, 0, M.row), LayoutOrder = ord()}))
+				Util.LinkDestroyI2C(b, textObj:GetPropertyChangedSignal("Text"):Connect(function() b.Text = plain(textObj.Text) end))
+				return b
+			end
+			function ui.stepper(name, st)
+				local f = itemFrame(list, M.row, ord())
+				local b = M.row - 4
+				label(f, name, {Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -(b * 2 + 100), 1, 0), Font = Enum.Font.GothamBold, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
+				local val = label(f, fmtNum(st.value.Value), {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -(b + 10), 0, 0), Size = UDim2.fromOffset(70, M.row), TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = false})
+				local function step(d) st.value.Value = math.clamp(math.round((st.value.Value + d * (st.step or 1)) * 1000) / 1000, st.min or 0, st.max or 500) end
+				pressable(btn(f, "-", function() step(-1) end, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -(b + 84), 0.5, 0), Size = UDim2.fromOffset(b, b)}), 6)
+				pressable(btn(f, "+", function() step(1) end, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(b, b)}), 6)
+				Util.LinkDestroyI2C(val, st.value.Changed:Connect(function(v) val.Text = fmtNum(v) end))
+				return f
+			end
+			function ui.choice(name, desc, options, get, set, signal)
+				local f = mk("Frame", list, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = COL.item, BorderSizePixel = 0, LayoutOrder = ord(), ClipsDescendants = true})
+				corner(f, 8)
+				mk("UIListLayout", f, {SortOrder = Enum.SortOrder.LayoutOrder})
+				local head = mk("TextButton", f, {Size = UDim2.new(1, 0, 0, M.h2), BackgroundTransparency = 1, Text = "", LayoutOrder = 1})
+				twoLine(head, name, desc, M.cw + 30)
+				local okv, v = pcall(get)
+				local cur = label(head, plain(tostring(okv and v ~= nil and v or "")), {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(M.cw + 20, M.row), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = COL.tag, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
+				local opts = mk("Frame", f, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, LayoutOrder = 2})
+				mk("UIListLayout", opts, {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder})
+				pad(opts, 6, 0, 6, 6)
+				for i, o in options do
+					pressable(btn(opts, plain(tostring(o)), function()
+						opts.Visible = false
+						task.spawn(function()
+							local ok, e = pcall(set, o)
+							if not ok then warnErr(name, e) end
+							local ok2, v2 = pcall(get)
+							if ok2 and cur.Parent then cur.Text = plain(tostring(v2)) end
+						end)
+					end, {Size = UDim2.new(1, 0, 0, M.row - 4), LayoutOrder = i, BackgroundColor3 = COL.panel}), 6)
+				end
+				pressable(head).Activated:Connect(function() opts.Visible = not opts.Visible end)
+				if signal then Util.LinkDestroyI2C(cur, signal:Connect(function() local ok2, v2 = pcall(get) if ok2 then cur.Text = plain(tostring(v2)) end end)) end
+				return f
+			end
+			function ui.input(name, desc, get, set)
+				local f = itemFrame(list, rowH(desc), ord())
+				twoLine(f, name, desc, 150)
+				local okv, v = pcall(get)
+				local tb = mk("TextBox", f, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(134, M.row - 4), BackgroundColor3 = COL.panel, BorderSizePixel = 0, Text = tostring(okv and v ~= nil and v or ""), TextColor3 = COL.text, Font = Enum.Font.GothamMedium, TextSize = M.ts, ClearTextOnFocus = false})
+				corner(tb, 8)
+				tb.FocusLost:Connect(function()
+					task.spawn(function()
+						local ok, e = pcall(set, tb.Text)
+						if not ok then warnErr(name, e) end
+						local ok2, v2 = pcall(get)
+						if ok2 and tb.Parent then tb.Text = tostring(v2) end
+					end)
+				end)
+				return f
+			end
+			return ui
+		end
+		-- Generic native interface from the original control registry (Util.Search.Entries): every entry carries the ORIGINAL lever / button / select / box of
+		-- one control, so each native control below drives that same object. Tool pages with custom canvases (studio, blocks, bse, share, log) are not generic.
+		local GENERIC = {main = true, reanim = true, moves = true, fling = true, tp = true, perf = true, visual = true, music = true, modules = true, market = true, sec = true, info = true, bugreport = true}
+		local canFire = type(firesignal) == "function" or type(getconnections) == "function"
+		local function fireSig(sig, ...)
+			local a, ok = table.pack(...), false
+			if type(firesignal) == "function" then ok = pcall(firesignal, sig, table.unpack(a, 1, a.n)) end
+			if not ok and type(getconnections) == "function" then
+				local o, conns = pcall(getconnections, sig)
+				if o and type(conns) == "table" then
+					for _, c in conns do
+						if pcall(function() c:Fire(table.unpack(a, 1, a.n)) end) then ok = true end
+					end
+				end
+			end
+			return ok
+		end
+		local function pageFor(key)
+			if key == "main" then return Util.MainPageRef end
+			local FC = Util.FC
+			return FC and FC.Page and FC.Page(key) or nil
+		end
+		local function rowOf(obj, page)
+			local o = obj
+			while o and o.Parent and o.Parent ~= page do o = o.Parent end
+			if o and o.Parent == page then return o end
+		end
+		local function entryKind(e)
+			local ok, name = pcall(e.GetName)
+			if not (ok and type(name) == "string") then return end
+			name = plain(name)
+			if name == "" then return end
+			if e.Kind == "switch" and e.Lever then return "switch", name end
+			if e.Kind == "dropdown" and e.Select and type(e.Options) == "table" then return "dropdown", name end
+			if e.Kind == "input" and e.Sub == "slider" and e.Select then return "slider", name end
+			if canFire and e.Kind == "button" and e.Button and name:sub(1, 1) ~= "<" and name:sub(-1) ~= ">" then return "button", name end
+			if canFire and e.Kind == "input" and e.Sub == "textbox" and e.Box then return "textbox", name end
+		end
+		local function scanFeature(key)
+			local page = pageFor(key)
+			if not page then return end
+			local list, covered = {}, {}
+			for idx, e in Util.Search.Entries do
+				if e.Obj and e.Obj.Parent then
+					local row = rowOf(e.Obj, page)
+					if row and row.Visible then
+						local kind, name = entryKind(e)
+						if kind then
+							list[#list + 1] = {e = e, kind = kind, name = name, row = row, idx = idx}
+							covered[row] = true
+						end
+					end
+				end
+			end
+			table.sort(list, function(a, b)
+				if a.row.LayoutOrder ~= b.row.LayoutOrder then return a.row.LayoutOrder < b.row.LayoutOrder end
+				return a.idx < b.idx
+			end)
+			return page, list, covered
+		end
+		-- visible interactive controls of the page that no native control above drives (color pickers, item lists, sub-page buttons, ...)
+		local function uncoveredCount(page, covered)
+			local n, back, fcb = 0, Util.BackBtns and Util.BackBtns[page], Util.TutT and Util.TutT.fcBtn
+			for _, d in page:GetDescendants() do
+				if (d:IsA("GuiButton") or d:IsA("TextBox")) and d.Visible and d ~= back and d ~= fcb then
+					local row = rowOf(d, page)
+					if row and row.Visible and not covered[row] then n += 1 end
+				end
+			end
+			return n
+		end
+		local function genericBuild(key, ui, sub)
+			local page, list, covered = scanFeature(key)
+			if not page then ui.note("This feature page is not available right now.") return end
+			local lastSec
+			for _, it in list do
+				local e, kind, name = it.e, it.kind, it.name
+				if type(e.Section) == "string" and e.Section ~= "" and e.Section ~= lastSec then
+					lastSec = e.Section
+					ui.section(plain(e.Section))
+				end
+				if kind == "switch" then
+					ui.switch(name, nil, e.Lever)
+				elseif kind == "button" then
+					ui.action(e.Obj, function()
+						task.spawn(function()
+							if not fireSig(e.Button.Activated) then say("Your executor can't press this button (needs firesignal or getconnections).") end
+						end)
+					end)
+				elseif kind == "dropdown" then
+					ui.choice(name, nil, e.Options, function() return e.Options[e.Select.Value] end, function(o)
+						local i = table.find(e.Options, o)
+						if i then e.Select.Value = i end
+					end, e.Select.Changed)
+				elseif kind == "slider" then
+					local lo, hi = e.Min or 1, e.Max or 10
+					local stp = (e.Step and e.Step > 0) and e.Step or math.max(math.round((hi - lo) / 20 * 1000) / 1000, 0.001)
+					ui.stepper(name, {value = e.Select, min = lo, max = hi, step = stp})
+				elseif kind == "textbox" then
+					ui.input(name, nil, function() return e.Box.Text end, function(t)
+						e.Box.Text = t
+						if not fireSig(e.Box.FocusLost, true) then say("Your executor can't submit this field (needs firesignal or getconnections).") end
+					end)
+				end
+			end
+			local n = uncoveredCount(page, covered)
+			if n > 0 then
+				ui.section("NOT AVAILABLE NATIVELY YET")
+				ui.note(n .. (n == 1 and " control" or " controls") .. " on this page (color pickers, lists, sub-pages, ...) still live only on the original page.")
+				if ORIGINAL_FALLBACK then ui.button("Open original page", nil, function() openFeature(key, sub.name) end, "Open") end
+			end
+		end
+		local function builderFor(key)
+			if NATIVE[key] then return NATIVE[key] end
+			if not GENERIC[key] then return nil end
+			local _, list = scanFeature(key)
+			if list and #list > 0 then return function(ui, sub) genericBuild(key, ui, sub) end end
+		end
+		local function openNative(key, name, desc)
+			R.sub = {page = "Features", name = name, desc = desc, key = key, native = true, from = R.page}
+			R.Show("Features")
+		end
+		local function buildView(sub, first)
+			clearList(featScroll)
+			local ui = nativeKit(featScroll)
+			local hd = itemFrame(featScroll, M.h2, 0)
+			twoLine(hd, sub.name, sub.desc, 10)
+			local b = builderFor(sub.key)
+			if b then
+				local ok, e = pcall(b, ui, sub)
+				if not ok then warnErr("feature " .. tostring(sub.key), e) ui.note("Some controls of this feature could not be built.") end
+			else
+				ui.note("Native controls for this feature are not available yet.")
+			end
+			if first then
+				featScroll.CanvasPosition = Vector2.zero
+				featView.GroupTransparency, featView.Position = 1, UDim2.fromOffset(24, 0)
+				tw(featView, T_MED, {GroupTransparency = 0, Position = UDim2.new()})
+			else
+				featView.GroupTransparency, featView.Position = 0, UDim2.new()
+			end
+		end
+		local function featCard(parent, it, order, idx)
+			local key, name, desc = it[1], it[2], it[3]
+			local isNative = builderFor(key) ~= nil
+			local cols = featCols
+			local c = mk("TextButton", parent, {Size = UDim2.new(1 / cols, -FEAT_GAP * (cols - 1) / cols, 1, 0), BackgroundColor3 = COL.item, BorderSizePixel = 0, Text = "", LayoutOrder = order})
+			corner(c, 10)
+			mk("Frame", c, {Name = "Mark", Position = UDim2.fromOffset(0, 10), Size = UDim2.new(0, 3, 1, -20), BackgroundColor3 = COL.accent, BorderSizePixel = 0, Visible = key == lastFeat})
+			local nm = label(c, name, {Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -78, 0, M.ts + 4), Font = Enum.Font.GothamBold, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
+			local ds = label(c, desc, {Position = UDim2.fromOffset(12, M.ts + 14), Size = UDim2.new(1, -24, 0, (M.ts - 2) * 2 + 2), TextSize = M.ts - 2, TextColor3 = COL.sub, TextYAlignment = Enum.TextYAlignment.Top, TextTruncate = Enum.TextTruncate.AtEnd})
+			local classic = not isNative and ORIGINAL_FALLBACK
+			local ch = label(c, classic and "Classic" or ">", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 8), Size = UDim2.fromOffset(60, M.ts + 4), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = classic and COL.tag or COL.sub, TextSize = classic and M.ts - 3 or M.ts, TextWrapped = false})
+			if ANIM_ON and idx <= 12 then
+				local p1, p2 = nm.Position, ds.Position
+				c.BackgroundTransparency, nm.TextTransparency, ds.TextTransparency, ch.TextTransparency = 1, 1, 1, 1
+				nm.Position, ds.Position = p1 + UDim2.fromOffset(0, 6), p2 + UDim2.fromOffset(0, 6)
+				task.delay((idx - 1) * 0.03, function()
+					tw(c, T_MED, {BackgroundTransparency = 0})
+					tw(nm, T_MED, {TextTransparency = 0, Position = p1})
+					tw(ds, T_MED, {TextTransparency = 0, Position = p2})
+					tw(ch, T_MED, {TextTransparency = 0})
+				end)
+			end
+			local busy
+			pressable(c, 10).Activated:Connect(function()
+				if busy then return end
+				busy, lastFeat = true, key
+				tw(c, T_FAST, {BackgroundColor3 = COL.accent})
+				task.delay(ANIM_ON and 0.1 or 0, function()
+					busy = false
+					if R.attached and R.open and R.page == "Features" and not R.sub then
+						if isNative or not ORIGINAL_FALLBACK then openNative(key, name, desc) else openFeature(key, name) end
+					end
+					tw(c, T_MED, {BackgroundColor3 = COL.item})
+				end)
+			end)
+		end
 		function renderers.Features()
 			if not built then return end
-			local inSub = R.sub ~= nil and R.sub.page == "Features"
-			featHost.Visible, featList.Visible = inSub, not inSub
-			if inSub then return end
+			local sub = R.sub
+			local inSub = sub ~= nil and sub.page == "Features"
+			local nat = inSub and sub.native == true
+			featHost.Visible, featView.Visible, featList.Visible = inSub and not nat, nat, not inSub
+			if inSub then
+				if nat then
+					local first = not sub.shown
+					sub.shown = true
+					buildView(sub, first)
+				end
+				return
+			end
 			clearList(featList)
 			local n = 0
 			local function ord() n += 1 return n end
-			section(featList, "TAP A PAGE TO OPEN IT", ord())
-			local items = featureItems()
-			for _, it in items do
-				local r = itemFrame(featList, M.h2, ord(), "TextButton")
-				twoLine(r, it[2], it[3], 24)
-				label(r, ">", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 0), Size = UDim2.fromOffset(16, M.h2), TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = COL.sub, TextWrapped = false})
-				r.Activated:Connect(function() openFeature(it[1], it[2]) end)
+			section(featList, "FEATURES", ord())
+			local items = {}
+			for _, it in featureItems() do if it[1] ~= "hub" then items[#items + 1] = it end end
+			local cols = featCols
+			for i = 1, #items, cols do
+				local row = mk("Frame", featList, {Size = UDim2.new(1, 0, 0, M.ts + 4 + (M.ts - 2) * 2 + 24), BackgroundTransparency = 1, BorderSizePixel = 0, LayoutOrder = ord()})
+				mk("UIListLayout", row, {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, FEAT_GAP), SortOrder = Enum.SortOrder.LayoutOrder})
+				for j = 0, cols - 1 do
+					if items[i + j] then featCard(row, items[i + j], j + 1, i + j) end
+				end
 			end
-			if #items == 0 then note(featList, "Pages are still loading. Reopen this page in a moment.", ord()) end
+			if #items == 0 then note(featList, "Features are still loading. Reopen this page in a moment.", ord()) end
 		end
 
 		-- ---------- page: Players ----------
@@ -65439,7 +65780,7 @@ do
 			local sw = rightBtn(f, on and "ON" or "OFF", function() Iface.SetEnabled(not Iface.Enabled()) renderers.Settings() end)
 			sw.BackgroundColor3 = on and COL.on or COL.off
 			local c = itemFrame(setList, M.h2, ord())
-			twoLine(c, "Choose interface", "Switch between Novoline and Reliable now", M.cw + 8)
+			twoLine(c, "Choose interface", "Switch now. Novoline UI = best visual effects (recommended)", M.cw + 8)
 			rightBtn(c, "Choose", function() Iface.OpenNotice() end)
 			section(setList, "MORE SETTINGS", ord())
 			for _, l in {{"perf", "Performance settings", "Reanimation speed and performance options"}, {"main", "All settings and customization", "Everything else from the original menu"}} do
@@ -65512,6 +65853,10 @@ do
 				featHost = mk("Frame", pageFrames.Features, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = COL.panel, BorderSizePixel = 0, Visible = false, ClipsDescendants = true})
 				hostHolder = mk("Frame", featHost, {BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true})
 				hostScale = mk("UIScale", hostHolder, {Scale = 1})
+				featView = mk("CanvasGroup", pageFrames.Features, {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false})
+				featScroll = listFrame(featView)
+				featScroll.Size = UDim2.fromScale(1, 1)
+				pressable(backBtn)
 				plList = listFrame(pageFrames.Players)
 				plList.Size = UDim2.fromScale(1, 1)
 				musSearch = searchBox(pageFrames.Music, "Search songs", function(t) mQuery, mLimit = t, 40 renderers.Music() end)
@@ -65638,6 +65983,7 @@ do
 			N.list = mk("UIListLayout", N.card, {Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder})
 			label(N.card, "CHOOSE YOUR INTERFACE", {Size = UDim2.new(1, 0, 0, 28), Font = Enum.Font.GothamBold, TextSize = 20, TextWrapped = false, LayoutOrder = 1})
 			label(N.card, NOTICE_TEXT, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextColor3 = COL.sub, TextSize = 14, LayoutOrder = 2})
+			label(N.card, "FOR THE BEST VISUAL EFFECTS, THE NOVOLINE UI IS STRONGLY RECOMMENDED.", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.GothamBold, TextColor3 = COL.tag, TextSize = 14, LayoutOrder = 3})
 			local function option(order, head, lines, mode)
 				local b = mk("TextButton", N.card, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = COL.item, BorderSizePixel = 0, AutoButtonColor = true, Text = "", LayoutOrder = order})
 				corner(b, 10)
@@ -65652,8 +65998,8 @@ do
 				b.Activated:Connect(function() N.choose(mode) end)
 				N.options[mode] = {stroke = stroke, tag = tag}
 			end
-			option(3, "OPTION 1 \226\128\148 NOVOLINE UI", {"Opens the Novoline interface.", "Tabbed Home, Commands, Players, Music, Scripts, Settings and Plus pages with its full look, cards and animations."}, "original")
-			option(4, "OPTION 2 \226\128\148 RELIABLE UI (RECOMMENDED)", {"Opens the new beginner-friendly interface.", "Built for stability, performance, simplicity and easy navigation, with reduced animations and lightweight elements."}, "reliable")
+			option(4, "OPTION 1 \226\128\148 NOVOLINE UI (RECOMMENDED)", {"Strongly recommended: the best visual effects.", "Tabbed Home, Commands, Players, Music, Scripts, Settings and Plus pages with its full look, cards and animations."}, "original")
+			option(5, "OPTION 2 \226\128\148 RELIABLE UI", {"Opens the new beginner-friendly interface.", "Built for stability, performance, simplicity and easy navigation, with reduced animations and lightweight elements. Fewer visual effects than the Novoline UI."}, "reliable")
 			function N.fit()
 				local vp = workspace.CurrentCamera.ViewportSize
 				local w = math.clamp(vp.X - 24, 280, 480)
@@ -65664,6 +66010,7 @@ do
 				for mode, o in N.options do
 					o.stroke.Enabled = mode == pref
 					local parts = {}
+					if mode == "original" then parts[#parts + 1] = "Recommended: best visual effects" end
 					if mode == pref then parts[#parts + 1] = "Your default choice" end
 					if Shell.Mode == mode then parts[#parts + 1] = "Currently open" end
 					if (mode == "reliable" and R.deleted) or (mode == "original" and Shell.Deleted) then parts[#parts + 1] = "Removed this session, applies next execution" end
