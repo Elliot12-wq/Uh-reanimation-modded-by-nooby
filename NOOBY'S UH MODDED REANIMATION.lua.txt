@@ -62913,20 +62913,20 @@ Util.Shell = (function()
 			Plus = {"studio", "blocks", "hub"},
 		}
 		function X.addIcons() end
-		local ICON = {reanim = "◇", moves = "☆", fling = "▷", tp = "◎", perf = "△", visual = "○", music = "♩", modules = "□", market = "▽", sec = "☐", info = "?"}
+		local ICON = {reanim = "\u{25C7}", moves = "\u{2606}", fling = "\u{25B7}", tp = "\u{25CE}", perf = "\u{25B3}", visual = "\u{25CB}", music = "\u{2669}", modules = "\u{25A1}", market = "\u{25BD}", sec = "\u{2610}", info = "?"}
 		X.info = {
-			main = {"◈", "Main Page", "Controls that sit outside the categories"},
-			hub = {"✱", "Feature Center", "Every category and tool in one hub"},
-			studio = {"✎", "Animation Studio", "Create custom dances and movesets frame by frame"},
-			blocks = {"▤", "Building Limb Blocks", "Use reanimated limbs as building blocks"},
-			bse = {"✶", "Be Someone's Effect", "Be someone's effect"},
-			share = {"☰", "Active User Registry", "Verify your account to join the global active-user registry"},
-			log = {"≡", "Live Player Log", "Global roster of every active script user"},
-			bugreport = {"⚠", "I have a bug issue", "Join the Discord server and report bugs"},
+			main = {"\u{25C8}", "Main Page", "Controls that sit outside the categories"},
+			hub = {"\u{2731}", "Feature Center", "Every category and tool in one hub"},
+			studio = {"\u{270E}", "Animation Studio", "Create custom dances and movesets frame by frame"},
+			blocks = {"\u{25A4}", "Building Limb Blocks", "Use reanimated limbs as building blocks"},
+			bse = {"\u{2736}", "Be Someone's Effect", "Be someone's effect"},
+			share = {"\u{2630}", "Active User Registry", "Verify your account to join the global active-user registry"},
+			log = {"\u{2261}", "Live Player Log", "Global roster of every active script user"},
+			bugreport = {"\u{26A0}", "I have a bug issue", "Join the Discord server and report bugs"},
 		}
 		local FC = Util.FC
 		if FC and FC.Categories then
-			for _, c in FC.Categories() do X.info[c[1]] = {ICON[c[1]] or "◇", c[2], c[3]} end
+			for _, c in FC.Categories() do X.info[c[1]] = {ICON[c[1]] or "\u{25C7}", c[2], c[3]} end
 		end
 		local function slots(tab)
 			local y, h = 52, 68
@@ -62966,7 +62966,7 @@ Util.Shell = (function()
 		return X
 	end)()
 	for _, n in S.Extra.order do ORDER[#ORDER + 1] = n end
-	local ICON = {Home = "⌂", Commands = "▦", Players = "☻", Music = "♫", Scripts = "</>", Settings = "⚙", Plus = "✦"}
+	local ICON = {Home = "\u{2302}", Commands = "\u{25A6}", Players = "\u{263B}", Music = "\u{266B}", Scripts = "</>", Settings = "\u{2699}", Plus = "\u{2726}"}
 	local FONT = "rbxasset://fonts/families/Montserrat.json"
 	local BOLD, MED = Enum.FontWeight.Bold, Enum.FontWeight.Medium
 	local LEFT, MID, RIGHT = Enum.TextXAlignment.Left, Enum.TextXAlignment.Center, Enum.TextXAlignment.Right
@@ -63122,193 +63122,41 @@ Util.Shell = (function()
 	end
 
 	-- ---------- root, chrome, pages ----------
-	-- [COMPACT] `layer` only manages input and a subtle dim. The interface is `canvas`: a compact, draggable floating window (S.Win owns its size, placement and layout).
 	local layer = new("Frame", UIMainFrame, {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 2, Visible = false})
 	corner(layer, 0)
 	local dim = new("Frame", layer, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(), BackgroundTransparency = 1, BorderSizePixel = 0})
 	corner(dim, 0)
-	local canvas = new("Frame", layer, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(584, 337), BackgroundColor3 = C("#141417"),
-		BackgroundTransparency = 0.03, BorderSizePixel = 0, ClipsDescendants = true, Active = true, ZIndex = 2, Visible = false})
-	corner(canvas, 14)
-	new("UIStroke", canvas, {Color = M.Border, Transparency = 0.45, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
+	new("UIGradient", dim, {Rotation = 90, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.3), NumberSequenceKeypoint.new(0.5, 0.75), NumberSequenceKeypoint.new(1, 0.25)})})
+	local canvas = new("Frame", layer, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(768, 343), BackgroundTransparency = 1, ZIndex = 2})
+	corner(canvas, 0)
 	local canvasScale = new("UIScale", canvas, {})
+	local function fit()
+		local vp = workspace.CurrentCamera.ViewportSize
+		if vp.X < 1 then return end
+		local s = math.clamp(math.min(vp.X / 768, vp.Y / 343), 0.4, 1.7)
+		canvasScale.Scale, canvas.Size = s, UDim2.fromOffset(vp.X / s, vp.Y / s)
+	end
+	fit()
+	S.CamConn = workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fit)
 
-	local title = text(canvas, "", 14, 5, 250, 18, 12, WHITE, BOLD)
-	local subtitle = text(canvas, "", 14, 23, 250, 11, 8, SUB)
-	-- floating reopen button: visible only while the window is minimised / closed
-	local toggle = button(layer, 0, 0, 78, 28, "▲  Menu", CARD, function() S.Toggle() end, 11, true)
-	toggle.AnchorPoint, toggle.Position, toggle.ZIndex = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 16), 3
+	local title = text(canvas, "", 50, 14, 260, 18, 14, WHITE, BOLD)
+	local subtitle = text(canvas, "", 50, 33, 260, 10, 7, SUB)
+	local toggle = button(canvas, 0, 0, 86, 28, "\u{25B2}  Menu", CARD, function() S.Toggle() end, 11, true)
+	toggle.AnchorPoint, toggle.Position = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 16)
 
 	local pages = {}
 	local function page(name)
 		local f = new("Frame", canvas, {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false})
 		corner(f, 0)
-		-- both halves live in one scroller: landscape shows them side by side (no scrolling), portrait stacks them into one scrolling column (S.Win.pages)
-		local sc = new("ScrollingFrame", f, {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0, ScrollBarImageTransparency = 0.5,
-			CanvasSize = UDim2.new(), ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = false, ElasticBehavior = Enum.ElasticBehavior.Never})
-		local function half()
-			local h = new("Frame", sc, {Size = UDim2.fromOffset(384, 343), BackgroundTransparency = 1})
+		local function half(ax)
+			local h = new("Frame", f, {AnchorPoint = Vector2.new(ax, 0.5), Position = UDim2.fromScale(ax, 0.5), Size = UDim2.fromOffset(384, 343), BackgroundTransparency = 1})
 			corner(h, 0)
 			return h
 		end
-		local p = {frame = f, scroll = sc, L = half(), R = half(), cards = {}, token = 0}
+		local p = {frame = f, L = half(0), R = half(1), cards = {}, token = 0}
 		pages[name] = p
 		return p
 	end
-
-	-- [COMPACT WINDOW] size, placement, drag, header controls and the responsive landscape / portrait layout.
-	-- Own function scope stored on S (no new local): the surrounding function is at Luau's 200-local limit.
-	-- Header = 2 tiers: title + page tools + minimise / close, then the tab bar (a scrollable row when the window is narrower than the tabs).
-	S.Win = (function()
-		local Wn = {portrait = false, ox = 0, oy = 0, w = 584, h = 337, hdr = 78, dockH = 0, barW = 572, navW = 0, tx = 14, ty = 5, toolR = 508, ready = false}
-		local CWL, CHL, DOCK, PW, PHMAX, HDR = 584, 337, 30, 396, 520, 78 -- design px: landscape window, search strip, portrait width / max height, header
-		local touch = UserInputService.TouchEnabled
-		local huge = math.huge
-		local divider = frame(canvas, 0, HDR - 1, CWL, 1, C("#26262A"))
-		local handle = new("TextButton", canvas, {Size = UDim2.new(1, 0, 0, HDR), BackgroundTransparency = 1, Text = "", AutoButtonColor = false})
-		Wn.navBar = new("ScrollingFrame", canvas, {Position = UDim2.fromOffset(6, 38), Size = UDim2.fromOffset(572, 38), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0,
-			CanvasSize = UDim2.new(), ScrollingDirection = Enum.ScrollingDirection.X, ElasticBehavior = Enum.ElasticBehavior.Never})
-		local bmin = button(canvas, 0, 0, 28, 26, "–", CHIP, function() S.Close() end, 14, true)
-		local bx = button(canvas, 0, 0, 28, 26, "✕", CHIP, function() Wn.ox, Wn.oy = 0, 0 S.Close() end, 11, true) -- close also recentres the window for next time
-
-		-- keeps the window fully on screen (clear of the Roblox top bar) and applies the dragged offset
-		function Wn.place()
-			local vp = workspace.CurrentCamera.ViewportSize
-			local s = canvasScale.Scale
-			local w, h = Wn.w * s, Wn.h * s
-			local lx, hx, ly, hy = 8 + w / 2, vp.X - 8 - w / 2, 40 + h / 2, vp.Y - 8 - h / 2
-			local cx = lx <= hx and math.clamp(vp.X / 2 + Wn.ox, lx, hx) or vp.X / 2
-			local cy = ly <= hy and math.clamp(vp.Y / 2 + Wn.oy, ly, hy) or vp.Y / 2
-			Wn.ox, Wn.oy = cx - vp.X / 2, cy - vp.Y / 2
-			canvas.Position = UDim2.new(0.5, Wn.ox, 0.5, Wn.oy)
-		end
-
-		-- drag the window by its header (mouse and touch)
-		local drag
-		handle.InputBegan:Connect(function(i)
-			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-				drag = {i = i, sx = i.Position.X, sy = i.Position.Y, ox = Wn.ox, oy = Wn.oy}
-			end
-		end)
-		Util.LinkDestroyI2C(handle, UserInputService.InputChanged:Connect(function(i)
-			if drag and (i == drag.i or i.UserInputType == Enum.UserInputType.MouseMovement) then
-				Wn.ox, Wn.oy = drag.ox + i.Position.X - drag.sx, drag.oy + i.Position.Y - drag.sy
-				Wn.place()
-			end
-		end))
-		Util.LinkDestroyI2C(handle, UserInputService.InputEnded:Connect(function(i)
-			if drag and (i == drag.i or i.UserInputType == Enum.UserInputType.MouseButton1) then drag = nil end
-		end))
-
-		-- tab bar: centred when it fits, scrolls when it does not; the selected tab is kept in view
-		function Wn.navFit(w)
-			Wn.navW = w
-			Wn.navBar.CanvasSize = UDim2.fromOffset(w, 0)
-			Wn.nav.Position = UDim2.fromOffset(math.max(0, (Wn.barW - w) // 2), 0)
-		end
-		function Wn.reveal(x, w)
-			local bar, cp = Wn.navBar, Wn.navBar.CanvasPosition.X
-			if x - 6 < cp then cp = x - 6 elseif x + w + 6 > cp + Wn.barW then cp = x + w + 6 - Wn.barW end
-			bar.CanvasPosition = Vector2.new(math.max(0, cp), 0)
-		end
-
-		-- the per-page tool row that used to sit in the old title band (R half, y = 17: clock, executor, search, volume, steppers) moves into the header
-		function Wn.bars()
-			for _, p in pages do
-				if not p.bar then
-					local bar = new("Frame", p.frame, {AnchorPoint = Vector2.new(1, 0), Size = UDim2.fromOffset(0, 20), BackgroundTransparency = 1})
-					local tools, hi = {}, -huge
-					for _, c in p.R:GetChildren() do
-						if c:IsA("GuiObject") and c.Position.Y.Offset == 17 and c.Size.Y.Offset == 20 then
-							local x, cw = c.Position.X.Offset, c.Size.X.Offset
-							tools[#tools + 1] = c
-							hi = math.max(hi, cw >= 380 and x + 335 or x + cw) -- a wide host (steppers) holds its pills at x 111-335
-						end
-					end
-					for _, c in tools do c.Position, c.Parent = UDim2.fromOffset(c.Position.X.Offset - hi, 0), bar end
-					p.bar = bar
-				end
-			end
-		end
-
-		local function ext(h)
-			local x0, x1, y0, y1 = huge, -huge, huge, -huge
-			for _, c in h:GetChildren() do
-				if c:IsA("GuiObject") then
-					local p, sz = c.Position, c.Size
-					x0, x1 = math.min(x0, p.X.Offset), math.max(x1, p.X.Offset + sz.X.Offset)
-					y0, y1 = math.min(y0, p.Y.Offset), math.max(y1, p.Y.Offset + sz.Y.Offset)
-				end
-			end
-			return x0, x1, y0, y1
-		end
-		-- landscape: the two original halves side by side, trimmed to the window. portrait: one scrolling column (tools row, left half, right half)
-		function Wn.pages()
-			local P, w = Wn.portrait, Wn.w
-			for _, p in pages do
-				local sc = p.scroll
-				sc.Position, sc.Size = UDim2.fromOffset(0, HDR), UDim2.new(1, 0, 1, -(HDR + Wn.dockH))
-				if not P then
-					sc.ScrollingEnabled, sc.ScrollBarThickness, sc.CanvasSize, sc.CanvasPosition = false, 0, UDim2.new(), Vector2.zero
-					p.L.Position, p.R.Position = UDim2.fromOffset(-35, -45), UDim2.fromOffset(w - 349, -45)
-					if p.bar then p.bar.Parent, p.bar.Position = p.frame, UDim2.fromOffset(Wn.toolR, 9) end
-				else
-					if Wn.ready and not p.eL then p.eL, p.eR = {ext(p.L)}, {ext(p.R)} end
-					local a, b = p.eL or {49, 300, 49, 300}, p.eR or {72, 335, 52, 300}
-					local y = 6
-					if p.bar and #p.bar:GetChildren() > 0 then p.bar.Parent, p.bar.Position, y = sc, UDim2.fromOffset(w - 10, y), y + 28 end
-					if a[3] ~= huge then p.L.Position, y = UDim2.fromOffset(10 - a[1], y - a[3]), y + a[4] - a[3] + 8 end
-					if b[3] ~= huge then p.R.Position, y = UDim2.fromOffset(10 - b[1], y - b[3]), y + b[4] - b[3] + 8 end
-					sc.ScrollingEnabled, sc.ScrollBarThickness, sc.CanvasSize = true, 3, UDim2.fromOffset(0, y)
-				end
-			end
-		end
-
-		function Wn.layout()
-			local P, w = Wn.portrait, Wn.w
-			local bw, bh = touch and 32 or 28, touch and 30 or 26
-			local bx0 = w - 8 - bw
-			local by = (38 - bh) // 2
-			bmin.Size, bx.Size = UDim2.fromOffset(bw, bh), UDim2.fromOffset(bw, bh)
-			bx.Position, bmin.Position = UDim2.fromOffset(bx0, by), UDim2.fromOffset(bx0 - bw - 4, by)
-			Wn.tx, Wn.ty, Wn.toolR = P and 12 or 14, 5, bx0 - bw - 12
-			local tw = P and (bx0 - bw - 10 - Wn.tx) or 250
-			title.Size, subtitle.Size = UDim2.fromOffset(tw, 18), UDim2.fromOffset(tw, 11)
-			title.TextSize = P and 13 or 12
-			title.Position, subtitle.Position = UDim2.fromOffset(Wn.tx, Wn.ty), UDim2.fromOffset(Wn.tx, Wn.ty + 18)
-			Wn.barW = w - 12
-			Wn.navBar.Size = UDim2.fromOffset(Wn.barW, 38)
-			if Wn.nav then Wn.navFit(Wn.navW) end
-			handle.Size, divider.Size = UDim2.new(1, 0, 0, HDR), UDim2.fromOffset(w, 1)
-			Wn.pages()
-		end
-
-		-- compact by default: never above 1.4x, never bigger than the screen allows. Wide screens use the side-by-side layout, narrow / portrait screens the single scrolling column.
-		function Wn.fit()
-			local vp = workspace.CurrentCamera.ViewportSize
-			if vp.X < 1 then return end
-			local dk = Wn.dock and DOCK or 0
-			Wn.dockH = dk
-			local hl = CHL + dk
-			local pref = math.clamp(vp.Y / 800, 1, 1.4)
-			local sl = math.min((vp.X - 24) / CWL, (vp.Y - 52) / hl)
-			local P = vp.X < vp.Y * 1.1 or sl < 0.8
-			local s, w, h
-			if P then
-				s = math.clamp((vp.X - 16) / PW, 0.8, math.min(1.3, pref))
-				w, h = math.min(PW, (vp.X - 16) / s), math.max(220, math.min(PHMAX + dk, (vp.Y - 52) / s))
-			else
-				s, w, h = math.min(sl, pref), CWL, hl
-			end
-			Wn.portrait, Wn.w, Wn.h = P, w, h
-			Wn.layout()
-			canvasScale.Scale, canvas.Size = s, UDim2.fromOffset(w, h)
-			Wn.place()
-		end
-		S.CamConn = workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(Wn.fit)
-		Wn.fit()
-		return Wn
-	end)()
 	-- ---------- press tilt ----------
 	-- One controller for every card and tile (mouse and touch). RenderStepped is connected only while something is moving.
 	-- Own function scope and stored on S (no new local): the surrounding function is at Luau's 200-local limit.
@@ -63569,7 +63417,7 @@ Util.Shell = (function()
 	local function enter(p, src)
 		p.token += 1
 		p.frame.Visible = true
-		local gooey = FX.Settings.Transitions -- [GOOFIX] governor step-downs no longer turn it off
+		local gooey = FX.Settings.Transitions and not (FX.UILite and FX.UILite()) -- [GOOFIX] only Low End UI Mode turns it off; governor step-downs no longer do
 		for i, e in p.cards do
 			if gooey then -- [GOO]
 				Util.Goo.Reveal(e[1], e[2], e[3], e[4], math.min(i - 1, 9) * (src and math.min(0.07, 0.36 / #p.cards) or 0.045), src)
@@ -63691,7 +63539,7 @@ Util.Shell = (function()
 	text(prof, "@" .. Player.Name, 9, 89, 94, 8, 6, SUB)
 	local stats = {}
 	for i, n in {"Friends", "Account", "Online"} do
-		stats[n] = text(prof, "–", 9 + (i - 1) * 33, 110, 32, 10, 8, WHITE, BOLD)
+		stats[n] = text(prof, "\u{2013}", 9 + (i - 1) * 33, 110, 32, 10, 8, WHITE, BOLD)
 		text(prof, n, 9 + (i - 1) * 33, 120, 32, 8, 6, MUTED)
 	end
 	stats.Account.Text = Player.AccountAge >= 365 and (Player.AccountAge // 365 .. "y") or (Player.AccountAge .. "d")
@@ -63703,10 +63551,10 @@ Util.Shell = (function()
 	local quickHost = frame(quickCard, 6, 17, 113, 34)
 	local nowCard = card(home, home.L, 167, 126, 125, 83)
 	text(nowCard, "Now playing", 8, 6, 100, 9, 7, WHITE, BOLD)
-	text(image(nowCard, 8, 21, 26, 26), "♫", 0, 0, 26, 26, 11, WHITE, MED, MID)
+	text(image(nowCard, 8, 21, 26, 26), "\u{266B}", 0, 0, 26, 26, 11, WHITE, MED, MID)
 	local nowTitle = text(nowCard, "Nothing playing", 40, 24, 78, 9, 7, WHITE, BOLD)
 	local nowSub = text(nowCard, "Pick a song from your library", 40, 35, 80, 8, 6, SUB)
-	local homePlay = button(nowCard, 53, 56, 19, 19, "▶", ON, function() if H.music and H.music.toggle then H.music.toggle() end end, 8)
+	local homePlay = button(nowCard, 53, 56, 19, 19, "\u{25B6}", ON, function() if H.music and H.music.toggle then H.music.toggle() end end, 8)
 	homePlay.TextColor3 = INK
 	local actCard = card(home, home.L, 167, 216, 125, 83)
 	text(actCard, "Quick actions", 8, 6, 100, 9, 7, WHITE, BOLD)
@@ -63730,7 +63578,7 @@ Util.Shell = (function()
 	text(server, "This server", 8, 6, 100, 9, 7, WHITE, BOLD)
 	local serverValues = {}
 	for i, n in {"Players", "Ping", "Uptime"} do
-		serverValues[n] = text(server, "–", 8 + (i - 1) * 45, 22, 44, 11, 9, WHITE, BOLD)
+		serverValues[n] = text(server, "\u{2013}", 8 + (i - 1) * 45, 22, 44, 11, 9, WHITE, BOLD)
 		text(server, n, 8 + (i - 1) * 45, 34, 44, 8, 6, MUTED)
 	end
 	local rejoin = button(server, 6, 56, 63, 17, "Rejoin", CHIP, function() H.server.rejoin() end)
@@ -63748,7 +63596,7 @@ Util.Shell = (function()
 	local cmds = page("Commands")
 	local quick = card(cmds, cmds.L, 49, 127, 144, 139)
 	text(quick, "Quick toggles", 8, 6, 100, 9, 7, WHITE, BOLD)
-	text(quick, "★", 126, 5, 10, 10, 9, C("#FBBF24"))
+	text(quick, "\u{2605}", 126, 5, 10, 10, 9, C("#FBBF24"))
 	local quickList = list(quick, 4, 20, 136, 115)
 	local recent = card(cmds, cmds.L, 201, 127, 99, 139)
 	text(recent, "Recent", 8, 6, 70, 9, 7, WHITE, BOLD)
@@ -63790,7 +63638,7 @@ Util.Shell = (function()
 		bar.Text = ""
 	end
 	bar.FocusLost:Connect(function(enterPressed) if enterPressed then submit() end end)
-	button(barCard, 228, 3, 20, 20, "↑", CHIP, submit, 10)
+	button(barCard, 228, 3, 20, 20, "\u{2191}", CHIP, submit, 10)
 	local stepHost = frame(cmds.R, 0, 17, 384, 20)
 	local function buildCommands()
 		clear(quickList) clear(allList) clear(catRow) clear(quickHost) clear(stepHost)
@@ -63805,14 +63653,14 @@ Util.Shell = (function()
 			text(r, c.name, 6, 3, 80, 9, 7, WHITE, BOLD)
 			text(r, c.desc or "", 6, 12, 90, 8, 6, MUTED)
 			local star
-			star = button(r, 132, 5, 13, 13, "★", CHIP, function()
+			star = button(r, 132, 5, 13, 13, "\u{2605}", CHIP, function()
 				SaveData.ShellFavorites[c.name] = not SaveData.ShellFavorites[c.name] or nil
 				star.TextColor3 = SaveData.ShellFavorites[c.name] and C("#FBBF24") or MUTED
 				applyFilter()
 			end, 8, true)
 			star.BackgroundTransparency, star.TextColor3 = 1, SaveData.ShellFavorites[c.name] and C("#FBBF24") or MUTED
 			if c.lever then switch(r, 101, 4, c.lever) end
-			if c.settings then button(r, 85, 5, 13, 13, "⚙", CHIP, c.settings, 8).BackgroundTransparency = 1 end
+			if c.settings then button(r, 85, 5, 13, 13, "\u{2699}", CHIP, c.settings, 8).BackgroundTransparency = 1 end
 			table.insert(rows, {cmd = c, gui = r})
 			if c.quick and c.lever then
 				local q = row(quickList, 21)
@@ -63821,7 +63669,7 @@ Util.Shell = (function()
 				switch(q, 101, 3, c.lever)
 			end
 			if c.home and homeN < 2 then
-				tile(quickHost, homeN * 58, 0, 55, 34, c.name, homeN == 0 and "amber" or "red", "✦", function() run(c) end)
+				tile(quickHost, homeN * 58, 0, 55, 34, c.name, homeN == 0 and "amber" or "red", "\u{2726}", function() run(c) end)
 				homeN += 1
 			end
 			if S.SliceBuild and os.clock() - sliceT >= 0.005 then task.wait() sliceT = os.clock() end -- [FREEZEFIX] background rebuilds give the frame back
@@ -63834,7 +63682,7 @@ Util.Shell = (function()
 			text(pill, st.label, 8, 2, 30, 7, 5, SUB)
 			local v = text(pill, tostring(st.value.Value), 8, 9, 28, 9, 7, WHITE, BOLD)
 			local function step(d) st.value.Value = math.clamp(st.value.Value + d * (st.step or 1), st.min or 0, st.max or 500) end
-			button(pill, 37, 3, 14, 14, "−", CHIP, function() step(-1) end, 9)
+			button(pill, 37, 3, 14, 14, "\u{2212}", CHIP, function() step(-1) end, 9)
 			button(pill, 54, 3, 14, 14, "+", CHIP, function() step(1) end, 9)
 			Util.LinkDestroyI2C(pill, st.value.Changed:Connect(function(n) v.Text = tostring(n) end))
 		end
@@ -63857,7 +63705,7 @@ Util.Shell = (function()
 			state.Text = bound and bound.state and (bound.state(target) and "On" or "Off") or ""
 			enable(b, bound ~= nil or (a[1] == "Copy name" and clip ~= nil))
 		end
-		b = tile(detail, 127 + ((i - 1) % 2) * 59, 38 + ((i - 1) // 2) * 39, 56, 35, a[1], a[2], "◆", function()
+		b = tile(detail, 127 + ((i - 1) % 2) * 59, 38 + ((i - 1) // 2) * 39, 56, 35, a[1], a[2], "\u{25C6}", function()
 			local bound = H.playerActions and H.playerActions[a[1]]
 			if bound then bound.run(target) elseif a[1] == "Copy name" then clip(target.Name) end
 			refresh()
@@ -63946,14 +63794,14 @@ Util.Shell = (function()
 	end
 	local player = card(music, music.L, 49, 127, 251, 173)
 	player:SetAttribute("TiltDead", Rect.new(136, 40, 248, 56)) -- seek bar: no tilt while scrubbing
-	text(image(player, 9, 8, 98, 98), "♫", 0, 0, 98, 98, 24, SUB, MED, MID)
+	text(image(player, 9, 8, 98, 98), "\u{266B}", 0, 0, 98, 98, 24, SUB, MED, MID)
 	local mTitle = text(player, "No songs yet", 143, 17, 100, 11, 9, WHITE, BOLD)
 	local mSub = text(player, "Add songs from your library", 143, 31, 102, 8, 6, SUB)
 	local seek = slider(player, 143, 47, 98, function(a) call("seek", a) end)
 	local mPos = text(player, "0:00", 143, 53, 30, 8, 6, MUTED)
 	local mLen = text(player, "0:00", 211, 53, 30, 8, 6, MUTED, MED, RIGHT)
 	local controls = {}
-	for i, c in {{"⏮", "prev", 143}, {"▶", "toggle", 172}, {"⏭", "next", 201}, {"↗", "open", 225}} do
+	for i, c in {{"\u{23EE}", "prev", 143}, {"\u{25B6}", "toggle", 172}, {"\u{23ED}", "next", 201}, {"\u{2197}", "open", 225}} do
 		controls[c[2]] = button(player, c[3], 68, 20, 20, c[1], CARD, function() call(c[2]) end, 11)
 	end
 	local lib = card(music, music.R, 176, 127, 159, 173)
@@ -63995,11 +63843,11 @@ Util.Shell = (function()
 	local function pick(n) mTab = n renderSongs() end
 	tabs(lib, 5, 5, {"Up next", "Library", "Playlists"}, pick)
 	field(lib, 5, 22, 149, 16, "Search songs", function(q) mQuery = q renderSongs() end)
-	local shuffle = tile(player, 9, 116, 73, 48, "Shuffle", "gray", "⤨", function() call("shuffle") end)
-	local libTile = tile(player, 89, 116, 73, 48, "Library", "blue", "⌕", function() pick("Library") end)
-	local listsTile = tile(player, 169, 116, 73, 48, "Playlists", "violet", "≡", function() pick("Playlists") end)
+	local shuffle = tile(player, 9, 116, 73, 48, "Shuffle", "gray", "\u{2928}", function() call("shuffle") end)
+	local libTile = tile(player, 89, 116, 73, 48, "Library", "blue", "\u{2315}", function() pick("Library") end)
+	local listsTile = tile(player, 169, 116, 73, 48, "Playlists", "violet", "\u{2261}", function() pick("Playlists") end)
 	local volPill = frame(music.R, 232, 17, 104, 20, CARD, 10, 0.05)
-	text(volPill, "♪", 8, 0, 10, 20, 9)
+	text(volPill, "\u{266A}", 8, 0, 10, 20, 9)
 	local volText
 	local volume = slider(volPill, 22, 10, 52, function(a)
 		call("setVolume", a)
@@ -64120,11 +63968,11 @@ Util.Shell = (function()
 	end
 
 	-- ---------- navigation ----------
-	local nav = frame(S.Win.navBar, 0, 0, 200, 38, C("#0D0D0F"), 19, 0.03)
-	S.Win.nav = nav
+	local nav = frame(canvas, 0, 0, 200, 38, C("#0D0D0F"), 19, 0.03)
+	nav.AnchorPoint, nav.Position = Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 1, 30)
 	local indicator = frame(nav, 4, 3, 88, 32, CHIP, 16)
-	S.IconOff = {Home = "⌂", Commands = "▦", Players = "☺", Music = "♪", Scripts = "</>", Settings = "⚙", Plus = "✧"}
-	S.IconOn = {Home = "☗", Commands = "▩", Players = "☻", Music = "♫", Scripts = "⟨/⟩", Settings = "⛭", Plus = "✦"}
+	S.IconOff = {Home = "\u{2302}", Commands = "\u{25A6}", Players = "\u{263A}", Music = "\u{266A}", Scripts = "</>", Settings = "\u{2699}", Plus = "\u{2727}"}
+	S.IconOn = {Home = "\u{2617}", Commands = "\u{25A9}", Players = "\u{263B}", Music = "\u{266B}", Scripts = "\u{27E8}/\u{27E9}", Settings = "\u{26ED}", Plus = "\u{2726}"}
 	S.Extra.addIcons(S.IconOff, S.IconOn)
 	local items = {}
 	for _, n in ORDER do
@@ -64235,9 +64083,6 @@ Util.Shell = (function()
 			navW = x
 			tween(nav, 0.35, {Size = UDim2.fromOffset(x + 1, 38)})
 		end
-		S.Win.navFit(x + 1)
-		local cur = navPrev[S.current]
-		if cur then S.Win.reveal(cur.x, cur.w) end
 	end
 
 	-- ---------- global search dock: the existing Util.Search box + pooled result rows, hosted permanently above the tabs ----------
@@ -64250,8 +64095,7 @@ Util.Shell = (function()
 		if cont and rs and cont.Parent and rs.Parent then
 			local W, K = 250, 0.62
 			local inner = math.floor(W / K)
-			dock = new("Frame", canvas, {AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 18), Size = UDim2.fromOffset(W, 22), BackgroundTransparency = 1, ZIndex = 30, Visible = false})
-			S.Win.dock = dock
+			dock = new("Frame", canvas, {AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -24), Size = UDim2.fromOffset(W, 22), BackgroundTransparency = 1, ZIndex = 30, Visible = false})
 			local bar = new("Frame", dock, {AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.fromOffset(inner, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1})
 			new("UIScale", bar, {Scale = K})
 			local panel = new("ScrollingFrame", dock, {AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, -26), Size = UDim2.fromOffset(W, 0), BackgroundColor3 = CARD, BackgroundTransparency = 0.05,
@@ -64326,7 +64170,7 @@ Util.Shell = (function()
 			S.setFps(tostring(fps))
 			serverValues.Players.Text = #Players:GetPlayers() .. "/" .. Players.MaxPlayers
 			local ok, ping = pcall(function() return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue() end)
-			serverValues.Ping.Text = ok and (math.floor(ping) .. "ms") or "–"
+			serverValues.Ping.Text = ok and (math.floor(ping) .. "ms") or "\u{2013}"
 			serverValues.Uptime.Text = math.floor(workspace.DistributedGameTime / 60) .. "m"
 			clock.Text = os.date("%H:%M  %a %d")
 		end
@@ -64334,7 +64178,7 @@ Util.Shell = (function()
 		if now then
 			nowTitle.Text, nowSub.Text = now.title or "Nothing playing", now.sub or ""
 			mTitle.Text, mSub.Text = nowTitle.Text, nowSub.Text
-			homePlay.Text = now.playing and "❚❚" or "▶"
+			homePlay.Text = now.playing and "\u{275A}\u{275A}" or "\u{25B6}"
 			if controls.toggle then controls.toggle.Text = homePlay.Text end
 			mPos.Text, mLen.Text = time(now.pos), time(now.length)
 			seek.set((now.length or 0) > 0 and now.pos / now.length or 0)
@@ -64365,14 +64209,14 @@ Util.Shell = (function()
 		}
 		local hd = heads[name] or S.Extra.heads[name] or {name, ""}
 		title.Text, subtitle.Text = hd[1], hd[2]
-		title.Position, subtitle.Position = UDim2.fromOffset(S.Win.tx - 8, S.Win.ty), UDim2.fromOffset(S.Win.tx - 8, S.Win.ty + 18)
+		title.Position, subtitle.Position = UDim2.fromOffset(36, 14), UDim2.fromOffset(36, 33)
 		title.TextTransparency, subtitle.TextTransparency = 1, 1
-		tween(title, 0.4, {Position = UDim2.fromOffset(S.Win.tx, S.Win.ty), TextTransparency = 0})
-		tween(subtitle, 0.4, {Position = UDim2.fromOffset(S.Win.tx, S.Win.ty + 18), TextTransparency = 0}, nil, 0.05)
+		tween(title, 0.4, {Position = UDim2.fromOffset(50, 14), TextTransparency = 0})
+		tween(subtitle, 0.4, {Position = UDim2.fromOffset(50, 33), TextTransparency = 0}, nil, 0.05)
 	end
 	-- [TAB BLUR] one reused BlurEffect + a dim ease so the blur reads through the overlay; one live tween pair, the newest switch cancels the rest
 	local TabBlur = (function()
-		local B, PEAK, LIFT, REST = {}, 6, 0.9, 0.84 -- [COMPACT] gentle blur, subtle dim
+		local B, PEAK, LIFT, REST = {}, 40, 0.5, 0.15
 		local Lighting = game:GetService("Lighting")
 		local fx, bt, dt, conn
 		local function stop()
@@ -64392,7 +64236,7 @@ Util.Shell = (function()
 			if dt then dt:Play() end
 		end
 		function B.Pulse()
-			if not (FX.Settings.Transitions and FX.Settings.Blur) then return false end -- [BLURFIX]
+			if not (FX.Settings.Transitions and FX.Settings.Blur) or (FX.UILite and FX.UILite()) then return false end -- [BLURFIX]
 			stop()
 			if not (fx and fx.Parent) then
 				fx = new("BlurEffect", Lighting, {Name = "TabBlur", Size = 0, Enabled = false})
@@ -64414,30 +64258,26 @@ Util.Shell = (function()
 		if not S.open then
 			S.open = true
 			dim.Visible, nav.Visible, title.Visible, subtitle.Visible = true, true, true, true
-			toggle.Visible, canvas.Visible = false, true
-			S.Win.fit()
-			local rest = canvas.Position
-			canvas.Position = rest + UDim2.fromOffset(0, 16)
-			tween(canvas, 0.4, {Position = rest}, Enum.EasingStyle.Back)
-			tween(dim, 0.45, {BackgroundTransparency = 0.84})
+			tween(dim, 0.45, {BackgroundTransparency = 0.15})
+			tween(nav, 0.5, {Position = UDim2.new(0.5, 0, 1, -34)}, Enum.EasingStyle.Back)
 			if dock and dockHome.on then
-				dock.Visible, dock.Position = true, UDim2.new(0.5, 0, 1, 18)
-				tween(dock, 0.5, {Position = UDim2.new(0.5, 0, 1, -7)}, Enum.EasingStyle.Back)
+				dock.Visible, dock.Position = true, UDim2.new(0.5, 0, 1, -24)
+				tween(dock, 0.5, {Position = UDim2.new(0.5, 0, 1, -54)}, Enum.EasingStyle.Back)
 			end
+			pcall(FX.DimWorld, true)
 			pcall(FX.Click, "open")
 		elseif S.current then
 			leave(pages[S.current])
 		end
 		S.current = name
-		if not (switching and TabBlur.Pulse()) then pcall(FX.UIBlur, 3, 0.12, 0.3) end
+		if not (switching and TabBlur.Pulse()) then pcall(FX.UIBlur, 8, 0.12, 0.3) end
 		header(name)
 		layoutNav()
 		local src
 		local pv = navPrev[name]
 		if pv then -- where the selected tab comes to rest once layoutNav's tween lands
-			src = {canvas = canvas, x = 6 + S.Win.nav.Position.X.Offset + pv.x - S.Win.navBar.CanvasPosition.X, y = 41, w = pv.w, h = 32, wait = switching and 0 or 0.14}
+			src = {canvas = canvas, x = canvas.Size.X.Offset / 2 - (navW + 1) / 2 + pv.x, y = canvas.Size.Y.Offset - 50, w = pv.w, h = 32, wait = switching and 0 or 0.14}
 		end
-		S.Win.pages()
 		enter(pages[name], src)
 		if name == "Players" then select(target) renderPeople()
 		elseif name == "Music" then renderSongs()
@@ -64452,19 +64292,17 @@ Util.Shell = (function()
 		S.TabFx.drop()
 		leave(pages[S.current])
 		tween(dim, 0.35, {BackgroundTransparency = 1})
-		tween(canvas, 0.3, {Position = canvas.Position + UDim2.fromOffset(0, 16)})
-		toggle.Visible = true
+		tween(nav, 0.3, {Position = UDim2.new(0.5, 0, 1, 30)})
 		if dock and dockHome.on then
 			pcall(function() Util.MenuSearch:ReleaseFocus() end)
-			tween(dock, 0.3, {Position = UDim2.new(0.5, 0, 1, 18)})
+			tween(dock, 0.3, {Position = UDim2.new(0.5, 0, 1, -24)})
 		end
 		tween(title, 0.2, {TextTransparency = 1})
 		tween(subtitle, 0.2, {TextTransparency = 1})
 		task.delay(0.36, function()
 			if not S.open then
-				dim.Visible, nav.Visible, title.Visible, subtitle.Visible, canvas.Visible = false, false, false, false, false
+				dim.Visible, nav.Visible, title.Visible, subtitle.Visible = false, false, false, false
 				if dock then dock.Visible = false end
-				S.Win.place()
 			end
 		end)
 	end
@@ -64500,7 +64338,7 @@ Util.Shell = (function()
 		end
 		for i, q in H.quickSettings or {} do
 			if i > 3 then break end
-			local b = tile(qsHost, (i - 1) * 50, 0, 47, 57, q.name, "gray", "⚙", function() q.lever.Value = not q.lever.Value end)
+			local b = tile(qsHost, (i - 1) * 50, 0, 47, 57, q.name, "gray", "\u{2699}", function() q.lever.Value = not q.lever.Value end)
 			local state = text(b, "", 6, 25, 38, 8, 6, SUB)
 			local function paint() state.Text = q.lever.Value and "On" or "Off" end
 			Util.LinkDestroyI2C(b, q.lever.Changed:Connect(paint))
@@ -64514,7 +64352,7 @@ Util.Shell = (function()
 		local acts, tints = H.plus and H.plus.actions or {}, {"blue", "violet", "red", "gray", "gray", "amber", "gray", "gray"}
 		for i, a in acts do
 			if i > 8 then break end
-			tile(gridHost, ((i - 1) % 4) * 60, ((i - 1) // 4) * 67, 56, 63, a.name, a.tint or tints[i], "✦", function()
+			tile(gridHost, ((i - 1) % 4) * 60, ((i - 1) // 4) * 67, 56, 63, a.name, a.tint or tints[i], "\u{2726}", function()
 				if plusTarget then a.run(plusTarget) end
 			end)
 		end
@@ -64571,7 +64409,7 @@ Util.Shell = (function()
 		Util.ToggleMainWindow = classicToggle
 		UIMainWindow.Visible = true
 	end
-	dim.Visible, nav.Visible, title.Visible, subtitle.Visible, canvas.Visible = false, false, false, false, false
+	dim.Visible, nav.Visible, title.Visible, subtitle.Visible = false, false, false, false
 	S.Bind({})
 	-- [RELIABILITY] Mode: nil = interface chooser pending, "original" = this shell, "reliable" = Reliable UI (Util.Shell.Reliable). Same single loop as before.
 	S.Original = {attach = attach, detach = detach, wanted = wanted}
@@ -64624,9 +64462,6 @@ Util.Shell = (function()
 	S.NavItems, S.ToggleBtn = items, toggle -- [TUTORIAL]
 	S.Kit = {canvas = canvas, pages = pages, menuHolder = menuHolder, new = new, frame = frame, text = text, button = button, row = row, list = list, clear = clear, tween = tween, corner = corner, mount = mount, empty = empty, page = page, card = card, tile = tile, title = title, subtitle = subtitle}
 	if not pcall(S.Extra.build, S.Kit) then warn("[FeatureTabs] extra tab pages failed to build") end
-	S.Win.bars()
-	S.Win.ready = true
-	S.Win.fit()
 	S.Part = {all = all, people = people, player = player, lib = lib, catCard = catCard, main = main, qs = qs, short = short}
 	return S
 end)()
@@ -64684,8 +64519,7 @@ do
 		local canvas = K.canvas
 		local scrim = K.new("TextButton", canvas, {Size = UDim2.new(1, 0, 1, -56), BackgroundColor3 = Color3.new(), BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, Text = "", Visible = false})
 		local dr = K.frame(canvas, 0, 0, 486, 244, CARD, 14, 0.02)
-		local function dpos(open) return UDim2.new(0.5, 0, 0.5, (Shell.Win.hdr - Shell.Win.dockH) / 2 + (open and -6 or 26)) end
-		dr.AnchorPoint, dr.Position, dr.Visible, dr.Active = Vector2.new(0.5, 0.5), dpos(false), false, true
+		dr.AnchorPoint, dr.Position, dr.Visible, dr.Active = Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 0.5, 26), false, true
 		K.new("UIStroke", dr, {Color = Util.FX.Matte.Border, Transparency = 0.45, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
 		local head = K.text(dr, "Tools", 14, 7, 380, 18, 13, WHITE, BOLD)
 		local sub = K.text(dr, "", 14, 25, 420, 12, 9, SUBC)
@@ -64719,7 +64553,7 @@ do
 			end
 			if instant then finish() return end
 			K.tween(scrim, 0.25, {BackgroundTransparency = 1})
-			K.tween(dr, 0.25, {Position = dpos(false)})
+			K.tween(dr, 0.25, {Position = UDim2.new(0.5, 0, 0.5, 26)})
 			task.delay(0.27, finish)
 		end
 		local function openDrawer(tab, want)
@@ -64743,29 +64577,14 @@ do
 			dock(holder)
 			scrim.BackgroundTransparency = 1
 			scrim.Visible, dr.Visible = true, true
-			dr.Position = dpos(false)
+			dr.Position = UDim2.new(0.5, 0, 0.5, 26)
 			K.tween(scrim, 0.3, {BackgroundTransparency = 0.45})
-			K.tween(dr, 0.4, {Position = dpos(true)}, Enum.EasingStyle.Back)
+			K.tween(dr, 0.4, {Position = UDim2.new(0.5, 0, 0.5, -6)}, Enum.EasingStyle.Back)
 			if want and rows[want] then first = want end
 			if first then pick(first) end
 		end
 		scrim.Activated:Connect(function() closeDrawer() end)
-		local x = K.button(dr, 448, 7, 30, 24, "✕", CHIP, function() closeDrawer() end, 11)
-		-- [COMPACT] the drawer adapts to the window (narrower in portrait) and leaves the header free so the window stays draggable
-		local function relayout()
-			local Wn = Shell.Win
-			local W, Hh = canvas.Size.X.Offset, canvas.Size.Y.Offset
-			local dw, dh = math.min(486, W - 12), math.min(244, Hh - Wn.hdr - Wn.dockH - 8)
-			dr.Size = UDim2.fromOffset(dw, dh)
-			rail.Size = UDim2.fromOffset(106, dh - 48)
-			holder.Size = UDim2.fromOffset(dw - 126, dh - 48)
-			x.Position = UDim2.fromOffset(dw - 38, 7)
-			head.Size, sub.Size = UDim2.fromOffset(dw - 60, 18), UDim2.fromOffset(dw - 60, 12)
-			scrim.Position, scrim.Size = UDim2.fromOffset(0, Wn.hdr), UDim2.new(1, 0, 1, -Wn.hdr)
-			if isOpen then dr.Position = dpos(true) end
-		end
-		canvas:GetPropertyChangedSignal("Size"):Connect(relayout)
-		relayout()
+		local x = K.button(dr, 448, 7, 30, 24, "\u{2715}", CHIP, function() closeDrawer() end, 11)
 		-- the drawer and scrim were created last, so they draw above every page
 		local show, close0 = Shell.Show, Shell.Close
 		function Shell.Show(name)
@@ -65071,7 +64890,7 @@ do
 end
 
 -- [RELIABILITY MODE + RELIABLE UI]
--- Original UI = the Novoline shell above (unchanged). Reliable UI = a separate compact interface: sidebar on PC, bottom bar on mobile, no tweens, no blur.
+-- Novoline UI = the Novoline shell above (Novoline_UI.lua; internal mode id stays "original"). Reliable UI = a separate compact interface: sidebar on PC, bottom bar on mobile, no tweens, no blur.
 -- It reuses the shell's bound host data (Util.Shell.Host: commands, steppers, player actions, music, server) and hosts the ORIGINAL Feature Center pages
 -- (Util.FC.Goto into WindowContent), so no feature is re-implemented and switching interfaces only re-parents UI (reanimation / ownership untouched).
 -- Preference: SaveData.ReliabilityMode (direct field, same convention as ShellStart / MuteUISound). nil = never saved = ON by default. ON = Reliable UI is the default choice.
@@ -65620,7 +65439,7 @@ do
 			local sw = rightBtn(f, on and "ON" or "OFF", function() Iface.SetEnabled(not Iface.Enabled()) renderers.Settings() end)
 			sw.BackgroundColor3 = on and COL.on or COL.off
 			local c = itemFrame(setList, M.h2, ord())
-			twoLine(c, "Choose interface", "Switch between Original and Reliable now", M.cw + 8)
+			twoLine(c, "Choose interface", "Switch between Novoline and Reliable now", M.cw + 8)
 			rightBtn(c, "Choose", function() Iface.OpenNotice() end)
 			section(setList, "MORE SETTINGS", ord())
 			for _, l in {{"perf", "Performance settings", "Reanimation speed and performance options"}, {"main", "All settings and customization", "Everything else from the original menu"}} do
@@ -65745,7 +65564,7 @@ do
 					say("Reliable UI could not start. Using the classic window.")
 					Shell.Mode = "classic"
 				else
-					say("Reliable UI could not start. Using the Original UI.")
+					say("Reliable UI could not start. Using the Novoline UI.")
 					Iface.Switch("original")
 				end
 			end
@@ -65787,7 +65606,7 @@ do
 			mode = mode == "reliable" and "reliable" or "original"
 			Shell.Deciding = false
 			if mode == "reliable" and R.failed and not R.deleted then
-				say("Reliable UI is unavailable. Keeping the Original UI.")
+				say("Reliable UI is unavailable. Keeping the Novoline UI.")
 				mode = "original"
 			end
 			-- [UI EXCLUSIVE] the interface that was not picked has been deleted: the choice is only stored, it applies the next time the script is executed
@@ -65833,7 +65652,7 @@ do
 				b.Activated:Connect(function() N.choose(mode) end)
 				N.options[mode] = {stroke = stroke, tag = tag}
 			end
-			option(3, "OPTION 1 \226\128\148 ORIGINAL UI", {"Opens the existing original interface.", "Keeps its appearance, navigation, animations and behavior."}, "original")
+			option(3, "OPTION 1 \226\128\148 NOVOLINE UI", {"Opens the Novoline interface.", "Tabbed Home, Commands, Players, Music, Scripts, Settings and Plus pages with its full look, cards and animations."}, "original")
 			option(4, "OPTION 2 \226\128\148 RELIABLE UI (RECOMMENDED)", {"Opens the new beginner-friendly interface.", "Built for stability, performance, simplicity and easy navigation, with reduced animations and lightweight elements."}, "reliable")
 			function N.fit()
 				local vp = workspace.CurrentCamera.ViewportSize
