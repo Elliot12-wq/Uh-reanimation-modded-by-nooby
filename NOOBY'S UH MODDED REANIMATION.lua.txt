@@ -24220,12 +24220,16 @@ if FallenPartsDestroyHeight ~= FallenPartsDestroyHeight then
 FallenPartsDestroyHeight = -500
 end
 local RejectCharacterDeletionsDisabled = false
-pcall(function()
-local rcd, _ = gethiddenproperty(workspace, "RejectCharacterDeletions")
-if rcd.Name == "Disabled" then
-RejectCharacterDeletionsDisabled = true
+-- single RCD reader (startup value below + the RCD Reanimator's live checks): "DISABLED" / "ENABLED" / "UNKNOWN", detail
+Util.ReadRCD = function()
+if type(gethiddenproperty) ~= "function" then return "UNKNOWN", "gethiddenproperty is not available in this executor" end
+local ok, rcd = pcall(gethiddenproperty, workspace, "RejectCharacterDeletions")
+if not ok then return "UNKNOWN", "the property could not be read (" .. tostring(rcd) .. ")" end
+if typeof(rcd) ~= "EnumItem" then return "UNKNOWN", "the property returned an unexpected value (" .. typeof(rcd) .. ")" end
+if rcd.Name == "Disabled" then return "DISABLED", "Disabled" end
+return "ENABLED", rcd.Name
 end
-end)
+RejectCharacterDeletionsDisabled = Util.ReadRCD() == "DISABLED"
 local function CreateHumanoidCharacter()
 local char = Util.Instance("Model")
 char.Name = "(C) Nooby's Uh Modded Reanimation " .. UhhhhhhVersion
@@ -29543,7 +29547,7 @@ if LimbReanimator.Own then
 		if any and (Util.FX.SimDue() or Util.HatOwn.SimWanted()) then reach() end
 		LimbOwn.Phys = any
 	end
-	pcall(Util.Notify, "Ragdoll Reanimation (Limb Ownership): ragdoll your character yourself. It starts on its own once the ragdoll is detected; nothing is reset or ragdolled for you.")
+	if not LimbReanimator.RCDMode then pcall(Util.Notify, "Ragdoll Reanimation (Limb Ownership): ragdoll your character yourself. It starts on its own once the ragdoll is detected; nothing is reset or ragdolled for you.") end
 end)(LimbReanimator.Own)
 end
 local Servo = LimbReanimator.ServoMode and true or false
@@ -30690,6 +30694,7 @@ local stupid = humanoid:FindFirstChildWhichIsA("Animator")
 if stupid then
 stupid:Destroy()
 end
+if LimbReanimator.RCDMode then pcall(LimbReanimator.RCDOnCharacter, character, humanoid, LimbMapping) end -- RCD Reanimator: keep the real Animator deleted (replicated deletion)
 if not Reanimate.UseLoadAnimationHook then
 stupid = character:FindFirstChild("Animate")
 while not stupid do
@@ -30745,7 +30750,7 @@ if not lo.Ready then return end
 end
 if flingtarget or not RootPart:IsGrounded() then
 if flingtarget then
-Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
+Util.Fling.ApplyRoot(LimbReanimator.RCDMode and LimbReanimator.RCDContactPart(RootPart) or RootPart, flingtarget, flingcf) -- RCD Reanimator: the REAL Torso is the contact part (HRP fallback)
 pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.ModeGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
 LOPT.refDirty = true
 else
@@ -30947,7 +30952,7 @@ end
 if v.LocalTransparencyModifier ~= lltm then v.LocalTransparencyModifier = lltm end
 end
 end
-local wantT = ReanimOkay and 1 or Reanimate.PlaceholderTransparency
+local wantT = (ReanimOkay or LimbReanimator.RCDMode) and 1 or Reanimate.PlaceholderTransparency -- RCD Reanimator: the red placeholder limbs of the fake rig are never shown
 local limbSet = LOPT.limbs
 for limbName in limbSet do
 local v = lookup(ReanimCharacter, limbName)
@@ -31053,7 +31058,7 @@ end
 UpdateTransforms(ReanimCharacter, RootPart, rootcf, rootvel, flingtarget, flingcf, tcf)
 held = tcf ~= nil and flingtarget == nil and not VelInterp
 if flingtarget then
-Util.Fling.ApplyHumanoid(Humanoid, flingtarget, lastspawn)
+if Humanoid then Util.Fling.ApplyHumanoid(Humanoid, flingtarget, lastspawn) end
 else
 pcall(sethiddenproperty, Humanoid, "NetworkHumanoidState", Enum.HumanoidStateType.Flying.Value)
 end
@@ -31451,6 +31456,587 @@ do
 			Reanimate.Stopping = false
 		end
 	end
+end
+-- ===== RCD Reanimator =====
+-- Limb Reanimator pipeline (limb mapping, joints, animations, fake character, respawn lifecycle) + RejectCharacterDeletions:
+--  * starts only while Workspace.RejectCharacterDeletions is Disabled (live read on select / Check RCD / Reanimate / every respawn, never per frame)
+--  * with RCD Disabled the deletion of the REAL Animator replicates, so it is kept deleted (also when the game re-creates it) and the server cannot animate the real limbs over the fake pose
+--  * fling contact part = the REAL character's Torso (R15: UpperTorso, fallback HumanoidRootPart), never a part of the fake character; targets are PLAYERS only (NPC dummies are never queued)
+--  * PATCH 2 avatar look: the real avatar is cloned in RCDOnCharacter BEFORE the permadeath and worn by the existing fake rig as a visual-only skin (welds onto the fake parts);
+--    the fake keeps its part names, joints and mapping, the real limbs stay the physical bodies and are never replaced
+--  * the red placeholder limbs of the fake rig are never shown while this method runs (placeholder transparency stays at 1 while LimbReanimator.RCDMode is set)
+--  * no notification about the permadeath: its progress is only shown in the RCD Permadeath status text (an aborted kill still notifies)
+--  * PATCH 5 intact-rig kill (replaces the Humanoid deletion + limb joint cut of the older patches): the real Humanoid, BaseParts, Motor6Ds and Model are never deleted or cut.
+--    KillForReanim turns BreakJointsOnDeath off, then ChangeState(Dead) + Health = 0 + TakeDamage(9e9). Per RCD session (pd): one CharacterAdded handler (defer + 0.05 s) and one 0.08 s watchdog,
+--    both ended by RCDStop(pd); callbacks of an older session do nothing. RCDHumanoidGone no longer exists. Ownership is reported only from ReceiveAge of the mapped limbs.
+do
+local RCDR = setmetatable({Name = "RCD Reanimator", HiderKey = "RCD", State = "UNKNOWN", Detail = "not checked yet"}, {__index = LimbReanimator})
+Reanimate.RCDReanimator = RCDR
+local STATUS = {
+DISABLED = {"#66ff66", "RCD DISABLED: RCD is available."},
+ENABLED = {"#ff6666", "RCD ENABLED: RCD is unavailable."},
+UNKNOWN = {"#ffcc44", "UNKNOWN: the RCD state cannot be determined."},
+}
+local CONTACT = {"Torso", "UpperTorso"}
+local function esc(s)
+return (tostring(s):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+local function RCDText()
+local s = STATUS[RCDR.State] or STATUS.UNKNOWN
+return string.format('<font color="%s"><b>%s</b></font>\nWorkspace.RejectCharacterDeletions: %s', s[1], s[2], esc(RCDR.Detail))
+end
+local function RCDRefresh()
+local state, detail = Util.ReadRCD()
+RCDR.State, RCDR.Detail = state, detail
+local lbl = RCDR.StatusLabel
+if lbl and lbl.Parent then pcall(function() lbl.Text = RCDText() end) end
+return state, detail
+end
+local function RCDUnavailable(state, detail)
+if state == "ENABLED" then
+return "RCD Reanimator unavailable: Workspace.RejectCharacterDeletions is " .. detail .. " in this game (it must be Disabled)."
+end
+return "RCD Reanimator unavailable: the RCD state cannot be determined (" .. detail .. ")."
+end
+-- ===== RCD permadeath status (own state, never shared with another reanimation method) =====
+RCDR.PDStatus = {Permadeath = "not run", Mapping = "not mapped", Ownership = "not acquired", Appearance = "not captured"}
+local PDLIMBS = 5 -- Head + two arms + two legs, R6 and R15 alike
+local PD_READY_TIMEOUT = 12 -- seconds the permadeath may wait for the limb mapping (polled at 10 Hz, ends early on stop)
+local function PDText()
+local s = RCDR.PDStatus
+return string.format("Permadeath: %s\nLimb mapping: %s\nOwnership: %s\nAppearance: %s", esc(s.Permadeath), esc(s.Mapping), esc(s.Ownership), esc(s.Appearance))
+end
+local function PDSet(field, text)
+local s = RCDR.PDStatus
+if s[field] == text then return end
+s[field] = text
+local lbl = RCDR.PDLabel
+if lbl and lbl.Parent then pcall(function() lbl.Text = PDText() end) end
+end
+
+-- ===== RCD avatar look: visual-only skin worn by the EXISTING fake rig =====
+-- Captured (cloned) before the permadeath. The clone is a dressed character model (meshes, proportions, body colors, face, classic + layered clothing, accessories);
+-- its Motor6Ds are removed and every body part is welded onto the matching fake part at the rig's REST pose (C0/C1 chains, Motor6D.Transform ignored), so it follows the fake
+-- joints with no per-frame work. The fake parts are only made transparent (originals restored on clear); names, joints and LimbMapping are not touched.
+-- Assumptions, not verified in-game: Reanimate.Character is the fake Model with a Humanoid + HumanoidRootPart; classic clothing needs the Humanoid kept inside the clone (it is made inert).
+local HOST_R6 = { -- real part name -> fake part name, only used when the fake has no part with the real part's own name
+UpperTorso = "Torso", LowerTorso = "Torso",
+LeftUpperArm = "Left Arm", LeftLowerArm = "Left Arm", LeftHand = "Left Arm",
+RightUpperArm = "Right Arm", RightLowerArm = "Right Arm", RightHand = "Right Arm",
+LeftUpperLeg = "Left Leg", LeftLowerLeg = "Left Leg", LeftFoot = "Left Leg",
+RightUpperLeg = "Right Leg", RightLowerLeg = "Right Leg", RightFoot = "Right Leg",
+}
+local HOST_R15 = {
+Torso = "UpperTorso", ["Left Arm"] = "LeftUpperArm", ["Right Arm"] = "RightUpperArm", ["Left Leg"] = "LeftUpperLeg", ["Right Leg"] = "RightUpperLeg",
+}
+local INERT = { -- the Humanoid inside the visual clone must never simulate, die, or show UI
+{"EvaluateStateMachine", false}, {"BreakJointsOnDeath", false}, {"RequiresNeck", false},
+{"DisplayDistanceType", Enum.HumanoidDisplayDistanceType.None}, {"HealthDisplayType", Enum.HumanoidHealthDisplayType.AlwaysOff},
+}
+-- CFrame of every direct body part relative to HumanoidRootPart at the rig's rest pose; a part with no Motor6D chain falls back to its current pose
+local function RCDRestPoses(model)
+local rest = {}
+local root = model:FindFirstChild("HumanoidRootPart")
+if not (root and root:IsA("BasePart")) then return rest, nil end
+rest[root.Name] = CFrame.identity
+local joints = {}
+for _, d in model:GetDescendants() do
+if d:IsA("Motor6D") and d.Part0 and d.Part1 and d.Part0.Parent == model and d.Part1.Parent == model then
+joints[#joints + 1] = d
+end
+end
+local moved = true
+while moved and #joints > 0 do
+moved = false
+for i = #joints, 1, -1 do
+local j = joints[i]
+local base = rest[j.Part0.Name]
+if base then
+rest[j.Part1.Name] = base * j.C0 * j.C1:Inverse()
+table.remove(joints, i)
+moved = true
+end
+end
+end
+for _, p in model:GetChildren() do
+if p:IsA("BasePart") and not rest[p.Name] then rest[p.Name] = root.CFrame:ToObjectSpace(p.CFrame) end
+end
+return rest, root
+end
+local function RCDSanitize(model)
+for _, d in model:GetDescendants() do
+if d:IsA("LuaSourceContainer") or d:IsA("Sound") or d:IsA("ForceField") or d:IsA("Tool") or d:IsA("BillboardGui") or d:IsA("Highlight") then
+pcall(d.Destroy, d)
+end
+end
+local hum = model:FindFirstChildOfClass("Humanoid")
+if hum then
+for _, kv in INERT do pcall(function() hum[kv[1]] = kv[2] end) end
+end
+end
+-- removes the worn skin and restores the fake parts; the captured snapshot stays
+local function RCDLookClear(look)
+if look.Conn then
+look.Conn:Disconnect()
+look.Conn = nil
+end
+local model = look.Model
+look.Model, look.Applied = nil, nil
+if model then pcall(model.Destroy, model) end
+for part, t in look.Hidden do
+if part.Parent then pcall(function() part.Transparency = t end) end
+end
+table.clear(look.Hidden)
+end
+local function RCDLookDrop(look)
+RCDLookClear(look)
+local snap = look.Snap
+look.Snap, look.RestReal = nil, nil
+if snap then pcall(snap.Destroy, snap) end
+end
+-- synchronous: runs inside RCDOnCharacter, before the permadeath task is spawned
+local function RCDCapture(character)
+local look = RCDR.Look
+if not look then
+look = {Hidden = {}}
+RCDR.Look = look
+end
+RCDLookDrop(look)
+look.Failed = nil
+local was = character.Archivable
+character.Archivable = true -- local flag only; a non-archivable model would clone to nil
+local ok, snap = pcall(character.Clone, character)
+character.Archivable = was
+if not ok or typeof(snap) ~= "Instance" then
+PDSet("Appearance", "NOT captured: the real character could not be cloned")
+return
+end
+RCDSanitize(snap)
+look.Snap, look.RestReal, look.Real = snap, (RCDRestPoses(snap)), character
+PDSet("Appearance", "captured before the permadeath; waiting for the fake character")
+end
+-- returns true, welded parts, accessories | false, reason. No yields.
+local function RCDApplyLook(look, fake)
+local fhum = fake:FindFirstChildOfClass("Humanoid")
+local froot = fake:FindFirstChild("HumanoidRootPart")
+if not (fhum and froot and froot:IsA("BasePart")) then return false, "the fake character has no Humanoid / HumanoidRootPart" end
+local restFake = RCDRestPoses(fake)
+local hostMap = fhum.RigType == Enum.HumanoidRigType.R15 and HOST_R15 or HOST_R6
+local model = look.Snap:Clone()
+if not model then return false, "the captured look could not be cloned" end
+for _, d in model:GetDescendants() do
+if d:IsA("Motor6D") then
+d:Destroy()
+elseif d:IsA("BasePart") then
+d.Anchored, d.CanCollide, d.CanTouch, d.CanQuery, d.Massless = false, false, false, false, true
+end
+end
+local welded, skipped, acc = 0, 0, 0
+for _, p in model:GetChildren() do
+if p:IsA("Accessory") then acc += 1 end
+if p:IsA("BasePart") then
+local host = fake:FindFirstChild(p.Name)
+if not (host and host:IsA("BasePart")) then
+local hn = hostMap[p.Name]
+host = hn and fake:FindFirstChild(hn)
+end
+if not (host and host:IsA("BasePart")) then host = froot end -- no counterpart: rides on the fake root
+local rr, rf = look.RestReal[p.Name], restFake[host.Name]
+if rr and rf then
+local off = rf:Inverse() * rr
+p.CFrame = host.CFrame * off
+local w = Instance.new("Weld")
+w.Name = "RCDLookWeld"
+w.Part0, w.Part1, w.C0 = host, p, off
+w.Parent = p
+welded += 1
+else
+skipped += 1
+end
+end
+end
+if welded == 0 then
+pcall(model.Destroy, model)
+return false, "no avatar part could be matched to the fake rig"
+end
+table.clear(look.Hidden)
+for _, d in fake:GetDescendants() do
+if d:IsA("BasePart") and d.Transparency < 1 then
+look.Hidden[d] = d.Transparency
+d.Transparency = 1
+end
+end
+model.Name = "RCDLook"
+model:SetAttribute("RCDLook", true)
+model.Parent = workspace
+look.Model, look.Applied = model, fake
+look.Conn = fake.Destroying:Connect(function() RCDLookClear(look) end)
+return true, welded, acc, skipped
+end
+-- event-light: 4 Hz while the RCD run is active, applies the look to the current fake (also after the fake is re-created)
+local function RCDLookWatch(pd)
+local look = RCDR.Look
+while pd.Active and look and RCDR.Look == look do
+local fake = Reanimate.Character
+if look.Snap and typeof(fake) == "Instance" and fake ~= look.Applied and fake ~= look.Failed and fake ~= look.Real and fake:IsA("Model") and fake:IsDescendantOf(workspace) then
+if look.Applied then RCDLookClear(look) end
+local ok, res, a, b, c = pcall(RCDApplyLook, look, fake)
+if not ok then
+look.Failed = fake
+PDSet("Appearance", "FAILED: " .. tostring(res))
+elseif not res then
+look.Failed = fake
+PDSet("Appearance", "NOT applied: " .. tostring(a))
+else
+PDSet("Appearance", string.format("applied: %d avatar parts follow the fake rig, %d accessories%s", a, b, c > 0 and (", " .. c .. " unmatched") or ""))
+end
+end
+task.wait(0.25)
+end
+if look then look.Watching = false end
+end
+
+-- session-scoped stop: only the session that is still RCDR.PD clears the shared RCD state. A late stop from an older run (its LimbReanimator.Start returned after a newer Reanimate began)
+-- retires its own pd only: pd.Active = false ends its watchdog and turns its CharacterAdded callbacks into no-ops; RCDMode, the Animator watch and the look of the newer session stay untouched.
+-- Nothing on the characters is restored here: the intact-rig kill deletes nothing, so there is nothing to put back.
+local function RCDStop(owner)
+local pd = owner or RCDR.PD
+if pd then
+pd.Active = false
+for _, c in pd.Conns do c:Disconnect() end
+table.clear(pd.Conns)
+for _, c in pd.CharConns do c:Disconnect() end
+table.clear(pd.CharConns)
+end
+if owner and RCDR.PD ~= owner then return end
+if RCDR.Conn then
+RCDR.Conn:Disconnect()
+RCDR.Conn = nil
+end
+local look = RCDR.Look
+if look then
+RCDR.Look = nil
+RCDLookDrop(look)
+end
+LimbReanimator.RCDMode = nil
+end
+-- the tracked body joints that exist on this character: LimbMapping entries matched by Part0/Part1 name, the way the limb pipeline attaches them
+local function RCDExpected(character, mapping)
+local want = {}
+for _, d in character:GetDescendants() do
+if d:IsA("Motor6D") and d.Part0 and d.Part1 then
+local n0, n1 = d.Part0.Name, d.Part1.Name
+for _, map in mapping do
+if map.Part0 == n0 and map.Part1 == n1 then
+want[#want + 1] = map
+break
+end
+end
+end
+end
+return want
+end
+local function RCDMapped(want)
+for _, map in want do
+if not map.RG then return false end
+end
+return #want > 0
+end
+-- RCD permadeath = intact-rig kill. The real character is killed but never taken apart: every BasePart, Motor6D, Weld, the Humanoid and the Model stay where they are, so the Limb Reanimator
+-- keeps its normal Humanoid-based character resolution and its limb mapping. BreakJointsOnDeath is turned off BEFORE the death is triggered.
+-- Enforced per session (pd): one CharacterAdded handler (defer + 0.05 s) and one 0.08 s watchdog, both ended by RCDStop(pd); callbacks of an older session do nothing.
+-- Assumptions, not verified in-game: the server registers the client-side death of the Humanoid, and the Limb Ownership pipeline (outside this extract) owns the limbs of an intact, dead rig.
+local function RCDLive(pd)
+return pd.Active and RCDR.PD == pd
+end
+local function KillForReanim(char)
+if not char or not char.Parent then return end
+-- the fake character is never a kill target (Player.Character can be the fake while the reanimation runs)
+local fake = Reanimate.Character
+if fake and (char == fake or char:IsDescendantOf(fake)) then return end
+local hum = char:FindFirstChildOfClass("Humanoid")
+if hum then
+-- Preserve the complete physical rig when death occurs.
+hum.BreakJointsOnDeath = false
+-- Force the official death state.
+pcall(function()
+hum:ChangeState(Enum.HumanoidStateType.Dead)
+end)
+-- Set health to zero.
+pcall(function()
+hum.Health = 0
+end)
+-- Apply massive damage to overcome some health locks.
+pcall(function()
+hum:TakeDamage(9e9)
+end)
+end
+end
+-- one CharacterAdded handler + one watchdog per session (pd.Enforcing prevents duplicates); both are bound to pd
+local function RCDEnforce(pd)
+if pd.Enforcing or not RCDLive(pd) then return end
+pd.Enforcing = true
+pd.Conns[#pd.Conns + 1] = Player.CharacterAdded:Connect(function(char)
+task.defer(function()
+if RCDLive(pd) then KillForReanim(char) end
+end)
+task.delay(0.05, function()
+if RCDLive(pd) then KillForReanim(char) end
+end)
+end)
+task.spawn(function()
+while RCDLive(pd) do
+local char = Player.Character
+if char then pcall(KillForReanim, char) end
+task.wait(0.08)
+end
+end)
+end
+-- A different real character showed up while this session is active: the previous character's per-character state is dropped. There is no retry budget and no give-up state:
+-- the session's CharacterAdded handler and watchdog keep killing whatever character the game provides.
+local function RCDReplaced(pd)
+for _, c in pd.CharConns do c:Disconnect() end
+table.clear(pd.CharConns)
+pd.Character = nil
+PDSet("Ownership", "lost with the replaced character")
+end
+local function RCDPermadeath(character, humanoid, mapping)
+local pd = RCDR.PD
+if not (pd and pd.Active and LimbReanimator.RCDMode and typeof(character) == "Instance" and typeof(mapping) == "table") then return end
+if pd.Character == character then return end -- already handled by this session, the watchdog keeps it dead
+if pd.Character then RCDReplaced(pd) end
+pd.Attempt = (pd.Attempt or 0) + 1 -- retires the previous character's status loop
+local attempt = pd.Attempt
+local function live() return RCDLive(pd) and pd.Attempt == attempt and not Reanimate.Stopping end
+local function abort(why)
+if pd.Attempt ~= attempt then return end -- a newer attempt owns the status
+PDSet("Permadeath", "aborted, nothing was changed: " .. why .. " (it runs again on the next real character)")
+pcall(Util.Notify, "RCD Reanimator: kill aborted (" .. why .. ").")
+end
+local fake, pc = Reanimate.Character, Player.Character
+if fake and (character == fake or character:IsDescendantOf(fake)) then return abort("the target is the fake character, not the real one") end
+if pc ~= character and not (fake and pc == fake) then return abort("the game replaced the real character") end
+if not character:IsDescendantOf(workspace) or humanoid.Parent ~= character then return abort("the real character is not in the workspace") end
+pd.Character = character
+-- joints tracked for the integrity report only, nothing is cut
+local motors = {}
+for _, d in character:GetDescendants() do
+if d:IsA("Motor6D") then motors[#motors + 1] = d end
+end
+KillForReanim(character) -- immediate: no yield between the capture in RCDOnCharacter and this call
+RCDEnforce(pd)
+pd.CharConns[#pd.CharConns + 1] = character.AncestryChanged:Connect(function()
+if live() and pd.Character == character and not character:IsDescendantOf(workspace) then
+PDSet("Permadeath", "the game removed the real character; this session kills the next one the game provides")
+PDSet("Ownership", "lost with the removed character")
+end
+end)
+-- status loop: mapping, kill and integrity are read back from the real instances; a limb counts as owned only while this client really simulates it (ReceiveAge == 0, the check the limb pipeline uses)
+task.spawn(function()
+local limbs, core, t0 = nil, nil, os.clock()
+PDSet("Mapping", "waiting for the limb mapping")
+while live() and character:IsDescendantOf(workspace) do
+if limbs == nil then
+local want = RCDExpected(character, mapping)
+if RCDMapped(want) then
+local root = Reanimate.ResolveRealRoot(character, humanoid)
+local list = {}
+for _, map in want do
+local rg = map.RG
+if root and rg.P0 == root then
+core = rg
+elseif not map.Inner and rg.Motor and rg.Motor.Parent then
+list[#list + 1] = rg
+end
+end
+if #list > 0 then
+limbs = list
+local rig = LimbReanimator.Own and LimbReanimator.Own.R15 and "R15" or "R6"
+PDSet("Mapping", string.format("%d/%d limb joints mapped (%s)%s", #list, PDLIMBS, rig, #list < PDLIMBS and ", PARTIAL" or ""))
+end
+end
+if limbs == nil and os.clock() - t0 > PD_READY_TIMEOUT then
+limbs = false
+PDSet("Mapping", string.format("the limb mapping did not complete (%d joints found)", #want))
+end
+end
+local hum = character:FindFirstChildOfClass("Humanoid")
+local intact = 0
+for _, m in motors do
+if m.Parent then intact += 1 end
+end
+if hum then
+PDSet("Permadeath", string.format("kill applied: Humanoid state %s, health %.0f; %d/%d Motor6Ds intact; re-applied every 0.08 s. Server-side death is not observable from this client", hum:GetState().Name, hum.Health, intact, #motors))
+else
+PDSet("Permadeath", string.format("the real character has no Humanoid right now; %d/%d Motor6Ds intact; the watchdog kills it as soon as one exists", intact, #motors))
+end
+local text
+if limbs then
+local owned, missing = 0, {}
+for _, rg in limbs do
+local p = rg.P1
+if p.Parent and p.ReceiveAge == 0 then
+owned += 1
+else
+missing[#missing + 1] = p.Name
+end
+end
+local tp = (core and core.P1) or character:FindFirstChild("Torso") or character:FindFirstChild("LowerTorso")
+local torso = tp ~= nil and tp.ReceiveAge == 0
+if owned == #limbs and torso then
+text = string.format("%d/%d limbs and torso owned", owned, #limbs)
+else
+text = string.format("PARTIAL: %d/%d limbs owned%s%s", owned, #limbs, torso and "" or ", torso not owned", #missing > 0 and ("; not owned: " .. table.concat(missing, ", ")) or "")
+end
+local lo = LimbReanimator.Own
+if lo and lo.Ready then
+text ..= lo.Phys and "; owned limbs are driven" or "; drive idle"
+else
+text ..= "; drive waiting for the Limb Ownership pipeline"
+end
+else
+text = limbs == false and "not acquired: the limb mapping did not complete" or "not acquired: waiting for the limb mapping"
+end
+PDSet("Ownership", text)
+task.wait(1)
+end
+end)
+end
+-- called by LimbReanimator.Start on every real-character spawn while RCDMode is set (event-driven, no per-frame work)
+function LimbReanimator.RCDOnCharacter(character, humanoid, mapping)
+if RCDR.Conn then
+RCDR.Conn:Disconnect()
+RCDR.Conn = nil
+end
+if not humanoid then return end
+local pd = RCDR.PD
+if pd and pd.Active then
+-- the avatar look is cloned here, synchronously, before the permadeath task below can remove the real Humanoid
+local okC, errC = pcall(RCDCapture, character)
+if not okC then PDSet("Appearance", "capture FAILED: " .. tostring(errC)) end
+local look = RCDR.Look
+if look and not look.Watching then
+look.Watching = true
+task.spawn(RCDLookWatch, pd)
+end
+end
+local state, detail = RCDRefresh()
+if state ~= "DISABLED" then
+pcall(Util.Notify, "RCD Reanimator: RejectCharacterDeletions is no longer Disabled (" .. state .. "), deleting the real Animator will not replicate.")
+end
+local n = 0
+RCDR.Conn = humanoid.ChildAdded:Connect(function(c)
+if not c:IsA("Animator") then return end
+n += 1
+if n > 30 then -- bounded: a game that keeps re-creating the Animator wins
+if RCDR.Conn then RCDR.Conn:Disconnect() RCDR.Conn = nil end
+pcall(Util.Notify, "RCD Reanimator: the game keeps re-creating the real Animator, not deleting it any more.")
+return
+end
+c:Destroy()
+end)
+-- the avatar look is already captured above; RCDPermadeath applies the kill before its first yield, so the real character dies right after the capture
+if mapping then task.spawn(RCDPermadeath, character, humanoid, mapping) end
+end
+-- fling contact part: the REAL character's Torso (R6) / UpperTorso (R15), HumanoidRootPart fallback. root is the real root (Reanimate.ResolveRealRoot never returns a fake part)
+function LimbReanimator.RCDContactPart(root)
+local ch = root and root.Parent
+local fake = Reanimate.Character
+if ch and ch ~= fake and not (fake and ch:IsDescendantOf(fake)) then
+for i = 1, #CONTACT do
+local p = ch:FindFirstChild(CONTACT[i])
+if p and p:IsA("BasePart") then return p end
+end
+end
+return root
+end
+function RCDR.CanStart()
+local state, detail = RCDRefresh()
+if state == "DISABLED" then return true end
+return false, RCDUnavailable(state, detail)
+end
+-- players only: a Player, a player's character or any part inside it is queued (as that player's character); NPC dummies, every other model (the worn avatar skin included) and your own character are never queued by this method
+function RCDR.Fling(target, duration)
+if typeof(target) ~= "Instance" then return false end
+local plr = nil
+if target:IsA("Player") then
+plr = target
+else
+local a = target
+while a and a ~= workspace and a ~= game do
+if a:IsA("Model") then
+plr = Players:GetPlayerFromCharacter(a)
+if plr then break end
+end
+a = a.Parent
+end
+end
+if not plr or plr == Player then return false end
+local ch = plr.Character
+if not ch then return false end
+return LimbReanimator.Fling(ch, duration)
+end
+function RCDR.Config(parent)
+UI.CreateText(parent, "RCD Reanimator: the Limb Reanimator pipeline (same limb mapping, joints, animations, fake character and respawn lifecycle) plus RejectCharacterDeletions. It only starts while Workspace.RejectCharacterDeletions is Disabled: then deleting your real Animator replicates, so it stays deleted (also when the game re-creates it) and the server cannot animate your real limbs over the fake pose. Fling uses your REAL Torso (HumanoidRootPart fallback) as the contact part and only targets players.", 10, Enum.TextXAlignment.Center)
+UI.CreateText(parent, "-=+ RCD Checker +=-", 12, Enum.TextXAlignment.Center)
+RCDR.StatusLabel = nil
+RCDRefresh()
+RCDR.StatusLabel = UI.CreateText(parent, RCDText(), 12, Enum.TextXAlignment.Center)
+local checkBtn = UI.CreateButton(parent, "Check RCD", 16)
+checkBtn.Activated:Connect(function()
+local state, detail = RCDRefresh()
+pcall(Util.UINotify, state == "DISABLED" and "RCD DISABLED: RCD is available." or RCDUnavailable(state, detail))
+end)
+UI.CreateText(parent, "^^^ refreshed when this method is selected, when Reanimate is pressed and on every respawn. The method refuses to start unless RCD is DISABLED.", 10, Enum.TextXAlignment.Center)
+UI.CreateSeparator(parent)
+UI.CreateText(parent, "-=+ RCD Permadeath +=-", 12, Enum.TextXAlignment.Center)
+RCDR.PDLabel = UI.CreateText(parent, PDText(), 11, Enum.TextXAlignment.Center)
+UI.CreateText(parent, "^^^ the RCD Reanimator kills your real character with the intact-rig method, only while RCD is DISABLED: BreakJointsOnDeath is turned off, then the real Humanoid is put into the Dead state, set to 0 health and hit with 9e9 damage, on every spawn and again every 0.08 s for the whole session. The real Humanoid, body parts, Motor6Ds and character model are never deleted or cut; the real limbs stay the physical bodies and are owned and driven to the reanimated pose. Your avatar's look is cloned before the kill and worn by the fake rig as a visual-only skin. Death and joint integrity are read from this client's own Humanoid and joints; ownership is only reported when the client really simulates the limb.", 10, Enum.TextXAlignment.Center)
+UI.CreateSeparator(parent)
+UI.CreateText(parent, "RootPart / init / fling options below are shared with the Limb Reanimator.", 10, Enum.TextXAlignment.Center)
+LimbReanimator.Config(parent, "RCD")
+end
+function RCDR.Start()
+local state, detail = RCDRefresh()
+local ok, err = false, nil
+local pd
+if state == "DISABLED" then
+local older = RCDR.PD
+if older and older.Active then RCDStop(older) end -- an older session that never got its stop must not keep running beside this one
+if RCDR.Look then RCDLookDrop(RCDR.Look) end
+pd = {Active = true, Conns = {}, CharConns = {}}
+RCDR.PD = pd
+RCDR.Look = {Hidden = {}}
+RCDR.PDStatus = {Permadeath = "waiting for the real character", Mapping = "not mapped", Ownership = "not acquired", Appearance = "not captured"}
+local lbl = RCDR.PDLabel
+if lbl and lbl.Parent then pcall(function() lbl.Text = PDText() end) end
+-- the RCD intact-rig kill replaces the manual ragdoll of the Limb Ownership run (method 3: R6 as plain Limb Ownership, R15 with the R15 map); modes restored afterwards
+local saved = RCDR.Saved -- the modes from before the FIRST overlapping RCD session; a second Start must not save the first one's overrides as "original"
+if not saved then
+saved = {Mode = LimbReanimator.RagdollMode, Method = LimbReanimator.RagdollMethod}
+RCDR.Saved = saved
+end
+LimbReanimator.RCDMode = true
+LimbReanimator.RagdollMode, LimbReanimator.RagdollMethod = true, 3
+ok, err = pcall(LimbReanimator.Start)
+if RCDR.PD == pd then -- a late return of an older run must not reset the modes or the ownership state of the newer one
+LimbReanimator.RagdollMode, LimbReanimator.RagdollMethod = saved.Mode, saved.Method
+RCDR.Saved = nil
+LimbReanimator.Own = nil
+end
+RCDStop(pd)
+else
+err = RCDUnavailable(state, detail)
+end
+if not ok then
+warn("[RCD Reanimator] failed to start: " .. tostring(err))
+pcall(Util.Notify, "RCD Reanimator failed to start: " .. tostring(err))
+pcall(Reanimate.DestroyCharacter)
+Reanimate.Starting = false
+repeat task.wait() until Reanimate.Stopping
+Reanimate.Stopping = false
+end
+end
 end
 -- ===== Skeletal Retargeting Reanimation (R6 only) =====
 -- source animation -> source skeleton reader -> anatomical mapping -> reference-pose relative joint motion -> target R6 joint frames -> proportion compensation -> smoothing -> target R6 pose.
@@ -48035,7 +48621,7 @@ if not SaveData.ReanimSelRagdoll then
 SaveData.ReanimSelRagdoll = true
 if SaveData.SelectedReanimator > 3 then SaveData.SelectedReanimator = 1 end
 end
-if SaveData.SelectedReanimator > 15 or SaveData.SelectedReanimator < 1 then SaveData.SelectedReanimator = 1 end
+if SaveData.SelectedReanimator > 16 or SaveData.SelectedReanimator < 1 then SaveData.SelectedReanimator = 1 end
 Util.FCMark("reanim")
 
 local ReanimMethods = {
@@ -48054,6 +48640,7 @@ local ReanimMethods = {
 {Reanimate.VelocityInterpolatedReanimator, "Velocity-Interpolated Reanimation"},
 {Reanimate.IndependentJointReanimator, "Independent Joint Reanimation"},
 {Reanimate.PredictiveMotionReanimator, "Predictive Motion Reanimation"},
+{Reanimate.RCDReanimator, "RCD Reanimator"},
 }
 local ReanimMethodNames = {}
 for i, m in ReanimMethods do ReanimMethodNames[i] = m[2] end
