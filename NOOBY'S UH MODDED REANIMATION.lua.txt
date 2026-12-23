@@ -295,7 +295,7 @@ local Util = {}
 -- ===== UhCache (v792 lazy loading): disk-backed module cache in the "uhhhhhhh" folder + lazy-feature lifecycle =====
 Util.UhCache = (function()
 local g = (getgenv and getgenv()) or _G
-local C = {Dir = "uhhhhhhh", Files = {["Intro15Song"] = {file = "Intro15Song.ce1b4baef280.b64", size = 5983688}, ["CrossClientVfx"] = {file = "CrossClientVfx.18f71cc016ae.lua", size = 137495}, ["Embed.BannerUI"] = {file = "Embed.BannerUI.65788369ccd1.lua", size = 37406}, ["Embed.BannerReceiver"] = {file = "Embed.BannerReceiver.7efd697154ba.lua", size = 28627}, ["Embed.BannerSender"] = {file = "Embed.BannerSender.2963a8017c99.lua", size = 2349}, ["Embed.ModTools"] = {file = "Embed.ModTools.28279cdbb893.lua", size = 4491}, ["Embed.VerifiedPlayerFeatures"] = {file = "Embed.VerifiedPlayerFeatures.e8990d47cbb6.lua", size = 81555}, ["Embed.Blacklist"] = {file = "Embed.Blacklist.baadd2eeda71.lua", size = 13682}, ["Embed.AltFling"] = {file = "Embed.AltFling.c67c8be9e6e5.lua", size = 22272}, ["HatCollide"] = {file = "HatCollide.6dfe174644f1.lua", size = 16560}, ["AnimStudio"] = {file = "AnimStudio.a94bb7f4b534.lua", size = 179698}}, Fn = {}, Features = {}}
+local C = {Dir = "uhhhhhhh", Files = {["Intro15Song"] = {file = "Intro15Song.ce1b4baef280.b64", size = 5983688}, ["CrossClientVfx"] = {file = "CrossClientVfx.18f71cc016ae.lua", size = 137495}, ["Embed.BannerUI"] = {file = "Embed.BannerUI.65788369ccd1.lua", size = 37406}, ["Embed.BannerReceiver"] = {file = "Embed.BannerReceiver.7efd697154ba.lua", size = 28627}, ["Embed.BannerSender"] = {file = "Embed.BannerSender.2963a8017c99.lua", size = 2349}, ["Embed.ModTools"] = {file = "Embed.ModTools.28279cdbb893.lua", size = 4491}, ["Embed.VerifiedPlayerFeatures"] = {file = "Embed.VerifiedPlayerFeatures.e8990d47cbb6.lua", size = 81555}, ["Embed.Blacklist"] = {file = "Embed.Blacklist.f964425796e0.lua", size = 14978}, ["Embed.AltFling"] = {file = "Embed.AltFling.c67c8be9e6e5.lua", size = 22272}, ["HatCollide"] = {file = "HatCollide.6dfe174644f1.lua", size = 16560}, ["AnimStudio"] = {file = "AnimStudio.13421af429ab.lua", size = 180149}}, Fn = {}, Features = {}}
 local fsOk = type(readfile) == "function"
 function C.Read(name) -- the cached source of one module (nil + reason when it is missing or damaged)
 local f = C.Files[name]
@@ -1023,7 +1023,7 @@ Util.Guard = (function()
 local G = {
 BASE = "https://raw.githubusercontent.com/Elliot12-wq/uh-mod-visual-system/main/",
 BACKEND = "https://banner-system.elliptmal.workers.dev",
-VERSION = 1,
+VERSION = 2,
 MSG = "Even if you do it... You will still not. Use the official version. Or else.",
 State = "pending", Seen = {}, Warned = false, Down = false,
 }
@@ -1048,6 +1048,70 @@ warn("[UH Security] official security connection is missing: " .. tostring(reaso
 if G.Warned then return end
 G.Warned = true
 G.Notice(G.MSG)
+end
+-- ===== identity =====
+-- Known attack: game's __index / __namecall are rewritten so that the LocalPlayer reference reports a false UserId / Name / DisplayName and
+-- GetPlayerByUserId vouches for it. So identity never rests on a plain read or on GetPlayerByUserId. Sources: a cloneref'd LocalPlayer,
+-- gethiddenproperty, tostring() (not __index), Roblox's own name -> userId lookup, and CharacterAppearanceId (tie-breaker only: games change it).
+-- LIMIT: this all runs on the client. An exploit that hooks these paths too, or edits this script, can still lie.
+local nameIds, lookups = {}, {}
+local function userIdFromName(svc, name, noYield)
+if nameIds[name] or noYield then return nameIds[name] end
+local l = lookups[name]
+if not l or (l.done and os.clock() - l.t >= 30) then
+l = {t = os.clock()}
+lookups[name] = l
+task.spawn(function()
+local ok, v = pcall(function() return svc.GetUserIdFromNameAsync(svc, name) end) -- dot call: never passes through __namecall
+if ok and type(v) == "number" and v > 0 then nameIds[name] = v end
+l.done = true
+end)
+end
+while not l.done and os.clock() - l.t < 8 do task.wait(0.05) end
+return nameIds[name]
+end
+-- verified = Roblox's name lookup agrees with an independent read. trusted = safe to act as this account (false: spoofing seen AND not verified).
+-- ids = every account id observed; the blacklist is checked against all of them, so faking one source does not hide the others.
+function G.Identity(noYield)
+local svc = cloneref(game:GetService("Players"))
+local plain = svc.LocalPlayer
+local ref = cloneref(plain)
+local function read(f) local ok, v = pcall(f) if ok then return v end return nil end
+local function num(f) local n = tonumber(read(f)) return n and n > 0 and n or nil end
+local plainId = num(function() return plain.UserId end)
+local refId, hidId
+if not rawequal(ref, plain) then refId = num(function() return ref.UserId end) end
+if type(gethiddenproperty) == "function" then hidId = num(function() return (gethiddenproperty(ref, "UserId")) end) end
+local name = read(function() return tostring(ref) end)
+if type(name) ~= "string" then name = nil end
+local webId = name and userIdFromName(svc, name, noYield) or nil
+local appId = num(function() return ref.CharacterAppearanceId end)
+local verified = false
+if webId then
+if webId == hidId or webId == refId then verified = true
+elseif not (hidId or refId) then verified = webId == plainId or webId == appId end
+end
+local userId = (verified and webId) or hidId or refId or plainId
+local tampered = (plainId ~= nil and ((hidId ~= nil and hidId ~= plainId) or (refId ~= nil and refId ~= plainId)))
+or (refId ~= nil and hidId ~= nil and refId ~= hidId) or (verified and plainId ~= userId)
+local ids, alt, seen = {}, {}, {}
+local function add(n, independent)
+if not n or seen[n] then return end
+seen[n] = true
+table.insert(ids, n)
+if independent and n ~= userId then table.insert(alt, n) end
+end
+add(webId, true) add(hidId, true) add(refId, true) add(plainId, false)
+if tampered and not G.IdWarned then
+G.IdWarned = true
+warn("[UH Security] LocalPlayer identity is being spoofed (" .. (verified and "real account confirmed" or "real account NOT confirmed") .. ")")
+end
+return {userId = userId, name = name, ids = ids, alt = alt, verified = verified, tampered = tampered, trusted = verified or not tampered, ref = ref}
+end
+function G.Listed(e, id) -- entry with a userId: any observed account id; entry added by username only: the account name
+local eid = tonumber(e.userId)
+if eid then return table.find(id.ids, eid) ~= nil end
+return id.name ~= nil and type(e.username) == "string" and e.username:lower() == id.name:lower()
 end
 -- executor-provided device id: normalised the same way as on the Worker. It is only a lookup key, never a secret, and it can be spoofed.
 function G.Norm(v)
@@ -1074,7 +1138,9 @@ G.Seen.Handshake = true
 local req = request or http_request or (syn and syn.request)
 if type(req) ~= "function" then return "unavailable", "this executor has no request()" end
 local nonce = HttpService:GenerateGUID(false):gsub("-", ""):lower()
-local body = {userId = Player.UserId, nonce = nonce, gv = G.VERSION}
+local id = G.Identity()
+if not id.userId then return "unavailable", "local account could not be identified" end
+local body = {userId = id.userId, verified = id.verified, alt = id.alt, nonce = nonce, gv = G.VERSION}
 local hw = G.Hwid()
 if hw then body.hwid = hw end
 local done, res
@@ -1095,7 +1161,7 @@ if d.reason == "rejected" then return "violation", "backend handshake rejected" 
 end
 return "unavailable", "HTTP " .. tostring(res.StatusCode)
 end
-function G.Deny() pcall(function() Player:Kick("BLACKLISTED by the owner/co-owner (device ban)") end) end
+function G.Deny() pcall(function() G.Identity(true).ref:Kick("BLACKLISTED by the owner/co-owner (device ban)") end) end
 -- stage 1, called by the official security init at the very top of the script (after its roles.json + blacklist.json requests)
 function G.Run(cfg)
 if not G.Official(cfg.Base, cfg.Backend) then G.Trip("official connection replaced") return "violation" end
@@ -1158,19 +1224,24 @@ pcall(Util.Roles.Fetch, Base, true)
 G.Seen.Roles = true
 local okGet, body = pcall(function() return game:HttpGet(Base .. "blacklist.json?t=" .. os.time()) end)
 G.Seen.Blacklist = true
+local Id = G.Identity()
 if okGet then
 local okJson, data = pcall(HttpService.JSONDecode, HttpService, body)
 if okJson and type(data) == "table" and type(data.entries) == "table" then
 for _, e in ipairs(data.entries) do
-if tonumber(e.userId) == Player.UserId then
+if G.Listed(e, Id) then
 local by = tostring(e.by or ""):lower()
 local who = Util.Roles.ById[math.floor(tonumber(e.byId) or 0)] or Util.Roles.ByName[by] or "owner/co-owner"
-pcall(function() Player:Kick("BLACKLISTED by the " .. who) end)
+pcall(function() Id.ref:Kick("BLACKLISTED by the " .. who) end)
 warn("[Blacklist] you are blacklisted from this script" .. (e.reason and e.reason ~= "" and (": " .. tostring(e.reason)) or ""))
 return
 end
 end
 end
+end
+if not Id.trusted then -- not a ban: the hooked identity is never accepted
+G.Notice("Your account identity is being spoofed and the real one could not be confirmed. UH will not start. This is not a ban.")
+return
 end
 local gs = G.Run(Cfg)
 if gs == "device" then
@@ -25107,6 +25178,8 @@ elseif rzoom < 1.5 * Reanimate.CharacterScale then
 tltm = 0.5
 end
 end
+local FVx = Reanimate.FlingVis
+if FVx and FVx.Active() then ltm, tltm = 0, 0 end -- See fling: real character fully visible
 if math.abs(ltm - tltm) <= sltm then
 ltm = tltm
 elseif ltm < tltm then
@@ -25708,7 +25781,7 @@ local UI = pull("BannerUI")(Env)
 local Sender = pull("BannerSender")(Env)
 local Receiver = pull("BannerReceiver")(Env, UI)
 Util.Roles.BannerRole = function(uid) local okR, r = pcall(Receiver.RoleOf, uid); return okR and r ~= nil end
-Env.IsOwner = function() local r = Receiver.RoleOf(Player.UserId); return r ~= nil and r.tag ~= nil end
+Env.IsOwner = function() local id = Guard.Identity(true); if not (id.trusted and id.userId) then return false end local r = Receiver.RoleOf(id.userId); return r ~= nil and r.tag ~= nil end
 do local okM, eM = pcall(function() Env.Mod = pull("ModTools")(Env, Receiver) end); if not okM then warn("[UhBanner] ModTools module failed: " .. tostring(eM)) end end
 do local okF, eF = pcall(function() Env.Fx = (function()
 local genv = (getgenv and getgenv()) or _G
@@ -26198,7 +26271,7 @@ end
 -- Physical glue: a fling part is held on the target part by an AlignPosition constraint (two attachments, rigid, no reaction force on the target), created once per attachment. The offset of the part
 -- relative to the target is captured at that moment and kept by the constraint. A Weld is NOT used: a client-made joint to a part we do not own merges both into one assembly the server never agrees to,
 -- and our velocities stop replicating. AlignPosition leaves the assemblies separate, so our part stays client-simulated and keeps colliding with the target. Orientation is left free so the spin still works.
--- A client-made constraint never replicates, so PhysicsRepRootRef (replication root) is set to the same target part once per attachment, re-asserted every RepRefresh seconds and cleared on release.
+-- A client-made constraint never replicates, so PhysicsRepRootRef (replication root) is set to an InstanceHandle of the same target part, built once per attachment, re-asserted every RepRefresh seconds and cleared on release.
 -- While the part is within WeldDrift studs of its held position the pose writers (ApplyRoot, SetUACFrameNetless, the plugin Weld) skip their CFrame writes; if it drifts further they fall back to the old
 -- CFrame lock for that frame. Released when the fling is popped or the queue runs dry, the target part leaves the workspace (removed or respawned), either part is destroyed, our character is removed,
 -- or nothing refreshed the attachment for WeldGrace seconds.
@@ -26206,6 +26279,36 @@ Util.Fling.WeldGrace = 0.15
 Util.Fling.WeldMaxOffset = 64
 Util.Fling.WeldDrift = 3
 Util.Fling.RepRefresh = 0.5
+-- PhysicsRepRootRef is written with an InstanceHandle (InstanceHandle.new(targetPart)), never the raw part. One handle is built per attachment (rec.Handle) and reused by every refresh;
+-- a new target is a new attachment, so a handle is never carried over. No InstanceHandle / no hidden-property setter: the property is left untouched (the AlignPosition glue still works locally), there is no raw-part fallback.
+Util.Fling.NewRepHandle = function(ref)
+if type(sethiddenproperty) ~= "function" then return nil end
+local ok, handle = pcall(function() return InstanceHandle.new(ref) end)
+if ok and handle ~= nil then return handle end
+if not Util.Fling.RepWarned then
+Util.Fling.RepWarned = true
+if Util.Fling.Debug then pcall(Util.Notify, "InstanceHandle unavailable: PhysicsRepRootRef left unset") end
+end
+return nil
+end
+-- writes the attachment's own handle onto part (building it only if the attachment has none yet). true = the property holds this attachment's handle
+Util.Fling.AssertRep = function(part, rec)
+local handle = rec.Handle
+if handle == nil then
+handle = Util.Fling.NewRepHandle(rec.Ref)
+if handle == nil then return false end
+rec.Handle = handle
+end
+if pcall(sethiddenproperty, part, "PhysicsRepRootRef", handle) then
+rec.Rep = true
+return true
+end
+return false
+end
+-- 0 ms snap: a welded part further than SnapEpsilon (studs) from its held point is put back on it inside the same Welded call, the constraint never has to close the gap.
+-- SnapOffsetMax: a pose captured at attach time that is further out than this is a stale pose (part still travelling / left over from an older target) and is replaced by a zero-offset snap onto the target part.
+Util.Fling.SnapEpsilon = 0.02
+Util.Fling.SnapOffsetMax = 3
 Util.Fling.Joints = {}
 Util.Fling.JointAlive = function(part, rec)
 local con, ref = rec.Con, rec.Ref
@@ -26218,6 +26321,7 @@ Util.Fling.Joints[part] = nil
 pcall(rec.Con.Destroy, rec.Con)
 pcall(rec.A0.Destroy, rec.A0)
 pcall(rec.A1.Destroy, rec.A1)
+rec.Handle = nil
 if rec.Rep and part.Parent then pcall(sethiddenproperty, part, "PhysicsRepRootRef", nil) end
 end
 Util.Fling.DetachAll = function()
@@ -26232,7 +26336,12 @@ Util.Fling.Welded = function(part, ft)
 local rec = Util.Fling.Joints[part]
 if not rec or not Util.Fling.JointAlive(part, rec) then return false end
 if ft ~= nil and rec.Ref ~= Util.Fling.GlueRef(ft.Target) then return false end
-return (part.Position - rec.Ref.CFrame:PointToWorldSpace(rec.Offset.Position)).Magnitude <= Util.Fling.WeldDrift
+local held = rec.Ref.CFrame:PointToWorldSpace(rec.Offset.Position)
+local pos = part.Position
+local gap = (pos - held).Magnitude
+if gap ~= gap or gap > Util.Fling.WeldDrift then return false end
+if gap > Util.Fling.SnapEpsilon then part.CFrame = (part.CFrame - pos) + held end -- position-only snap onto the live held point, rotation / spin untouched
+return true
 end
 Util.Fling.JointWatch = function()
 if Util.Fling.JointConn then return end
@@ -26262,18 +26371,27 @@ end
 if rec and rec.Ref == ref and Util.Fling.JointAlive(part, rec) then
 local now = os.clock()
 rec.Seen = now
-if rec.Rep and now - rec.RepAt > Util.Fling.RepRefresh then
+if typeof(offset) == "CFrame" then
+local op = offset.Position
+if op.X == op.X and op.Y == op.Y and op.Z == op.Z and op.Magnitude <= Util.Fling.WeldMaxOffset and (op - rec.Offset.Position).Magnitude > 1e-3 then
+rec.Offset = offset
+rec.A1.CFrame = offset
+end
+end
+if now - rec.RepAt > Util.Fling.RepRefresh then
 rec.RepAt = now
-pcall(sethiddenproperty, part, "PhysicsRepRootRef", ref)
+Util.Fling.AssertRep(part, rec)
 end
 return true
 end
 if rec then Util.Fling.Detach(part) end
 if typeof(part) ~= "Instance" or not part:IsA("BasePart") or part == ref or not part:IsDescendantOf(workspace) or not ref:IsDescendantOf(workspace) then return false end
 local rel = offset
-if typeof(rel) ~= "CFrame" then rel = ref.CFrame:ToObjectSpace(part.CFrame) end
+local snap = typeof(offset) == "CFrame"
+if not snap then rel = ref.CFrame:ToObjectSpace(part.CFrame) end
 local rp = rel.Position
-if rp.X ~= rp.X or rp.Y ~= rp.Y or rp.Z ~= rp.Z or rp.Magnitude > Util.Fling.WeldMaxOffset then rel = CFrame.identity end
+if rp.X ~= rp.X or rp.Y ~= rp.Y or rp.Z ~= rp.Z or rp.Magnitude > (snap and Util.Fling.WeldMaxOffset or Util.Fling.SnapOffsetMax) then rel = CFrame.identity snap = true end
+if snap then pcall(function() part.CFrame = ref.CFrame * rel end) end -- immediate local snap onto the live target part (zero offset unless the caller asked for one), no waiting for the constraint
 local a0, a1, con
 local ok = pcall(function()
 a0 = Instance.new("Attachment")
@@ -26300,8 +26418,9 @@ if a1 then pcall(a1.Destroy, a1) end
 return false
 end
 local now = os.clock()
-local rep = type(sethiddenproperty) == "function" and pcall(sethiddenproperty, part, "PhysicsRepRootRef", ref) or false
-Util.Fling.Joints[part] = {Con = con, A0 = a0, A1 = a1, Ref = ref, Offset = rel, Seen = now, Rep = rep, RepAt = now}
+local nrec = {Con = con, A0 = a0, A1 = a1, Ref = ref, Offset = rel, Seen = now, Rep = false, RepAt = now, Handle = Util.Fling.NewRepHandle(ref)}
+if nrec.Handle ~= nil then Util.Fling.AssertRep(part, nrec) end
+Util.Fling.Joints[part] = nrec
 Util.Fling.JointWatch()
 return true
 end
@@ -27559,6 +27678,45 @@ end
 end
 end
 end
+-- ===== Fling Visibility (Normal / See fling): while an eligible reanimator's own character flings, "See fling" hides the placeholder (fake) character and shows the real one Normal = original behaviour. RCD Reanimator + Unanchored Reanimation never get the dropdown nor the effect =====
+do
+local FV = {}
+Reanimate.FlingVis = FV
+FV.Mode = SaveData.Reanimator.FlingVisibility == 2 and 2 or 1 -- 1 = Normal (default), 2 = See fling
+SaveData.Reanimator.FlingVisibility = FV.Mode
+function FV.Eligible(m)
+if type(m) ~= "table" then return false end
+local k = m.HiderKey
+return not (k == "RCD" or k == "Unanchored" or m == Reanimate.UnanchoredReanimator or m == Reanimate.RCDReanimator)
+end
+function FV.Active()
+if FV.Mode ~= 2 then return false end
+local cur = Reanimate.Current
+if not cur or Reanimate.Stopping or not FV.Eligible(cur) then return false end
+local q = cur.FlingTargets
+if type(q) ~= "table" or q[1] == nil then return false end
+return Util.Fling.Method ~= 7 -- Alt-fling: the alt flings, your own character never does
+end
+function FV.Switch(parent, key)
+if key == "RCD" or key == "Unanchored" then return end
+UI.CreateDropdown(parent, "Fling Visibility", {"Normal", "See fling"}, FV.Mode).Changed:Connect(function(val)
+FV.Mode = val == 2 and 2 or 1
+SaveData.Reanimator.FlingVisibility = FV.Mode
+end)
+UI.CreateText(parent, "See fling: while you fling, the placeholder character is hidden and your real character is shown. Normal: original look.", 10, Enum.TextXAlignment.Center)
+end
+local applied = false
+FV.Conn = RunService.Heartbeat:Connect(function()
+local ok, on = pcall(FV.Active)
+if ok and on then
+if Reanimate.PlaceholderTransparency ~= 1 then Reanimate.PlaceholderTransparency = 1 end
+applied = true
+elseif applied then
+applied = false
+Reanimate.PlaceholderTransparency = SaveData.PlaceholderTransparency or 0.5
+end
+end)
+end
 -- ===== Limb Hider (replicated: a hidden limb is pulled into the void through the same Motor6D offsets / hat targets the reanimator already replicates, so other players lose sight of it too) =====
 do
 local LH = {Ver = 0, Gap = {}, HideName = {}}
@@ -27593,6 +27751,7 @@ return c
 end
 function LH.Switches(parent, key)
 local c = LH.Cfg(key)
+Reanimate.FlingVis.Switch(parent, key) -- Fling Visibility dropdown (skips RCD / Unanchored by key)
 UI.CreateText(parent, "-=+ Limb Hider +=-", 12, Enum.TextXAlignment.Center)
 for _, o in LH.Opts do
 UI.CreateSwitch(parent, o[2], c[o[1]]).Changed:Connect(function(v)
@@ -34662,6 +34821,7 @@ SaveData.Reanimator.HatsSpin = val
 end)
 UI.CreateText(parent, "^^^ ...unless you want to look glitchy ^^^", 10, Enum.TextXAlignment.Center)
 UI.CreateText(parent, "vvv dont use tool fling with physics glue btw vvv", 10, Enum.TextXAlignment.Center)
+Reanimate.FlingVis.Switch(parent, "Hats")
 local flingnames = HatReanimator.GetFlingNames()
 UI.CreateDropdown(parent, "Target Fling Method", flingnames, math.min(HatReanimator.FlingMethod + 2, #flingnames)).Changed:Connect(function(val)
 HatReanimator.FlingMethod = val - 2
@@ -37797,7 +37957,7 @@ if handle.Parent then blacklist[handle.Parent] = true end
 local targetpart = flingpart or Util.Fling.GetPart(flingtarget.Target)
 if not targetpart or not targetpart:IsDescendantOf(workspace) then return end
 if not Util.Fling.Welded(handle) then handle.CFrame = targetpart.CFrame end -- zero-offset, re-fetched live every call: a lock onto them, not a chase toward flingcf
-Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and targetpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and targetpart or nil, CFrame.identity)
 end,
 })
 if not ok then
@@ -40124,7 +40284,7 @@ if handle.Parent then blacklist[handle.Parent] = true end
 local targetpart = flingpart or Util.Fling.GetPart(flingtarget.Target)
 if not targetpart or not targetpart:IsDescendantOf(workspace) then return end
 if not Util.Fling.Welded(handle) then handle.CFrame = targetpart.CFrame end
-Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and targetpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and targetpart or nil, CFrame.identity)
 end,
 })
 if not ok then
@@ -42217,7 +42377,7 @@ if handle.Parent then blacklist[handle.Parent] = true end
 local targetpart = flingpart or Util.Fling.GetPart(flingtarget.Target)
 if not targetpart or not targetpart:IsDescendantOf(workspace) then return end
 if not Util.Fling.Welded(handle) then handle.CFrame = targetpart.CFrame end
-Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and targetpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and targetpart or nil, CFrame.identity)
 end,
 })
 if not ok then
@@ -44272,7 +44432,7 @@ if handle.Parent then blacklist[handle.Parent] = true end
 local targetpart = flingpart or Util.Fling.GetPart(flingtarget.Target)
 if not targetpart or not targetpart:IsDescendantOf(workspace) then return end
 if not Util.Fling.Welded(handle) then handle.CFrame = targetpart.CFrame end
-Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and targetpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and targetpart or nil, CFrame.identity)
 end,
 })
 if not ok then
@@ -44445,6 +44605,7 @@ SaveData.Reanimator.ToolsMethod = val
 task.defer(function() pcall(Util.RefreshReanimatorConfig) end)
 end)
 UI.CreateText(parent, ToolMethodInfo[ToolReanimator.Method] .. (Reanimate.Current == ToolReanimator and "\n(applies on the next Reanimate)" or ""), 10, Enum.TextXAlignment.Center)
+Reanimate.FlingVis.Switch(parent, "Tools")
 if ToolReanimator.Method == 1 then
 UI.CreateSwitch(parent, "dolteddown's permadeath", ToolReanimator.Permadeath).Changed:Connect(function(val)
 ToolReanimator.Permadeath = val
@@ -55624,6 +55785,22 @@ end
 -- Frame-by-frame animation editor for the REANIMATED character (Reanimate.Character only). Open to all players
 -- (access is checked on open, every few seconds while open and before every save).
 -- Saves real AnimLib .anim files (Track.frombuffer format) + a generated DANCE / MOVESET module in UhhhhhhReanim/Modules.
+-- [FULLSCREEN TOOL HOST] Animation Studio is a transparent full-screen editor over the 3D view. While it is open, whichever interface hosts
+-- its page steps aside (state kept), and the main layer drops one ZIndex step so the editor never ties with it.
+Util.HostCover = function(on)
+on = on == true
+local shell = Util.Shell
+local rel = shell and shell.Reliable
+if shell and shell.Cover then pcall(shell.Cover, on) end
+if rel and rel.Cover then pcall(rel.Cover, on) end
+UIMainFrame.ZIndex = on and 2147483646 or 2147483647
+if on then -- classic window (no replacement interface attached)
+if UIMainWindow.Visible then Util.HostHidWindow = true UIMainWindow.Visible = false end
+elseif Util.HostHidWindow then
+Util.HostHidWindow = nil
+UIMainWindow.Visible = true
+end
+end
 pcall(function()
 local A = {}
 Util.AnimStudio = Util.UhCache.Facade("AnimStudio", {
@@ -55651,25 +55828,39 @@ end
 function P.Attach(page, closeFn) -- the page UI is built on first open, not at startup
 A.page, A.closeFn = page, closeFn
 local building = false
+local stale = {} -- widgets of a failed load, replaced on the next attempt
 local function open()
-if api.mod() or building then return end
+local cur = api.mod()
+-- Restore() (and any lazy call) loads the module WITHOUT its page UI, so only an attached module may skip this
+if building or (cur and cur.PageAttached) then return end
 building = true
 task.spawn(function()
+for _, ch in stale do pcall(function() ch:Destroy() end) end
+stale = {}
 local snap, kids = {}, {}
 for _, ch in page:GetChildren() do snap[ch] = true end
-pcall(UI.CreateText, page, "<b>Loading Animation Studio...</b>", 14, Enum.TextXAlignment.Center)
+local _, note = pcall(UI.CreateText, page, "<b>Loading Animation Studio...</b>", 14, Enum.TextXAlignment.Center)
 for _, ch in page:GetChildren() do if not snap[ch] then kids[#kids + 1] = ch end end
 task.wait() -- let the label draw before the module is read and compiled
 local m = api.load()
-if m then pcall(m.Attach, page, closeFn) end
+if m and not m.PageAttached then
+m.PageAttached = true
+local ok, err = pcall(m.Attach, page, closeFn)
+if not ok then warn("[AnimStudio] attach failed: " .. tostring(err)) end
+end
+if m then
 for _, ch in kids do pcall(function() ch:Destroy() end) end
+else
+pcall(function() note.Text = "<b>Animation Studio failed to load.</b>\nSee the executor console for the [Uhhhhhh] warning." end)
+stale = kids
+end
 building = false
 if m and page.Visible then pcall(m.Enter) end
 end)
 end
 page:GetPropertyChangedSignal("Visible"):Connect(function()
 if page.Visible then
-if not api.mod() then open() end
+open()
 elseif api.mod() then
 api.touch() -- page closed: the idle countdown to unload starts
 end
@@ -66112,6 +66303,7 @@ Util.Shell = (function()
 		return B
 	end)()
 	function S.Show(name)
+		if S.covered then return end -- a full-screen tool owns the screen
 		name = pages[name] and name or S.current or "Home"
 		if S.open and S.current == name then return end
 		local switching = S.open
@@ -66167,7 +66359,15 @@ Util.Shell = (function()
 		end)
 	end
 	function S.Toggle()
+		if S.covered then return end
 		if S.open then S.Close() else S.Show() end
+	end
+	-- full-screen tool: dim, canvas (tool drawer included) and world grade step aside; open tab and drawer are kept as they were
+	function S.Cover(on)
+		S.covered = on or nil
+		if not S.attached or S.Deleted then return end
+		layer.Visible = not on
+		pcall(FX.DimWorld, not on and S.open == true)
 	end
 
 	--[[ Host contract. Every key is optional.
@@ -66253,7 +66453,7 @@ Util.Shell = (function()
 		end
 		Util.UIPlus.root = WindowContent
 		Util.ToggleMainWindow = S.Toggle
-		layer.Visible = true
+		layer.Visible = not S.covered
 		if dockHome.attach then pcall(dockHome.attach) end
 		if not S.open then S.Show(S.current or SaveData.ShellStart or "Home") end
 	end
@@ -67349,7 +67549,11 @@ do
 			tw(card, MO.out, {BackgroundTransparency = 0.7})
 			task.delay(0.18, done)
 		end
-		function R.Toggle() if R.open then R.Close() else R.Show() end end
+		function R.Toggle() if R.covered then return end if R.open then R.Close() else R.Show() end end
+		function R.Cover(on) -- full-screen tool: the dock and launcher step aside, open state and hosted page are kept
+			R.covered = on or nil
+			if R.attached and layer then layer.Visible = not on end
+		end
 		function R.Back()
 			local sub = R.sub
 			if not sub then return end
@@ -68131,7 +68335,7 @@ do
 				end
 				if Util.UIPlus then Util.UIPlus.root = WindowContent end
 				Util.ToggleMainWindow = R.Toggle
-				layer.Visible = true
+				layer.Visible = not R.covered
 				pcall(Iface.InjectPerf)
 				relayout()
 				R.Show(R.page)
@@ -75334,7 +75538,7 @@ return function(Env, R)
 	return F
 end
 ]==]},
-{name = "Embed.Blacklist", file = "Embed.Blacklist.baadd2eeda71.lua", size = 13682, data = [==[
+{name = "Embed.Blacklist", file = "Embed.Blacklist.f964425796e0.lua", size = 14978, data = [==[
 -- Blacklist.lua | loads the blacklist from the backend (GET /blacklist, falls back to blacklist.json in the repo); lets OWNER / CO-OWNER add + remove entries (Yes/No warning each time)
 -- Usage (main script, after Env is built):  local BL = loadstring(game:HttpGet(Base .. "Blacklist.lua"))()(Env)
 -- Env needs: Player, Players, HttpService, Request, Base, Backend (owner / co-owner recognised by userId from roles.json on GitHub, no key)
@@ -75362,9 +75566,15 @@ return function(Env)
 		return true
 	end
 
-	function B.Is(userId)
+	function B.Is(userId, username) -- entries with a userId match by id only; entries without one (added by username) match the account name, case-insensitive
+		local uname = type(username) == "string" and username:lower() or nil
 		for _, e in ipairs(B.List) do
-			if tonumber(e.userId) == userId then return true, e end
+			local eid = tonumber(e.userId)
+			if eid then
+				if eid == userId then return true, e end
+			elseif uname and type(e.username) == "string" and e.username:lower() == uname then
+				return true, e
+			end
 		end
 		return false
 	end
@@ -75374,17 +75584,35 @@ return function(Env)
 		return "BLACKLISTED by the " .. who
 	end
 
+	-- own identity comes from Util.Guard.Identity (see there), never from plain Env.Player reads, which an __index hook can forge
+	local function identity()
+		local G = Env.Guard
+		if G and G.Identity then return G.Identity() end
+		local p = cloneref and cloneref(Env.Player) or Env.Player -- older main script without G.Identity
+		return {userId = p.UserId, name = tostring(p), ids = {p.UserId}, verified = false, trusted = true, ref = p}
+	end
+
+	local function selfEntry(id) -- every account id observed for this client, then the account name
+		for _, uid in ipairs(id.ids) do
+			local hit, e = B.Is(uid)
+			if hit then return true, e end
+		end
+		return B.Is(nil, id.name)
+	end
+
 	function B.Enforce() -- kicks the local player when listed
-		local hit, e = B.Is(Env.Player.UserId)
-		if hit then pcall(function() Env.Player:Kick(B.KickText(e)) end) end
-		return hit
+		local id = identity()
+		local hit, e = selfEntry(id)
+		if hit then pcall(function() (id.ref or Env.Player):Kick(B.KickText(e)) end) end
+		if (hit or not id.trusted) and Env.Guard and Env.Guard.Halt then pcall(Env.Guard.Halt) end -- also covers a blocked Kick
+		return hit, e
 	end
 
 	-- call first thing on startup: returns true when the local player may NOT use the script
 	function B.CheckSelf()
 		B.Fetch()
-		local hit, e = B.Is(Env.Player.UserId)
-		if hit then warn("[Blacklist] you are blacklisted from this script" .. (e.reason and (": " .. tostring(e.reason)) or "")); B.Enforce() end
+		local hit, e = B.Enforce()
+		if hit then warn("[Blacklist] you are blacklisted from this script" .. (e.reason and (": " .. tostring(e.reason)) or "")) end
 		return hit
 	end
 
@@ -75405,9 +75633,11 @@ return function(Env)
 	local function post(path, extra)
 		if not Env.Request then return false, "executor has no request()" end
 		if not (Env.IsOwner and Env.IsOwner()) then return false, "owner / co-owner only" end
-		local body = {room = Env.Room, by = Env.Player.Name, byId = Env.Player.UserId}
+		local me = identity()
+		if not (me.trusted and me.userId) then return false, "your account identity could not be verified" end
+		local body = {room = Env.Room, by = me.name, byId = me.userId}
 		for k, v in pairs(extra) do body[k] = v end
-		if body.banDevice or path == "/blacklist" or path:sub(1, 8) == "/device/" then -- permanent device bans (and an OWNER blacklisting a verified moderator) also use the owner secret set on the backend (read from UhBannerConfig.OwnerKey, never stored in this script)
+		if body.banDevice or path == "/blacklist" or path == "/unblacklist" or path:sub(1, 8) == "/device/" then -- permanent device bans (and an OWNER blacklisting a verified moderator) also use the owner secret set on the backend (read from UhBannerConfig.OwnerKey, never stored in this script)
 			local okC, c = pcall(function() return (getgenv and getgenv().UhBannerConfig or {}).OwnerKey end)
 			if okC and type(c) == "string" and c ~= "" then body.key = c end
 		end
@@ -76537,7 +76767,7 @@ end,
 }
 return HatCollideMethods, r15reanim_cleanup
 ]==]},
-{name = "AnimStudio", file = "AnimStudio.a94bb7f4b534.lua", size = 179698, data = [===[
+{name = "AnimStudio", file = "AnimStudio.13421af429ab.lua", size = 180149, data = [===[
 -- AnimStudio: Animation Studio implementation (loaded on demand by Util.UhCache.Facade, unloaded after it has been closed for a while)
 local Players, RunService, HttpService, TweenService, UserInputService, ContextActionService, Util, pcall, Player, UI, Reanimate, AnimLib, AssetGetPathFromFilename, MovementStyles, DanceableDances, AddModules = ...
 return (function()
@@ -78902,6 +79132,7 @@ function stopSession(reason)
 	end
 	S, Drag, PD = nil, nil, nil -- first: the regular moveset / dance loop takes over again on the next frame
 	pcall(function() if U.root then U.root.Visible = false end end) -- the window goes away FIRST: a failing cleanup step below can no longer leave a stuck / frozen editor on screen
+	pcall(Util.HostCover, false) -- and the hosting UI comes straight back
 	pcall(FC.disable) -- Freecam off + camera restored
 	pcall(FC.unlock) -- character controls restored (Back / close / page hidden all land here)
 	pcall(FC.unlockMouse)
@@ -80389,6 +80620,14 @@ local function buildEditor()
 	local ppad = Util.Instance("UIPadding", pill)
 	ppad.PaddingLeft, ppad.PaddingRight = UDim.new(0, 12), UDim.new(0, 12)
 	local pillBtns = {}
+	U.pillScale = Util.Instance("UIScale", pill)
+	function U.fitPill() -- narrow screens: the whole toolbar shrinks instead of running off both edges
+		local W, natural = root.AbsoluteSize.X, pill.AbsoluteSize.X / math.max(U.pillScale.Scale, 0.01)
+		if W <= 0 or natural <= 0 then return end
+		local s = math.min(1, (W - 8) / natural)
+		if math.abs(s - U.pillScale.Scale) > 0.01 then U.pillScale.Scale = s end
+	end
+	pill:GetPropertyChangedSignal("AbsoluteSize"):Connect(U.fitPill)
 	local function pb(text, cb, icon)
 		local b = Util.Instance("TextButton", pill)
 		b.BackgroundTransparency = 1
@@ -80885,6 +81124,7 @@ local function buildEditor()
 		pill.Position = UDim2.new(0.5, 0, 0, py)
 		local fs = math.clamp(math.floor(ph * 0.33), 12, 19)
 		for _, e in pillBtns do e.b.TextSize = e.icon and math.floor(fs * 1.35) or fs end
+		U.fitPill()
 		toast.Size = UDim2.fromOffset(math.min(560, W - 24), 0)
 		toast.Position = UDim2.new(0.5, 0, 0, py + ph + 8)
 		local gs = math.floor(B * 0.42)
@@ -80953,6 +81193,7 @@ local function buildEditor()
 	U.trk:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() if U.built and not U.min then drawTimeline() end end)
 	U.onClose = function()
 		pcall(function() root.Visible = false end)
+		pcall(Util.HostCover, false)
 		pcall(function() local tb = UserInputService:GetFocusedTextBox() if tb and tb:IsDescendantOf(root) then tb:ReleaseFocus() end end)
 		pcall(closePopups)
 		pcall(setPick, false)
@@ -80988,6 +81229,7 @@ function Studio.Enter()
 		end
 		U.gate.Text = "Access: <b>open to everyone</b>\n<font color=\"#FFB84D\"><b>WARNING:</b> " .. U.warn .. "</font>"
 		U.root.Visible = true
+		pcall(Util.HostCover, true) -- the hosting UI (dim, drawer, Easy UI dock) steps aside while the editor is up
 		if U.layout then U.layout() end
 		startSession()
 		say(U.warn)
