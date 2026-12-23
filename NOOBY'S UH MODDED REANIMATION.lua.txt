@@ -14491,7 +14491,7 @@ if r.Parent == box then
 w += 1
 rows[w] = r
 local vis = false
-if f == "" or string.find(keyOf(r), f, 1, true) then
+if (f == "" or string.find(keyOf(r), f, 1, true)) and not (f == "" and gate.hide and gate.hide[r]) then
 m[#m + 1] = r
 vis = #m <= lim
 end
@@ -14606,11 +14606,13 @@ end
 function gate.Build()
 gate.dirty = false
 local order = Util.Fav and Util.Fav.Order
+local opts = gate.opts
+local kind = opts and opts.kind or "dance"
 local favs, rest, total = {}, {}, 0
 for _, rec in store do
-local o = order and order("dance", rec.m.Hash)
+local o = order and order(kind, rec.m.Hash)
 if o then total += 1 end
-if (o or not favOnly) and matches(rec) then
+if (o or not favOnly) and matches(rec) and not (opts and opts.accept and not opts.accept(rec, gate.filter)) then
 if o then
 rec.fav = o
 favs[#favs + 1] = rec
@@ -14621,6 +14623,11 @@ end
 end
 table.sort(favs, function(a, b) return a.fav < b.fav end)
 table.move(rest, 1, #rest, #favs + 1, favs)
+if opts and opts.head then
+local head = opts.head(gate.filter)
+table.move(favs, 1, #favs, #head + 1, head)
+favs = head
+end
 gate.view, gate.total = favs, total
 end
 local function makeRow()
@@ -14650,11 +14657,20 @@ name.Parent.Size = UDim2.new(1, 0, 0, 25)
 desc.Parent.Size = UDim2.new(1, 0, 0, 17)
 local r = {row = row, name = name, desc = desc}
 Util.LinkDestroyI2C(item, item.Activated:Connect(function()
-if r.rec then r.rec.open(page) end
+local rec = r.rec
+if not rec then return end
+if gate.opts and gate.opts.click then gate.opts.click(rec) else rec.open(page) end
 end))
-if Util.Fav and Util.Fav.PoolHeart then
-local ok, heart = pcall(Util.Fav.PoolHeart, "dance", item, function() return r.rec and r.rec.m end)
+local opts = gate.opts
+if Util.Fav and Util.Fav.PoolHeart and not (opts and opts.noHeart) then
+local ok, heart = pcall(Util.Fav.PoolHeart, opts and opts.kind or "dance", item, function() return r.rec and r.rec.m end)
 if ok then r.heart = heart end
+r.fbtn = row:FindFirstChild("FolderButton")
+end
+if opts and opts.head and Util.Folders then
+r.mark = Util.Folders.Icon(row, item)
+r.mark.AnchorPoint = Vector2.new(1, 0)
+r.mark.Position = UDim2.new(1, -10, 0, 10)
 end
 gate.pool[#gate.pool + 1] = r
 end
@@ -14707,12 +14723,20 @@ local r, rec = pool[slot], view[i]
 live[slot] = true
 if r.rec ~= rec then
 r.rec = rec
-r.name.Text = rec.m.Name .. " &gt;"
-r.desc.Text = rec.sub
+local title, info = rec.title, rec.sub
+if gate.opts and gate.opts.text then title, info = gate.opts.text(rec) end
+r.name.Text = (title or rec.m.Name) .. " &gt;"
+r.desc.Text = info
 end
 r.row.LayoutOrder = i
 r.row.Visible = true
-if r.heart then Util.Fav.PaintHeart("dance", r.heart, rec.m.Hash) end
+local isItem = rec.m ~= nil
+if r.heart then
+r.heart.Visible = isItem
+if isItem then Util.Fav.PaintHeart(gate.opts and gate.opts.kind or "dance", r.heart, rec.m.Hash) end
+end
+if r.fbtn then r.fbtn.Visible = isItem end
+if r.mark then r.mark.Visible = rec.folder ~= nil end
 end
 for slot = 1, have do
 if not live[slot] then
@@ -14748,7 +14772,7 @@ function gate.Search(text)
 local f = string.lower(text or "")
 local old = gate.filter
 gate.filter = f
-if not gate.dirty and string.sub(f, 1, #old) == old then
+if not gate.dirty and string.sub(f, 1, #old) == old and not (old == "" and gate.opts and gate.opts.head) then
 -- the query only got longer: narrow the current matches
 local view, w = gate.view, 0
 for i = 1, #view do
@@ -25919,10 +25943,15 @@ local _, _, angle = transform:ToEulerAngles(_zyx)
 motor.DesiredAngle = angle
 motor:SetDesiredAngle(angle)
 local axis, ang = transform:ToAxisAngle()
+local full = false
 if _shp then
-_pc(_shp, motor, "ReplicateCurrentOffset6D", transform.Position)
-_pc(_shp, motor, "ReplicateCurrentAngle6D", axis * ang)
+local okOffset = _pc(_shp, motor, "ReplicateCurrentOffset6D", transform.Position)
+local okAngle = _pc(_shp, motor, "ReplicateCurrentAngle6D", axis * ang)
+full = okOffset and okAngle
 end
+-- Limb Preview: only set while a preview is on. Without the hidden properties just DesiredAngle gets out
+local sent = Util.SentMotor6D
+if sent then sent[motor] = full and transform or CFrame.Angles(0, 0, angle) end
 end
 Util.SetMotor6DOffset = function(motor, offset)
 Util.SetMotor6DTransform(motor, motor.C0:Inverse() * offset * motor.C1)
@@ -26145,7 +26174,7 @@ end
 Util.Fling.GlueAvailable = function(ignoreswitch)
 if not ignoreswitch and not Reanimate.UsePhysicsRepRootPart then return false end
 if Util.Fling.GlueState == nil then
-Util.Fling.GlueState = type(sethiddenproperty) == "function"
+Util.Fling.GlueState = true
 end
 return Util.Fling.GlueState
 end
@@ -26166,6 +26195,119 @@ Util.Fling.UseGlue = function(ref)
 if not Util.Fling.ModeGlue(ref) then return false end
 return Util.Fling.GlueAvailable(Util.Fling.GlueIgnoresSwitch)
 end
+-- Physical glue: a fling part is held on the target part by an AlignPosition constraint (two attachments, rigid, no reaction force on the target), created once per attachment. The offset of the part
+-- relative to the target is captured at that moment and kept by the constraint. A Weld is NOT used: a client-made joint to a part we do not own merges both into one assembly the server never agrees to,
+-- and our velocities stop replicating. AlignPosition leaves the assemblies separate, so our part stays client-simulated and keeps colliding with the target. Orientation is left free so the spin still works.
+-- A client-made constraint never replicates, so PhysicsRepRootRef (replication root) is set to the same target part once per attachment, re-asserted every RepRefresh seconds and cleared on release.
+-- While the part is within WeldDrift studs of its held position the pose writers (ApplyRoot, SetUACFrameNetless, the plugin Weld) skip their CFrame writes; if it drifts further they fall back to the old
+-- CFrame lock for that frame. Released when the fling is popped or the queue runs dry, the target part leaves the workspace (removed or respawned), either part is destroyed, our character is removed,
+-- or nothing refreshed the attachment for WeldGrace seconds.
+Util.Fling.WeldGrace = 0.15
+Util.Fling.WeldMaxOffset = 64
+Util.Fling.WeldDrift = 3
+Util.Fling.RepRefresh = 0.5
+Util.Fling.Joints = {}
+Util.Fling.JointAlive = function(part, rec)
+local con, ref = rec.Con, rec.Ref
+return con.Parent == part and con.Attachment0 == rec.A0 and con.Attachment1 == rec.A1 and rec.A0.Parent == part and rec.A1.Parent == ref and part:IsDescendantOf(workspace) and ref:IsDescendantOf(workspace)
+end
+Util.Fling.Detach = function(part)
+local rec = Util.Fling.Joints[part]
+if not rec then return end
+Util.Fling.Joints[part] = nil
+pcall(rec.Con.Destroy, rec.Con)
+pcall(rec.A0.Destroy, rec.A0)
+pcall(rec.A1.Destroy, rec.A1)
+if rec.Rep and part.Parent then pcall(sethiddenproperty, part, "PhysicsRepRootRef", nil) end
+end
+Util.Fling.DetachAll = function()
+for part in pairs(Util.Fling.Joints) do Util.Fling.Detach(part) end
+end
+Util.Fling.Pop = function(queue)
+Util.Fling.DetachAll()
+return table.remove(queue, 1)
+end
+-- true while part is held by a live constraint to the part the fling record (ft, optional) currently resolves to, and is still within WeldDrift of its held position
+Util.Fling.Welded = function(part, ft)
+local rec = Util.Fling.Joints[part]
+if not rec or not Util.Fling.JointAlive(part, rec) then return false end
+if ft ~= nil and rec.Ref ~= Util.Fling.GlueRef(ft.Target) then return false end
+return (part.Position - rec.Ref.CFrame:PointToWorldSpace(rec.Offset.Position)).Magnitude <= Util.Fling.WeldDrift
+end
+Util.Fling.JointWatch = function()
+if Util.Fling.JointConn then return end
+Util.Fling.JointConn = game:GetService("RunService").Heartbeat:Connect(function()
+local joints = Util.Fling.Joints
+if next(joints) == nil then
+Util.Fling.JointConn:Disconnect()
+Util.Fling.JointConn = nil
+return
+end
+local now = os.clock()
+for part, rec in pairs(joints) do
+if now - rec.Seen > Util.Fling.WeldGrace or not Util.Fling.JointAlive(part, rec) then
+Util.Fling.Detach(part)
+end
+end
+end)
+end
+-- part: our fling part. ref: the target part (nil or invalid = release). offset: optional CFrame of part relative to ref (default: the pose the part has when the constraint is made).
+-- Safe to call every frame: while the same live constraint exists it only refreshes the timestamp. Returns true while part is attached.
+Util.Fling.SetGlue = function(part, ref, offset)
+local rec = Util.Fling.Joints[part]
+if typeof(ref) ~= "Instance" or not ref:IsA("BasePart") then
+if rec then Util.Fling.Detach(part) end
+return false
+end
+if rec and rec.Ref == ref and Util.Fling.JointAlive(part, rec) then
+local now = os.clock()
+rec.Seen = now
+if rec.Rep and now - rec.RepAt > Util.Fling.RepRefresh then
+rec.RepAt = now
+pcall(sethiddenproperty, part, "PhysicsRepRootRef", ref)
+end
+return true
+end
+if rec then Util.Fling.Detach(part) end
+if typeof(part) ~= "Instance" or not part:IsA("BasePart") or part == ref or not part:IsDescendantOf(workspace) or not ref:IsDescendantOf(workspace) then return false end
+local rel = offset
+if typeof(rel) ~= "CFrame" then rel = ref.CFrame:ToObjectSpace(part.CFrame) end
+local rp = rel.Position
+if rp.X ~= rp.X or rp.Y ~= rp.Y or rp.Z ~= rp.Z or rp.Magnitude > Util.Fling.WeldMaxOffset then rel = CFrame.identity end
+local a0, a1, con
+local ok = pcall(function()
+a0 = Instance.new("Attachment")
+a0.Name = "UhhhhhhFlingGlue"
+a1 = Instance.new("Attachment")
+a1.Name = "UhhhhhhFlingGlue"
+a1.CFrame = rel
+a0.Parent = part
+a1.Parent = ref
+con = Instance.new("AlignPosition")
+con.Name = "UhhhhhhFlingGlue"
+con.Mode = Enum.PositionAlignmentMode.TwoAttachment
+con.Attachment0 = a0
+con.Attachment1 = a1
+con.RigidityEnabled = true
+con.ReactionForceEnabled = false
+con.Parent = part
+end)
+if con then pcall(function() con.ApplyAtCenterOfMass = true end) end
+if not ok or not con or con.Parent ~= part then
+if con then pcall(con.Destroy, con) end
+if a0 then pcall(a0.Destroy, a0) end
+if a1 then pcall(a1.Destroy, a1) end
+return false
+end
+local now = os.clock()
+local rep = type(sethiddenproperty) == "function" and pcall(sethiddenproperty, part, "PhysicsRepRootRef", ref) or false
+Util.Fling.Joints[part] = {Con = con, A0 = a0, A1 = a1, Ref = ref, Offset = rel, Seen = now, Rep = rep, RepAt = now}
+Util.Fling.JointWatch()
+return true
+end
+if not Util.Fling.RespawnConn then
+Util.Fling.RespawnConn = Player.CharacterRemoving:Connect(function() Util.Fling.DetachAll() end)
+end
 Util.Fling.ReportStart = function(ft)
 if not Util.Fling.Debug then return end
 task.spawn(function()
@@ -26183,7 +26325,7 @@ end)
 end
 Util.Fling.Step = function(queue, t, defaultduration)
 local ft = queue[1]
-if not ft then return nil, CFrame.identity, false end
+if not ft then Util.Fling.DetachAll() return nil, CFrame.identity, false end
 local isinstance = typeof(ft.Target) == "Instance"
 local part = Util.Fling.GetPart(ft.Target)
 if not ft.Time then
@@ -26225,7 +26367,7 @@ ft.Time = t + dur
 Util.Fling.ReportStart(ft)
 elseif t > ft.Time or (ft.Mode == 8 and t >= ft.Time) then
 ft.InstantDone = true
-table.remove(queue, 1)
+Util.Fling.Pop(queue)
 return nil, CFrame.identity, false
 end
 if ft.Mode == 3 and isinstance then
@@ -26243,37 +26385,37 @@ if ft.Mode == 3 and isinstance then
 			ft.Target, part, ft.NoobyLost = nc, np, nil
 		else
 			ft.NoobyLost = ft.NoobyLost or t
-			if t - ft.NoobyLost > 3 then table.remove(queue, 1) end
+			if t - ft.NoobyLost > 3 then Util.Fling.Pop(queue) end
 			return nil, CFrame.identity, false
 		end
 	end
 end
 if isinstance then
 if not part or not part:IsDescendantOf(workspace) then
-table.remove(queue, 1)
+Util.Fling.Pop(queue)
 return nil, CFrame.identity, false
 end
 local p = part.Position
 if p.X ~= p.X or p.Y ~= p.Y or p.Z ~= p.Z then
-table.remove(queue, 1)
+Util.Fling.Pop(queue)
 return nil, CFrame.identity, true
 end
 if ft.Mode == 3 and not Util.Fling.TargetAlive(ft.Target) then
-table.remove(queue, 1)
+Util.Fling.Pop(queue)
 return nil, CFrame.identity, true
 end
 if ft.Mode == 12 and not Util.Fling.TargetAlive(ft.Target) then
-table.remove(queue, 1)
+Util.Fling.Pop(queue)
 return nil, CFrame.identity, true
 end
 if ft.Mode == 13 and not Util.Fling.TargetAlive(ft.Target) then
-table.remove(queue, 1)
+Util.Fling.Pop(queue)
 return nil, CFrame.identity, true
 end
 if (ft.Mode == 12 or ft.Mode == 13) and ft.StartPos and t - ft.Start > 0.15 then
 local dy = p.Y - ft.StartPos.Y
 if (ft.Mode == 13 and dy > Util.Fling.SkyDoneHeight) or (ft.Mode == 12 and -dy > Util.Fling.VoidDoneDepth) then
-table.remove(queue, 1)
+Util.Fling.Pop(queue)
 return nil, CFrame.identity, true
 end
 end
@@ -26281,7 +26423,7 @@ if ft.Mode == 3 and t - ft.Start < Util.Fling.NoobyMaxTime then
 ft.Time = math.max(ft.Time, t + 1)
 end
 if (ft.Mode == 5 or ft.Mode == 1) and ft.StartPos and t - ft.Start > 0.15 and (p - ft.StartPos).Magnitude > 150 then
-table.remove(queue, 1)
+Util.Fling.Pop(queue)
 return nil, CFrame.identity, true
 end
 end
@@ -26366,7 +26508,7 @@ else
 flingcf, flinged = Util.PredictionFling(ft.Target, ft)
 end
 if flinged then
-table.remove(queue, 1)
+Util.Fling.Pop(queue)
 return nil, CFrame.identity, true
 end
 return ft, flingcf, false
@@ -26555,11 +26697,12 @@ end
 end
 end
 Util.Fling.ApplyRoot = function(RootPart, ft, flingcf)
+local welded = Util.Fling.Welded(RootPart, ft)
 local mode = ft.Mode or 1
 local t = os.clock()
 local jitter = Vector3.new(0, 0, math.random(0, 1) * 0.005)
 if mode == 2 then
-RootPart.CFrame = CFrame.new(flingcf.Position + jitter) * CFrame.Angles(0, t * 10, 0)
+if not welded then RootPart.CFrame = CFrame.new(flingcf.Position + jitter) * CFrame.Angles(0, t * 10, 0) end
 RootPart.Velocity = Vector3.new(math.sin(t * 25) * 26, -4, math.cos(t * 25) * 26)
 RootPart.RotVelocity = Vector3.new(0, 30, 0)
 elseif mode == 3 and typeof(ft.Target) == "Instance" then
@@ -26579,7 +26722,7 @@ local kf = (math.floor(t * 480 * 1.618034) % 2 == 0) and 1 or -1
 local kg = (math.floor(t * 480 * 1.414214) % 2 == 0) and 1 or -1
 local klin = Vector3.new(kv * 0.1 * kf, kv * nf, kv * 0.1 * kg)
 local kang = Vector3.new(-kv * kg, kv * kf, kv * nf)
-RootPart.CFrame = liveCF * CFrame.new(jitter) * CFrame.Angles(t * 31, t * 47, 0)
+if not welded then RootPart.CFrame = liveCF * CFrame.new(jitter) * CFrame.Angles(t * 31, t * 47, 0) end
 RootPart.Velocity, RootPart.RotVelocity = klin, kang
 pcall(function()
 RootPart.AssemblyLinearVelocity, RootPart.AssemblyAngularVelocity = klin, kang
@@ -26590,7 +26733,7 @@ for _, bp in ourCharN:GetChildren() do
 if bp:IsA("BasePart") and bp ~= RootPart then
 local bpCF = Util.Fling.GetClipCFrame(ft.Target, bp.Name, liveCF)
 pcall(function()
-bp.CFrame = bpCF
+if not welded then bp.CFrame = bpCF end
 bp.Velocity, bp.RotVelocity = klin, kang
 bp.AssemblyLinearVelocity, bp.AssemblyAngularVelocity = klin, kang
 end)
@@ -26598,7 +26741,7 @@ end
 end
 end
 elseif mode == 4 then
-RootPart.CFrame = flingcf + jitter
+if not welded then RootPart.CFrame = flingcf + jitter end
 RootPart.Velocity = Vector3.new(9e7, 9e8, 9e7)
 RootPart.RotVelocity = Vector3.new(9e8, 9e8, 9e8)
 elseif mode == 5 then
@@ -26609,11 +26752,11 @@ math.sin(t * 90) * 1.6,
 math.cos(t * 70) * 2,
 math.sin(t * 110) * 1.6
 )
-RootPart.CFrame = flingcf * CFrame.Angles(t * 53, t * 71, t * 37) + sweep + jitter
+if not welded then RootPart.CFrame = flingcf * CFrame.Angles(t * 53, t * 71, t * 37) + sweep + jitter end
 RootPart.Velocity = Vector3.new(flip * 9e8, flip * 9e8, -flip * 9e8)
 RootPart.RotVelocity = Vector3.new(9e8, -9e8 * flip, 9e8)
 elseif mode == 6 then
-RootPart.CFrame = flingcf + jitter
+if not welded then RootPart.CFrame = flingcf + jitter end
 RootPart.Velocity = Vector3.new(9e7, 9e8, 9e7)
 RootPart.RotVelocity = Vector3.new(9e8, 9e8, 9e8)
 elseif mode == 8 then
@@ -26652,7 +26795,7 @@ end
 ft.InstantN = n
 for i = 1, n do
 local p = ps[i]
-p.CFrame = ilcf
+if not welded then p.CFrame = ilcf end
 p.AssemblyLinearVelocity = ilin
 p.AssemblyAngularVelocity = iang
 end
@@ -26663,7 +26806,7 @@ elseif mode == 10 then
 -- PRoot fling: root is rigidly locked (welded) to the target's HumanoidRootPart every frame, with huge alternating linear + angular power; Step ends it after exactly PRootDuration and the reanimator then puts the root back at its normal position
 local pw = Util.Fling.PRootPower
 local fl = (math.floor(t * 120) % 2 == 0) and 1 or -1
-RootPart.CFrame = flingcf + jitter
+if not welded then RootPart.CFrame = flingcf + jitter end
 RootPart.Velocity = Vector3.new(pw * fl, pw * fl, -pw * fl)
 RootPart.RotVelocity = Vector3.new(pw, -pw * fl, pw)
 pcall(function()
@@ -26693,7 +26836,7 @@ local kf = (math.floor(t * 480) % 2 == 0) and 1 or -1
 local kg = (math.floor(t * 480 * 1.618034) % 2 == 0) and 1 or -1
 local klin = Vector3.new( kv * 0.1 * kf, -kv, -kv * 0.1 * kg)
 local kang = Vector3.new(-kv * kg,  kv * kf,  kv)
-RootPart.CFrame = liveCF -- zero offset: locked directly onto their live HumanoidRootPart
+if not welded then RootPart.CFrame = liveCF end -- zero offset: locked directly onto their live HumanoidRootPart
 RootPart.Velocity    = klin
 RootPart.RotVelocity = kang
 pcall(function()
@@ -26706,7 +26849,7 @@ for _, bp in ourCharK:GetChildren() do
 if bp:IsA("BasePart") and bp ~= RootPart then
 local bpClipCF = Util.Fling.GetClipCFrame(ft.Target, bp.Name, liveCF)
 pcall(function()
-bp.CFrame                  = bpClipCF
+if not welded then bp.CFrame                  = bpClipCF end
 bp.Velocity                = klin
 bp.RotVelocity             = kang
 bp.AssemblyLinearVelocity  = klin
@@ -26733,7 +26876,7 @@ end
 local bm = base.Position.Magnitude
 if bm ~= bm or bm > 1e6 then base = flingcf end
 local sweep = Vector3.new(math.sin(t * 90) * 0.6, math.cos(t * 70) * 0.6, math.sin(t * 110) * 0.6)
-RootPart.CFrame = base * CFrame.new(sweep) * CFrame.Angles(0, (t * 40) % (math.pi * 2), 0) + jitter
+if not welded then RootPart.CFrame = base * CFrame.new(sweep) * CFrame.Angles(0, (t * 40) % (math.pi * 2), 0) + jitter end
 local pw = tonumber(Util.Fling.DefaultPower)
 if not pw or pw ~= pw or pw <= 0 then pw = 9e8 end
 if pw > 3e38 then pw = 3e38 end
@@ -26752,7 +26895,7 @@ for _, bpart in ourCharD:GetChildren() do
 if bpart:IsA("BasePart") and bpart ~= RootPart then
 local bpcf = Util.Fling.GetClipCFrame(ft.Target, bpart.Name, base)
 pcall(function()
-bpart.CFrame = bpcf
+if not welded then bpart.CFrame = bpcf end
 bpart.Velocity, bpart.RotVelocity = dlin, dang
 bpart.AssemblyLinearVelocity, bpart.AssemblyAngularVelocity = dlin, dang
 end)
@@ -26761,7 +26904,7 @@ end
 end
 else
 local df = (math.floor(t * 120) % 2 == 0) and 1 or -1
-RootPart.CFrame = flingcf + jitter
+if not welded then RootPart.CFrame = flingcf + jitter end
 RootPart.Velocity, RootPart.RotVelocity = Vector3.new(0, -16384 * df, 0), Vector3.new(16384, 16384 * df, 16384)
 end
 end
@@ -28806,6 +28949,279 @@ do
 		return k
 	end
 end
+-- ===== Limb Preview ("Show me how I look!"): client-only live copy of the replicated real character, shared by every LimbReanimator method =====
+LimbReanimator.Preview = (function()
+	local P = {Mode = 0} -- 0 Off, 1 Clone, 2 Normal
+	do
+		local m = tonumber(SaveData.Reanimator.LimbPreview)
+		if m == 1 or m == 2 then P.Mode = m end
+	end
+	local BIND = "UhLimbPreview"
+	local KEEP = {"DataModelMesh", "Decal", "SurfaceAppearance", "Attachment", "BaseWrap", "FaceControls", "ParticleEmitter"}
+	local LOOKS = {"Clothing", "ShirtGraphic", "BodyColors", "CharacterMesh"}
+	local INERT = {
+		{"EvaluateStateMachine", false}, {"BreakJointsOnDeath", false}, {"RequiresNeck", false},
+		{"DisplayDistanceType", Enum.HumanoidDisplayDistanceType.None}, {"HealthDisplayType", Enum.HumanoidHealthDisplayType.AlwaysOff},
+	}
+	local model, items, link, character, fake, conns, sent, headGhost, offset
+	local memo, outParts, outCFs, hidden, hideList = {}, {}, {}, {}, {}
+	local bound, dirty, builtAt, hideAt, lastWarn = false, false, 0, 0, 0
+
+	local function isAny(o, classes)
+		for _, c in classes do
+			if o:IsA(c) then return true end
+		end
+		return false
+	end
+
+	local function cloneLocal(o)
+		local was = o.Archivable
+		o.Archivable = true -- local flag, restored at once
+		local ok, c = pcall(o.Clone, o)
+		o.Archivable = was
+		return ok and c or nil
+	end
+
+	local function unhide()
+		if bound then
+			bound = false
+			pcall(RunService.UnbindFromRenderStep, RunService, BIND)
+		end
+		for p in hidden do p.LocalTransparencyModifier = 0 end
+		table.clear(hidden)
+		table.clear(hideList)
+		hideAt = 0
+	end
+
+	local function destroy()
+		unhide()
+		if conns then
+			for _, c in conns do c:Disconnect() end
+		end
+		if model then model:Destroy() end
+		model, items, link, character, fake, conns, headGhost = nil, nil, nil, nil, nil, nil, nil
+		table.clear(memo)
+		table.clear(outParts)
+		table.clear(outCFs)
+	end
+
+	function P.Clear()
+		destroy()
+		sent, offset = nil, nil
+		Util.SentMotor6D = nil
+	end
+
+	function P.SetMode(mode)
+		P.Clear()
+		P.Mode = mode
+		SaveData.Reanimator.LimbPreview = mode
+	end
+
+	local function build(char, rc)
+		destroy()
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		local root = char:FindFirstChild("HumanoidRootPart")
+		if not (hum and root) then return end
+		character, fake, dirty, builtAt = char, rc, false, os.clock()
+		if not sent then
+			sent = setmetatable({}, {__mode = "k"})
+			Util.SentMotor6D = sent
+		end
+		model, items, link = Instance.new("Model"), {}, {}
+		model.Name = "UhLimbPreview"
+		-- an inert Humanoid is what makes classic clothing render
+		local ghostHum = Instance.new("Humanoid")
+		ghostHum.RigType = hum.RigType
+		for _, kv in INERT do pcall(function() ghostHum[kv[1]] = kv[2] end) end
+		ghostHum.Parent = model
+
+		local real, holders = {}, {}
+		for _, d in char:GetDescendants() do
+			if not d:IsA("BasePart") then continue end
+			real[d] = true
+			if d == root then continue end
+			local g = cloneLocal(d)
+			if not g then continue end
+			for _, o in g:GetDescendants() do
+				if not isAny(o, KEEP) then o:Destroy() end
+			end
+			g.Anchored = true
+			g.CanCollide, g.CanTouch, g.CanQuery, g.Massless = false, false, false, true
+			g.LocalTransparencyModifier = 0
+			local parent, holder = model, d.Parent
+			if holder ~= char then
+				parent = holders[holder]
+				if not parent then
+					parent = Instance.new(holder:IsA("Accessory") and "Accessory" or "Model")
+					parent.Name = holder.Name
+					parent.Parent = model
+					holders[holder] = parent
+				end
+			end
+			g.Parent = parent
+			table.insert(items, {Src = d, Ghost = g})
+		end
+		for _, d in char:GetChildren() do
+			if isAny(d, LOOKS) then
+				local c = cloneLocal(d)
+				if c then c.Parent = model end
+			end
+		end
+
+		-- who carries whom: rigid joints walked out from the root, motors override
+		local seen, queue, i = {[root] = true}, {root}, 1
+		while queue[i] do
+			local p = queue[i]
+			i += 1
+			for _, j in p:GetJoints() do
+				local a, b
+				if j:IsA("JointInstance") or j:IsA("WeldConstraint") then
+					a, b = j.Part0, j.Part1
+				elseif j:IsA("RigidConstraint") then
+					local a0, a1 = j.Attachment0, j.Attachment1
+					a, b = a0 and a0.Parent, a1 and a1.Parent
+				end
+				local o = a == p and b or a
+				if o and real[o] and not seen[o] then
+					seen[o] = true
+					link[o] = {Host = p, Joint = j, Motor = j:IsA("Motor6D")}
+					table.insert(queue, o)
+				end
+			end
+		end
+		for _, d in char:GetDescendants() do
+			if d:IsA("Motor6D") and d.Part0 and d.Part1 and real[d.Part0] and real[d.Part1] then
+				link[d.Part1] = {Host = d.Part0, Joint = d, Motor = true}
+			end
+		end
+		for _, it in items do
+			local l = link[it.Src]
+			it.Head = it.Src.Name == "Head" or (l ~= nil and l.Host.Name == "Head")
+			if it.Src.Name == "Head" and it.Src.Parent == char then headGhost = it.Ghost end
+		end
+
+		local function changed(d)
+			if d:IsA("BasePart") or d:IsA("Motor6D") or d:IsA("Weld") or d:IsA("WeldConstraint") or isAny(d, LOOKS) then
+				dirty = true
+			end
+		end
+		conns = {
+			char.DescendantAdded:Connect(changed),
+			char.DescendantRemoving:Connect(changed),
+			rc.Destroying:Connect(P.Clear),
+			model.DescendantAdded:Connect(function(d) -- no auto-welds inside the copy
+				if d:IsA("JointInstance") then task.defer(d.Destroy, d) end
+			end),
+		}
+		model.Parent = workspace.CurrentCamera
+	end
+
+	-- where OTHER clients have this part: joined by a driven motor = the sent Transform; its own assembly = the physical CFrame
+	local function world(p)
+		local w = memo[p]
+		if w then return w end
+		local own = p.CFrame
+		memo[p] = own -- also breaks a joint cycle
+		local l = link[p]
+		if not l then return own end
+		local host, j = l.Host, l.Joint
+		if not (host.Parent and j.Parent) or p.AssemblyRootPart ~= host.AssemblyRootPart then return own end
+		local t = l.Motor and j.Enabled and sent[j]
+		if not t then
+			w = world(host) * host.CFrame:ToObjectSpace(own)
+		elseif j.Part1 == p then
+			w = world(host) * j.C0 * t * j.C1:Inverse()
+		else
+			w = world(host) * j.C1 * t:Inverse() * j.C0:Inverse()
+		end
+		memo[p] = w
+		return w
+	end
+
+	-- Normal mode: after the camera scripts, hide the fake and real rigs locally so only the copy is seen there
+	local function hideStep()
+		if not items then return end
+		local now = os.clock()
+		if now - hideAt > 0.5 then
+			hideAt = now
+			table.clear(hideList)
+			local function add(m)
+				for _, d in m:GetDescendants() do
+					if d:IsA("BasePart") then table.insert(hideList, d) end
+				end
+			end
+			if fake then add(fake) end
+			local skin = workspace:FindFirstChild("RCDLook")
+			if skin then add(skin) end
+			for _, it in items do table.insert(hideList, it.Src) end
+		end
+		for _, p in hideList do
+			hidden[p] = true
+			if p.LocalTransparencyModifier ~= 1 then p.LocalTransparencyModifier = 1 end
+		end
+		-- first person: keep the copy's head out of the camera
+		local cam = workspace.CurrentCamera
+		local near = headGhost ~= nil and cam ~= nil and (cam.CFrame.Position - headGhost.Position).Magnitude < 1.5
+		for _, it in items do
+			if it.Head then it.Ghost.LocalTransparencyModifier = near and 1 or 0 end
+		end
+	end
+
+	local function step()
+		local char, rc = Player.Character, Reanimate.Character
+		if not (char and rc and char ~= rc) then
+			destroy()
+			return
+		end
+		if not model or char ~= character or rc ~= fake or model.Parent ~= workspace.CurrentCamera or (dirty and os.clock() - builtAt > 0.5) then
+			build(char, rc)
+			if not model then return end
+		end
+		local shift = Vector3.zero
+		if P.Mode == 1 then
+			if not offset then -- fixed for the session, so turning never swings the copy around
+				local root = rc:FindFirstChild("HumanoidRootPart")
+				if not root then return end
+				local r = root.CFrame.RightVector * Vector3.new(1, 0, 1)
+				offset = (r.Magnitude > 0.1 and r.Unit or Vector3.xAxis) * 6 * rc:GetScale()
+			end
+			shift = offset
+		end
+		table.clear(memo)
+		table.clear(outParts)
+		table.clear(outCFs)
+		local n = 0
+		for _, it in items do
+			local src, g = it.Src, it.Ghost
+			if not (src.Parent and g.Parent) then continue end
+			local w = world(src)
+			local pos = w.Position
+			if pos.X == pos.X and pos.Magnitude < 1e7 then
+				n += 1
+				outParts[n], outCFs[n] = g, w + shift
+			end
+			if g.Transparency ~= src.Transparency then g.Transparency = src.Transparency end
+			if g.CanCollide then g.CanCollide = false end
+		end
+		if n > 0 then workspace:BulkMoveTo(outParts, outCFs, Enum.BulkMoveMode.FireCFrameChanged) end
+		if P.Mode == 2 and not bound then
+			bound = true
+			RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value, hideStep)
+		end
+	end
+
+	-- once per frame, from the limb loop right after the Heartbeat UpdateTransforms
+	function P.Step()
+		if P.Mode == 0 then return end
+		local ok, err = pcall(step)
+		if not ok and os.clock() - lastWarn > 10 then
+			lastWarn = os.clock()
+			warn("[Limb Preview] " .. tostring(err))
+		end
+	end
+
+	return P
+end)()
 function LimbReanimator.Config(parent, hiderKey)
 UI.CreateText(parent, "as mentioned in the README, this only works for SOME games,\nbecause 'modern' games create the Animator automatically which breaks limb reanimation", 10, Enum.TextXAlignment.Center)
 local modenames = LimbReanimator.GetModeNames()
@@ -28843,7 +29259,11 @@ dinit.Changed:Connect(function(val)
 LimbReanimator.InitMode = val - 1
 SaveData.Reanimator.LimbInitMode = val - 1
 end)
-UI.CreateSwitch(parent, "Show me how I look!", LimbReanimator.ReplicateFPS10).Changed:Connect(function(val)
+UI.CreateDropdown(parent, "Show me how I look!", {"Off", "Clone", "Normal"}, LimbReanimator.Preview.Mode + 1).Changed:Connect(function(val)
+LimbReanimator.Preview.SetMode(val - 1)
+end)
+UI.CreateText(parent, "Clone: live copy beside you. Normal: live copy in place of your fake character. Off closes it. Only you see it.", 10, Enum.TextXAlignment.Center)
+UI.CreateSwitch(parent, "Replicate at 10 FPS", LimbReanimator.ReplicateFPS10).Changed:Connect(function(val)
 LimbReanimator.ReplicateFPS10 = val
 SaveData.Reanimator.LimbReplicateFPS10 = val
 end)
@@ -30670,6 +31090,7 @@ RunService.PreAnimation:Wait()
 Camera.CFrame = camcfr
 end)
 lastspawn = os.clock()
+LimbReanimator.Preview.Clear()
 table.clear(BaseParts)
 table.clear(UnknownMotor6Ds)
 if LimbReanimator.IJRun then LimbReanimator.IJRun.Respawn() end
@@ -30750,8 +31171,9 @@ if not lo.Ready then return end
 end
 if flingtarget or not RootPart:IsGrounded() then
 if flingtarget then
-Util.Fling.ApplyRoot(LimbReanimator.RCDMode and LimbReanimator.RCDContactPart(RootPart) or RootPart, flingtarget, flingcf) -- RCD Reanimator: the REAL Torso is the contact part (HRP fallback)
-pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.ModeGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
+local gpart = LimbReanimator.RCDMode and LimbReanimator.RCDContactPart(RootPart) or RootPart -- RCD Reanimator: the REAL Torso is the contact part (HRP fallback)
+Util.Fling.ApplyRoot(gpart, flingtarget, flingcf)
+Util.Fling.SetGlue(gpart, Util.Fling.ModeGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
 LOPT.refDirty = true
 else
 RootPart.CFrame = rootcf + Vector3.new(0, 0, math.random(0, 1) * 0.005)
@@ -31056,6 +31478,7 @@ flingtarget, flingcf = nil, CFrame.identity
 end
 end
 UpdateTransforms(ReanimCharacter, RootPart, rootcf, rootvel, flingtarget, flingcf, tcf)
+LimbReanimator.Preview.Step()
 held = tcf ~= nil and flingtarget == nil and not VelInterp
 if flingtarget then
 if Humanoid then Util.Fling.ApplyHumanoid(Humanoid, flingtarget, lastspawn) end
@@ -31103,6 +31526,7 @@ end
 table.clear(LimbReanimator.FlingTargets)
 table.clear(LimbReanimator._TempNotFling)
 CharConn:Disconnect()
+LimbReanimator.Preview.Clear()
 if LimbDescConn then LimbDescConn:Disconnect() LimbDescConn = nil end
 if LimbReanimator.IJRun then
 LimbReanimator.IJRun.Release()
@@ -34039,13 +34463,15 @@ SaveData.Reanimator.HatsStuckTimeout = math.clamp(tonumber(SaveData.Reanimator.H
 SaveData.Reanimator.HatsToolAnim = SaveData.Reanimator.HatsToolAnim or 0
 HatReanimator.HatCollide = SaveData.Reanimator.HatsCollide
 HatReanimator.HatCollideMethod = SaveData.Reanimator.HatsCollideMethod
-HatReanimator.RespawnPosOverride = nil -- Be someone's effect: respawntp (0-4) used INSTEAD of RespawnPosition by the session it starts; temporary, never saved
+HatReanimator.RespawnPosOverride = nil -- Be someone's effect: respawntp (0-6) used INSTEAD of RespawnPosition by the session it starts; temporary, never saved
 HatReanimator.RespawnPositionNames = {
 "The Void",
 "Behind ReanimCharacter",
 "Randomtp near",
 "At spawn",
 "Under ReanimCharacter (Keep Streamed)",
+"Sky",
+"On top of ReanimCharacter",
 }
 HatReanimator.TorsoOverride = nil -- Be someone's effect: Torso Offset (0-10) used INSTEAD of HatCollideMethod by the session it starts; temporary, never saved
 HatReanimator.TorsoOffsetNames = {
@@ -36402,7 +36828,7 @@ else
 claimtime = timing
 handle.AssemblyLinearVelocity = Vector3.new(0, netless * 2, 0)
 end
-handle.CFrame = newcf
+if not Util.Fling.Welded(handle) then handle.CFrame = newcf end
 if spin then
 handle.AssemblyAngularVelocity = Vector3.new(16384, 16384, 16384)
 else
@@ -36749,6 +37175,9 @@ end
 if respawnTp == 4 then
 RootPosition = root.Position + Vector3.new(0, -16, 0)
 end
+if respawnTp == 6 then
+RootPosition = root.Position + Vector3.new(0, ReanimCharacter:GetExtentsSize().Y, 0)
+end
 end
 end
 if respawnTp == 3 then
@@ -36756,6 +37185,12 @@ RootPosition = RootPart.Position
 end
 if respawnTp == 4 and not (ReanimCharacter and ReanimCharacter:FindFirstChild("HumanoidRootPart")) then
 RootPosition = RootPart.Position
+end
+if respawnTp == 6 and not (ReanimCharacter and ReanimCharacter:FindFirstChild("HumanoidRootPart")) then
+RootPosition = RootPart.Position
+end
+if respawnTp == 5 then
+RootPosition = RootPart.Position + Vector3.new(0, 500, 0)
 end
 end
 if hatcols then
@@ -36786,7 +37221,7 @@ flingtarget, flingcf = Util.Fling.Step(HatReanimator.FlingTargets, t, Util.Fling
 end
 if flingtarget then
 Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
-pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
+Util.Fling.SetGlue(RootPart, Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
 HatReanimator.PDRequest(Humanoid, Enum.HumanoidStateType.Freefall)
 elseif #HatReanimator.FlingTargets == 0 then
 break
@@ -37306,7 +37741,7 @@ end
 if biggesthat then
 blacklist[biggesthat] = true
 SetUACFrameNetless(biggest, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, biggest, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(biggest, Util.Fling.UseGlue() and flingpart or nil)
 end
 end
 if HatReanimator.FlingMethod == 2 then
@@ -37325,7 +37760,7 @@ local handle = hat:FindFirstChild("Handle")
 if handle and handle:IsA("BasePart") then
 blacklist[hat] = true
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and flingpart or nil)
 end
 end
 end
@@ -37334,7 +37769,7 @@ if HatReanimator.FlingMethod == 3 then
 for handle, cf in handlethese do
 blacklist[handle] = true
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and flingpart or nil)
 end
 end
 if HatReanimator.FlingMethod >= 4 then
@@ -37353,7 +37788,7 @@ if typeof(handle) ~= "Instance" or not handle:IsA("BasePart") then return end
 blacklist[handle] = true
 if handle.Parent then blacklist[handle.Parent] = true end
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and flingpart or nil)
 end,
 Weld = function(handle)
 if typeof(handle) ~= "Instance" or not handle:IsA("BasePart") then return end
@@ -37361,8 +37796,8 @@ blacklist[handle] = true
 if handle.Parent then blacklist[handle.Parent] = true end
 local targetpart = flingpart or Util.Fling.GetPart(flingtarget.Target)
 if not targetpart or not targetpart:IsDescendantOf(workspace) then return end
-handle.CFrame = targetpart.CFrame -- zero-offset, re-fetched live every call: a lock onto them, not a chase toward flingcf
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and targetpart or nil)
+if not Util.Fling.Welded(handle) then handle.CFrame = targetpart.CFrame end -- zero-offset, re-fetched live every call: a lock onto them, not a chase toward flingcf
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and targetpart or nil)
 end,
 })
 if not ok then
@@ -37403,6 +37838,7 @@ end
 local tcf, tvel = GetHatMappedCFrame(mapped)
 tcf = tcf or RCRootPart.CFrame * CFrame.new(0, 5, 0)
 tvel = tvel or Vector3.zero
+Util.Fling.Detach(handle)
 local aligned = SetUACFrameNetless(handle, dt, tcf, tvel, HatReanimator.HatFling, HatReanimator.HatSpin)
 if aligned then
 table.insert(slocked, handle)
@@ -38754,7 +39190,7 @@ else
 claimtime = timing
 handle.AssemblyLinearVelocity = Vector3.new(0, netless * 2, 0)
 end
-handle.CFrame = newcf
+if not Util.Fling.Welded(handle) then handle.CFrame = newcf end
 if spin then
 handle.AssemblyAngularVelocity = Vector3.new(16384, 16384, 16384)
 else
@@ -39136,7 +39572,7 @@ flingtarget, flingcf = Util.Fling.Step(HairReanimator.FlingTargets, t, Util.Flin
 end
 if flingtarget then
 Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
-pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
+Util.Fling.SetGlue(RootPart, Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
 HatReanimator.PDRequest(Humanoid, Enum.HumanoidStateType.Freefall)
 elseif #HairReanimator.FlingTargets == 0 then
 break
@@ -39632,7 +40068,7 @@ end
 if biggesthat then
 blacklist[biggesthat] = true
 SetUACFrameNetless(biggest, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, biggest, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(biggest, Util.Fling.UseGlue() and flingpart or nil)
 end
 end
 if HairReanimator.FlingMethod == 2 then
@@ -39651,7 +40087,7 @@ local handle = hat:FindFirstChild("Handle")
 if handle and handle:IsA("BasePart") then
 blacklist[hat] = true
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and flingpart or nil)
 end
 end
 end
@@ -39660,7 +40096,7 @@ if HairReanimator.FlingMethod == 3 then
 for handle, cf in handlethese do
 blacklist[handle] = true
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and flingpart or nil)
 end
 end
 if HairReanimator.FlingMethod >= 4 then
@@ -39679,7 +40115,7 @@ if typeof(handle) ~= "Instance" or not handle:IsA("BasePart") then return end
 blacklist[handle] = true
 if handle.Parent then blacklist[handle.Parent] = true end
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and flingpart or nil)
 end,
 Weld = function(handle)
 if typeof(handle) ~= "Instance" or not handle:IsA("BasePart") then return end
@@ -39687,8 +40123,8 @@ blacklist[handle] = true
 if handle.Parent then blacklist[handle.Parent] = true end
 local targetpart = flingpart or Util.Fling.GetPart(flingtarget.Target)
 if not targetpart or not targetpart:IsDescendantOf(workspace) then return end
-handle.CFrame = targetpart.CFrame
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and targetpart or nil)
+if not Util.Fling.Welded(handle) then handle.CFrame = targetpart.CFrame end
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and targetpart or nil)
 end,
 })
 if not ok then
@@ -39732,6 +40168,7 @@ tcf, tvel = GetHatMappedCFrame(mapped)
 end
 tcf = tcf or RCRootPart.CFrame * CFrame.new(0, 5, 0)
 tvel = tvel or Vector3.zero
+Util.Fling.Detach(handle)
 local aligned = SetUACFrameNetless(handle, dt, tcf, tvel, HairReanimator.HatFling, HairReanimator.HatSpin)
 if aligned then
 table.insert(slocked, handle)
@@ -40846,7 +41283,7 @@ else
 claimtime = timing
 handle.AssemblyLinearVelocity = Vector3.new(0, netless * 2, 0)
 end
-handle.CFrame = newcf
+if not Util.Fling.Welded(handle) then handle.CFrame = newcf end
 if spin then
 handle.AssemblyAngularVelocity = Vector3.new(16384, 16384, 16384)
 else
@@ -41228,7 +41665,7 @@ flingtarget, flingcf = Util.Fling.Step(HatHairReanimator.FlingTargets, t, Util.F
 end
 if flingtarget then
 Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
-pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
+Util.Fling.SetGlue(RootPart, Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
 HatReanimator.PDRequest(Humanoid, Enum.HumanoidStateType.Freefall)
 elseif #HatHairReanimator.FlingTargets == 0 then
 break
@@ -41724,7 +42161,7 @@ end
 if biggesthat then
 blacklist[biggesthat] = true
 SetUACFrameNetless(biggest, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, biggest, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(biggest, Util.Fling.UseGlue() and flingpart or nil)
 end
 end
 if HatHairReanimator.FlingMethod == 2 then
@@ -41743,7 +42180,7 @@ local handle = hat:FindFirstChild("Handle")
 if handle and handle:IsA("BasePart") then
 blacklist[hat] = true
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and flingpart or nil)
 end
 end
 end
@@ -41752,7 +42189,7 @@ if HatHairReanimator.FlingMethod == 3 then
 for handle, cf in handlethese do
 blacklist[handle] = true
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and flingpart or nil)
 end
 end
 if HatHairReanimator.FlingMethod >= 4 then
@@ -41771,7 +42208,7 @@ if typeof(handle) ~= "Instance" or not handle:IsA("BasePart") then return end
 blacklist[handle] = true
 if handle.Parent then blacklist[handle.Parent] = true end
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and flingpart or nil)
 end,
 Weld = function(handle)
 if typeof(handle) ~= "Instance" or not handle:IsA("BasePart") then return end
@@ -41779,8 +42216,8 @@ blacklist[handle] = true
 if handle.Parent then blacklist[handle.Parent] = true end
 local targetpart = flingpart or Util.Fling.GetPart(flingtarget.Target)
 if not targetpart or not targetpart:IsDescendantOf(workspace) then return end
-handle.CFrame = targetpart.CFrame
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and targetpart or nil)
+if not Util.Fling.Welded(handle) then handle.CFrame = targetpart.CFrame end
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and targetpart or nil)
 end,
 })
 if not ok then
@@ -41836,6 +42273,7 @@ end
 end
 tcf = tcf or RCRootPart.CFrame * CFrame.new(0, 5, 0)
 tvel = tvel or Vector3.zero
+Util.Fling.Detach(handle)
 local aligned = SetUACFrameNetless(handle, dt, tcf, tvel, HatHairReanimator.HatFling, HatHairReanimator.HatSpin)
 if aligned then
 table.insert(slocked, handle)
@@ -42891,7 +43329,7 @@ else
 claimtime = timing
 handle.AssemblyLinearVelocity = Vector3.new(0, netless * 2, 0)
 end
-handle.CFrame = newcf
+if not Util.Fling.Welded(handle) then handle.CFrame = newcf end
 if spin then
 handle.AssemblyAngularVelocity = Vector3.new(16384, 16384, 16384)
 else
@@ -43273,7 +43711,7 @@ flingtarget, flingcf = Util.Fling.Step(AccessoriesReanimator.FlingTargets, t, Ut
 end
 if flingtarget then
 Util.Fling.ApplyRoot(RootPart, flingtarget, flingcf)
-pcall(sethiddenproperty, RootPart, "PhysicsRepRootRef", Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
+Util.Fling.SetGlue(RootPart, Util.Fling.UseGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
 HatReanimator.PDRequest(Humanoid, Enum.HumanoidStateType.Freefall)
 elseif #AccessoriesReanimator.FlingTargets == 0 then
 break
@@ -43778,7 +44216,7 @@ end
 if biggesthat then
 blacklist[biggesthat] = true
 SetUACFrameNetless(biggest, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, biggest, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(biggest, Util.Fling.UseGlue() and flingpart or nil)
 end
 end
 if AccessoriesReanimator.FlingMethod == 2 then
@@ -43797,7 +44235,7 @@ local handle = hat:FindFirstChild("Handle")
 if handle and handle:IsA("BasePart") then
 blacklist[hat] = true
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and flingpart or nil)
 end
 end
 end
@@ -43806,7 +44244,7 @@ if AccessoriesReanimator.FlingMethod == 3 then
 for handle, cf in handlethese do
 blacklist[handle] = true
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and flingpart or nil)
 end
 end
 if AccessoriesReanimator.FlingMethod >= 4 then
@@ -43825,7 +44263,7 @@ if typeof(handle) ~= "Instance" or not handle:IsA("BasePart") then return end
 blacklist[handle] = true
 if handle.Parent then blacklist[handle.Parent] = true end
 SetUACFrameNetless(handle, dt, flingcf, Vector3.zero, false, true)
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and flingpart or nil)
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and flingpart or nil)
 end,
 Weld = function(handle)
 if typeof(handle) ~= "Instance" or not handle:IsA("BasePart") then return end
@@ -43833,8 +44271,8 @@ blacklist[handle] = true
 if handle.Parent then blacklist[handle.Parent] = true end
 local targetpart = flingpart or Util.Fling.GetPart(flingtarget.Target)
 if not targetpart or not targetpart:IsDescendantOf(workspace) then return end
-handle.CFrame = targetpart.CFrame
-pcall(sethiddenproperty, handle, "PhysicsRepRootRef", Util.Fling.UseGlue() and targetpart or nil)
+if not Util.Fling.Welded(handle) then handle.CFrame = targetpart.CFrame end
+Util.Fling.SetGlue(handle, Util.Fling.UseGlue() and targetpart or nil)
 end,
 })
 if not ok then
@@ -43878,6 +44316,7 @@ tcf, tvel = GetHatMappedCFrame(mapped)
 end
 tcf = tcf or RCRootPart.CFrame * CFrame.new(0, 5, 0)
 tvel = tvel or Vector3.zero
+Util.Fling.Detach(handle)
 local aligned = SetUACFrameNetless(handle, dt, tcf, tvel, AccessoriesReanimator.HatFling, AccessoriesReanimator.HatSpin)
 if aligned then
 table.insert(slocked, handle)
@@ -44091,6 +44530,7 @@ end
 end
 local last = ToolReanimator.FlingPick
 if last and not (ft and last == pick) then
+Util.Fling.Detach(last.Handle)
 pcall(sethiddenproperty, last.Handle, "PhysicsRepRootRef", nil)
 last.Handle.CanCollide = ToolReanimator.Collide
 end
@@ -44101,7 +44541,7 @@ end
 local h = pick.Handle
 h.CanCollide, h.Massless = true, true
 Util.Fling.ApplyRoot(h, ft, flingcf)
-pcall(sethiddenproperty, h, "PhysicsRepRootRef", Util.Fling.UseGlue(ft) and Util.PredictionFlingPart(ft.Target) or nil)
+Util.Fling.SetGlue(h, Util.Fling.UseGlue(ft) and Util.PredictionFlingPart(ft.Target) or nil)
 ToolReanimator.FlingPick = pick
 return pick
 end
@@ -44109,7 +44549,7 @@ function ToolReanimator.FlingReset()
 table.clear(ToolReanimator.FlingTargets)
 local p = ToolReanimator.FlingPick
 ToolReanimator.FlingPick = nil
-if p then pcall(sethiddenproperty, p.Handle, "PhysicsRepRootRef", nil) end
+if p then Util.Fling.Detach(p.Handle) pcall(sethiddenproperty, p.Handle, "PhysicsRepRootRef", nil) end
 end
 function ToolReanimator.ForceRespawn(reason, force)
 ToolReanimator.Status.Permadeath = reason or "Force respawn!"
@@ -44553,7 +44993,7 @@ else
 claimtime = timing
 handle.AssemblyLinearVelocity = Vector3.new(0, netless * 2, 0)
 end
-handle.CFrame = newcf
+if not Util.Fling.Welded(handle) then handle.CFrame = newcf end
 if spin then
 handle.AssemblyAngularVelocity = Vector3.new(16384, 16384, 16384)
 else
@@ -50488,19 +50928,45 @@ end
 end
 AnimLib.Animator = Animator
 end
--- [FULL CONTENTS] UhhhhhhReanim/Full contents: one flat drop-in folder for .mp3 / .anim / .anims / .rbxm / .rbxms / .png / .lua / .txt (module source). Top level only, listed once per module reload (Refresh); state lives on Util (no new chunk-level local).
-Util.FullContents = {Dir = "UhhhhhhReanim/Full contents", Index = nil, Resolved = {}}
-function Util.FullContents.Refresh()
+-- [FULL CONTENTS] UhhhhhhReanim/Full contents: drop-in folder for loose files, package folders and .zip packages. Listed once per module reload (Refresh); state lives on Util (no new chunk-level local).
+-- Index = top-level files by lower-case name; Tree = sub-folder files by lower-case name; ScopeOf = module table -> folder it was loaded from.
+Util.FullContents = {Dir = "UhhhhhhReanim/Full contents", Index = nil, Resolved = {}, Tree = {}, ScopeOf = setmetatable({}, {__mode = "k"})}
+function Util.FullContents.Refresh(log)
 	local FC = Util.FullContents
-	local idx = {}
-	local ok, files = pcall(listfiles, FC.Dir)
-	if ok and type(files) == "table" then
+	local idx, tree, count = {}, {}, 0
+	local function scan(dir, depth)
+		local ok, files = pcall(listfiles, dir)
+		if not ok or type(files) ~= "table" then return end
 		for _, f in files do
-			local nm = tostring(f):gsub("\\", "/"):match("[^/]+$")
-			if nm and nm ~= "" then idx[nm:lower()] = FC.Dir .. "/" .. nm end
+			local nm = tostring(f):gsub("\\", "/"):gsub("/+$", ""):match("[^/]+$")
+			if not nm then continue end
+			local path = dir .. "/" .. nm
+			local okD, isD = pcall(isfolder, path)
+			if okD and isD then
+				if depth < 8 and nm ~= "__MACOSX" then scan(path, depth + 1) end
+			elseif depth == 0 then
+				idx[nm:lower()] = path
+			elseif count < 5000 and nm:sub(1, 2) ~= "._" and nm:lower() ~= "_uhzip.txt" then
+				count += 1
+				local key = nm:lower()
+				tree[key] = tree[key] or {}
+				table.insert(tree[key], path)
+			end
 		end
 	end
-	FC.Index, FC.Resolved, FC.Sniff = idx, {}, {}
+	scan(FC.Dir, 0)
+	for key, list in tree do
+		if #list > 1 then
+			table.sort(list, function(a, b) -- shallowest first, then by name
+				local da, db = select(2, a:gsub("/", "")), select(2, b:gsub("/", ""))
+				if da ~= db then return da < db end
+				return a < b
+			end)
+			local ext = key:match("%.(%w+)$")
+			if log and ext ~= "lua" and ext ~= "txt" then log("\n[WARN] Full contents: '" .. key .. "' exists in " .. #list .. " sub-folders; each module uses the copy nearest to it.") end
+		end
+	end
+	FC.Index, FC.Tree, FC.Resolved, FC.Sniff = idx, tree, {}, {}
 	return idx
 end
 -- a top-level .txt only counts as a module when its source declares a MOVESET / DANCE ModuleType and returns something; plain notes are ignored. Cached per Refresh.
@@ -50522,7 +50988,7 @@ Util.FullContents.ReadmeText = table.concat({
 	"FULL CONTENTS - drop everything here",
 	"=====================================",
 	"",
-	"Put ALL of your files straight into this folder (no sub-folders needed):",
+	"Put loose files, whole folders or .zip packages into this folder:",
 	"",
 	"  Moveset / Dance modules : .lua or .txt",
 	"  Animations              : .anim  .anims",
@@ -50530,18 +50996,22 @@ Util.FullContents.ReadmeText = table.concat({
 	"  Images                  : .png",
 	"  Models                  : .rbxm  .rbxms",
 	"",
-	"Your moveset or dance (.lua or .txt) and every file it uses can sit side by side here.",
-	"There is no need to sort them into separate folders.",
+	"  - Loose files: a module and the files it uses can sit side by side here.",
+	"  - Folders: sub-folders are scanned too (8 levels). A module uses the file of the same name",
+	"    nearest to it, so two packs can both have an Idle.anim.",
+	"  - ZIP packages: put the .zip directly in this folder. It is unpacked into a folder named",
+	"    after it, and unpacked again only when the .zip changes.",
+	"    Stored and DEFLATE archives work; encrypted and ZIP64 archives do not.",
 	"",
-	"Everything in this folder is scanned automatically. Modules are loaded when the script starts,",
-	"or when you press Reload Modules / Reload User Modules, and the assets are found by file name.",
+	"Everything is scanned when the script starts, or when you press Reload Modules / Reload User Modules.",
+	"Movesets and dances are sorted by the ModuleType inside each module.",
 	"",
 	"Notes:",
-	"  - Only this top-level folder is scanned; files inside sub-folders are ignored.",
 	"  - File extensions are not case-sensitive (MyMoveset.LUA works too).",
 	"  - A .txt file is only loaded as a module when it contains real Moveset / Dance module code.",
 	"    Ordinary text notes (like this README) are ignored.",
-	"  - If the same file name also exists in UhhhhhhReanim/Modules, the copy in this folder is used.",
+	"  - If the same file name also exists in UhhhhhhReanim/Modules, the loose copy here is used.",
+	"  - A module is code that runs in your executor: only add packages you trust.",
 }, "\n")
 function Util.FullContents.EnsureReadme()
 	local FC = Util.FullContents
@@ -50550,8 +51020,303 @@ function Util.FullContents.EnsureReadme()
 		if not isfolder("UhhhhhhReanim") then makefolder("UhhhhhhReanim") end
 		if not isfolder(FC.Dir) then makefolder(FC.Dir) end
 		local rp = FC.Dir .. "/README.txt"
-		if not isfile(rp) then writefile(rp, FC.ReadmeText) end
+		local write = not isfile(rp)
+		if not write then -- replace the previous default text only; an edited README is left alone
+			local cur = readfile(rp):gsub("\r", "")
+			write = #cur == 1078 and cur:find("files inside sub-folders are ignored.", 1, true) ~= nil
+		end
+		if write then writefile(rp, FC.ReadmeText) end
 	end)
+end
+-- ZIP packages: each top-level .zip is unpacked into its own folder; <folder>/_uhzip.txt records the owning zip, its signature and the files written.
+Util.FullContents.Unzip = (function()
+	local KEEP = {lua = true, txt = true, anim = true, anims = true, mp3 = true, png = true, jpg = true, jpeg = true, rbxm = true, rbxms = true, json = true}
+	local STAMP, MAX_FILE, MAX_TOTAL, MAX_ENTRIES = "_uhzip.txt", 64 * 1024 * 1024, 256 * 1024 * 1024, 4000
+	local LBASE = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258}
+	local LEXT = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0}
+	local DBASE = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577}
+	local DEXT = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13}
+	local ORDER = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15}
+	local crcT = {}
+	for i = 0, 255 do
+		local c = i
+		for _ = 1, 8 do c = c % 2 == 1 and bit32.bxor(c // 2, 0xEDB88320) or c // 2 end
+		crcT[i] = c
+	end
+	local function crc32(b, len)
+		local c = 0xFFFFFFFF
+		for i = 0, len - 1 do
+			c = bit32.bxor(crcT[bit32.bxor(c, buffer.readu8(b, i)) % 256], c // 256)
+			if i % 131072 == 131071 then Util.ModuleYield() end
+		end
+		return bit32.bxor(c, 0xFFFFFFFF)
+	end
+	-- canonical Huffman lookup table, indexed by the next (bit-reversed) input bits; entry = symbol * 16 + code length
+	local function huffman(lens, from, n)
+		local count, maxl = table.create(15, 0), 0
+		for i = from, from + n - 1 do
+			local l = lens[i]
+			if l > 0 then count[l] += 1; maxl = math.max(maxl, l) end
+		end
+		local nextCode, code = {}, 0
+		for l = 1, maxl do
+			code = (code + (count[l - 1] or 0)) * 2
+			nextCode[l] = code
+		end
+		local size = 2 ^ maxl
+		local t = table.create(size, -1)
+		for i = from, from + n - 1 do
+			local l = lens[i]
+			if l > 0 then
+				local c, r = nextCode[l], 0
+				nextCode[l] = c + 1
+				for _ = 1, l do r = r * 2 + c % 2; c //= 2 end
+				for j = r + 1, size, 2 ^ l do t[j] = (i - from) * 16 + l end
+			end
+		end
+		return {t = t, max = maxl, mask = size - 1}
+	end
+	local function inflate(src, outSize) -- raw DEFLATE (RFC 1951)
+		local input, inLen, out = buffer.fromstring(src), #src, buffer.create(outSize)
+		local pos, acc, cnt, n, nextYield = 0, 0, 0, 0, 65536
+		local function fill(need)
+			while cnt < need and pos < inLen do
+				acc = bit32.bor(acc, bit32.lshift(buffer.readu8(input, pos), cnt))
+				pos += 1
+				cnt += 8
+			end
+		end
+		local function take(k)
+			assert(k <= cnt, "truncated data")
+			local v = bit32.band(acc, bit32.lshift(1, k) - 1)
+			acc = bit32.rshift(acc, k)
+			cnt -= k
+			return v
+		end
+		local function bits(k) fill(k) return take(k) end
+		local function decode(h)
+			fill(h.max)
+			local e = h.t[bit32.band(acc, h.mask) + 1]
+			assert(e >= 0, "bad huffman code")
+			take(e % 16)
+			return e // 16
+		end
+		repeat
+			local final, kind = bits(1), bits(2)
+			if kind == 0 then
+				pos -= cnt // 8
+				acc, cnt = 0, 0
+				local len = buffer.readu16(input, pos)
+				buffer.copy(out, n, input, pos + 4, len)
+				pos += 4 + len
+				n += len
+				Util.ModuleYield()
+			else
+				local lit, dist
+				if kind == 1 then
+					local lens = {}
+					for i = 0, 287 do lens[i] = i < 144 and 8 or i < 256 and 9 or i < 280 and 7 or 8 end
+					for i = 288, 317 do lens[i] = 5 end
+					lit, dist = huffman(lens, 0, 288), huffman(lens, 288, 30)
+				elseif kind == 2 then
+					local nlit, ndist, ncode = bits(5) + 257, bits(5) + 1, bits(4) + 4
+					local cl = {}
+					for i = 0, 18 do cl[i] = 0 end
+					for i = 1, ncode do cl[ORDER[i]] = bits(3) end
+					local ch, lens, i = huffman(cl, 0, 19), {}, 0
+					while i < nlit + ndist do
+						local sym = decode(ch)
+						local v, times = sym, 1
+						if sym == 16 then
+							assert(i > 0, "bad code lengths")
+							v, times = lens[i - 1], bits(2) + 3
+						elseif sym == 17 then
+							v, times = 0, bits(3) + 3
+						elseif sym == 18 then
+							v, times = 0, bits(7) + 11
+						end
+						for _ = 1, times do lens[i] = v; i += 1 end
+					end
+					lit, dist = huffman(lens, 0, nlit), huffman(lens, nlit, ndist)
+				else
+					error("bad block type")
+				end
+				while true do
+					local sym = decode(lit)
+					if sym < 256 then
+						buffer.writeu8(out, n, sym)
+						n += 1
+					elseif sym == 256 then
+						break
+					else
+						local i = sym - 256
+						local len = LBASE[i] + bits(LEXT[i])
+						local d = decode(dist) + 1
+						local back = DBASE[d] + bits(DEXT[d])
+						if back >= len then
+							buffer.copy(out, n, out, n - back, len)
+						else
+							for k = n, n + len - 1 do buffer.writeu8(out, k, buffer.readu8(out, k - back)) end
+						end
+						n += len
+					end
+					if n >= nextYield then nextYield = n + 65536; Util.ModuleYield() end
+				end
+			end
+		until final == 1
+		assert(n == outSize, "size mismatch")
+		return out
+	end
+	local function u16(str, i) return (string.unpack("<I2", str, i)) end
+	local function u32(str, i) return (string.unpack("<I4", str, i)) end
+	local function parse(data) -- central directory -> entries, signature
+		local e
+		for i = #data - 21, math.max(1, #data - 65557), -1 do
+			if data:sub(i, i + 3) == "PK\5\6" then e = i break end
+		end
+		assert(e, "not a ZIP archive")
+		local total, cdSize, cdOff = u16(data, e + 10), u32(data, e + 12), u32(data, e + 16)
+		assert(total ~= 0xFFFF and cdSize ~= 0xFFFFFFFF and cdOff ~= 0xFFFFFFFF, "ZIP64 is not supported")
+		local start = e - cdSize
+		local shift = start - 1 - cdOff
+		assert(start >= 1 and shift >= 0, "corrupt central directory")
+		assert(total <= MAX_ENTRIES, "too many entries")
+		local entries, p = {}, start
+		for _ = 1, total do
+			assert(data:sub(p, p + 3) == "PK\1\2", "corrupt central directory")
+			local nlen, xlen, clen = u16(data, p + 28), u16(data, p + 30), u16(data, p + 32)
+			table.insert(entries, {name = data:sub(p + 46, p + 45 + nlen), flags = u16(data, p + 8), method = u16(data, p + 10),
+				crc = u32(data, p + 16), csize = u32(data, p + 20), size = u32(data, p + 24), at = u32(data, p + 42) + shift + 1})
+			p += 46 + nlen + xlen + clen
+		end
+		local h = 0
+		for i = start, e - 1 do h = (h * 31 + data:byte(i)) % 4294967296 end
+		return entries, #data .. ":" .. h
+	end
+	local function read(data, en)
+		assert(en.flags % 2 == 0, "encrypted entry")
+		assert(data:sub(en.at, en.at + 3) == "PK\3\4", "bad local header")
+		local from = en.at + 30 + u16(data, en.at + 26) + u16(data, en.at + 28)
+		local raw = data:sub(from, from + en.csize - 1)
+		assert(#raw == en.csize, "truncated entry")
+		local buf
+		if en.method == 0 then
+			assert(en.csize == en.size, "size mismatch")
+			buf = buffer.fromstring(raw)
+		elseif en.method == 8 then
+			buf = inflate(raw, en.size)
+		else
+			error("compression method " .. en.method .. " is not supported")
+		end
+		assert(crc32(buf, en.size) == en.crc, "CRC mismatch")
+		return buffer.tostring(buf)
+	end
+	local function safe(rel) -- relative, no traversal, no characters the file system would reinterpret
+		if rel:sub(1, 1) == "/" or rel:find(":", 1, true) or rel:find("\\", 1, true) then return false end
+		for _, part in string.split(rel, "/") do
+			if part == "" or part:find('[%c<>"|%?%*]') or part:find("[%. ]$") then return false end
+		end
+		return true
+	end
+	local function extract(dir, name, log)
+		local data = readfile(dir .. "/" .. name)
+		local entries, sig = parse(data)
+		local stem = name:sub(1, -5):gsub('[%c<>:"/\\|%?%*]', "_"):gsub("[%. ]+$", "")
+		if stem == "" then stem = "package" end
+		local dest, old
+		for i = 1, 20 do -- reuse the folder this zip owns, else take a free name; other folders are never written into
+			local d = dir .. "/" .. stem .. (i == 1 and "" or " (" .. i .. ")")
+			if isfile(d .. "/" .. STAMP) then
+				local lines = string.split(readfile(d .. "/" .. STAMP), "\n")
+				if lines[1] == name then dest, old = d, lines break end
+			elseif not isfolder(d) and not isfile(d) then
+				dest = d
+				break
+			end
+		end
+		assert(dest, "no free folder name for this package")
+		if old and old[2] == sig then return end -- unchanged since it was unpacked
+		local plan, listed, new, total = {}, {}, {}, 0
+		for _, en in entries do
+			local rel = en.name:gsub("\\", "/"):gsub("^%./", "")
+			if rel:sub(-1) == "/" or rel:find("__MACOSX/", 1, true) then continue end
+			if not safe(rel) then
+				log("\n[SECURITY] ZIP " .. name .. ": skipped unsafe path " .. string.format("%q", en.name))
+				continue
+			end
+			local file, key = rel:match("[^/]+$"), rel:lower()
+			local ext = (file:match("%.([^%.]+)$") or ""):lower()
+			if not KEEP[ext] or file:sub(1, 2) == "._" or key == STAMP then continue end
+			if new[key] then
+				log("\n[WARN] ZIP " .. name .. ": duplicate entry skipped: " .. rel)
+			elseif en.size > MAX_FILE or total + en.size > MAX_TOTAL then
+				log("\n[WARN] ZIP " .. name .. ": too large, skipped: " .. rel)
+			else
+				total += en.size
+				new[key] = true
+				table.insert(plan, en)
+				table.insert(listed, rel)
+			end
+		end
+		local function stamp(state, files) writefile(dest .. "/" .. STAMP, name .. "\n" .. state .. "\n" .. table.concat(files, "\n")) end
+		if not isfolder(dest) then makefolder(dest) end
+		local known = table.clone(listed)
+		for i = 3, old and #old or 0 do table.insert(known, old[i]) end
+		stamp("partial", known) -- owns the folder even if unpacking is interrupted
+		local complete, written = true, 0
+		for i, en in plan do
+			local rel = listed[i]
+			local good, bytes = pcall(read, data, en)
+			if good then
+				local wrote, err = pcall(function()
+					local d = dest
+					for part in rel:gmatch("([^/]+)/") do
+						d ..= "/" .. part
+						if not isfolder(d) then makefolder(d) end
+					end
+					writefile(dest .. "/" .. rel, bytes)
+				end)
+				if wrote then
+					written += 1
+				else
+					complete = false -- retried on the next reload
+					log("\n[ERROR] ZIP " .. name .. ": could not write " .. rel .. " (" .. tostring(err) .. ")")
+				end
+			else
+				log("\n[ERROR] ZIP " .. name .. " / " .. rel .. ": " .. tostring(bytes))
+			end
+			Util.ModuleYield()
+		end
+		if type(delfile) == "function" then -- files an earlier version of this zip wrote that the new one no longer has
+			for i = 3, old and #old or 0 do
+				local rel = old[i]
+				if safe(rel) and not new[rel:lower()] and isfile(dest .. "/" .. rel) then pcall(delfile, dest .. "/" .. rel) end
+			end
+		end
+		stamp(complete and sig or "partial", listed)
+		log("\n[LOG] ZIP " .. name .. ": unpacked " .. written .. "/" .. #plan .. " files into " .. dest)
+	end
+	return function(log)
+		local dir = Util.FullContents.Dir
+		if type(listfiles) ~= "function" or type(readfile) ~= "function" or type(writefile) ~= "function" or type(isfile) ~= "function" or type(isfolder) ~= "function" or type(makefolder) ~= "function" then return end
+		local ok, files = pcall(listfiles, dir)
+		if not ok or type(files) ~= "table" then return end
+		table.sort(files)
+		for _, f in files do
+			local nm = tostring(f):gsub("\\", "/"):match("[^/]+$")
+			if nm and nm:lower():sub(-4) == ".zip" then
+				local okX, err = pcall(extract, dir, nm, log)
+				if not okX then log("\n[ERROR] ZIP " .. nm .. ": " .. tostring(err)) end
+			end
+		end
+	end
+end)()
+-- "Full contents" path of a module, or its bare file name: unique key for logs and the Local Modules page
+function Util.FullContents.Key(path)
+	local pre = Util.FullContents.Dir .. "/"
+	local p = tostring(path):gsub("\\", "/")
+	if p:sub(1, #pre) == pre then return p:sub(#pre + 1) end
+	return p:match("[^/]+$") or p
 end
 -- user module files: top-level .lua and module-source .txt of Full contents first (sorted), then every file of UhhhhhhReanim/Modules/ that Full contents does not shadow (same file name: the Full contents copy wins). Returns paths, modulesFolderListed
 function Util.FullContents.UserModules()
@@ -50565,6 +51330,17 @@ function Util.FullContents.UserModules()
 		end
 	end
 	table.sort(out)
+	local nested = {} -- sub-folder modules: after the loose files, before Modules/
+	for key, list in FC.Tree do
+		local ext = key:sub(-4)
+		if ext == ".lua" or ext == ".txt" then
+			for _, path in list do
+				if ext == ".lua" or FC.LooksLikeModule(path) then table.insert(nested, path) end
+			end
+		end
+	end
+	table.sort(nested)
+	for _, path in nested do table.insert(out, path) end
 	local okList, listed = pcall(listfiles, "UhhhhhhReanim/Modules/")
 	if not okList or type(listed) ~= "table" then return out, false end
 	for _, path in listed do
@@ -50588,14 +51364,28 @@ end
 return "UhhhhhhReanim/Content/" .. filetype .. filename
 end
 -- Full contents first, then the old Content folder; an asset found in neither resolves to Full contents, so new downloads land there
-local function AssetGetPathFromFilename(filename)
+local function AssetGetPathFromFilename(filename, scope) -- scope: folder of the asking module (nil: built-ins, same lookup as before)
 local FC = Util.FullContents
-local hit = (FC.Index or FC.Refresh())[filename:lower()] or FC.Resolved[filename]
+local idx = FC.Index or FC.Refresh()
+local key = filename:lower()
+scope = type(scope) == "string" and scope or nil
+local list = scope and FC.Tree[key]
+if list then -- the module's own folder first, then its parents inside the package
+local d = scope
+while d and #d > #FC.Dir do
+for _, p in list do
+if p:sub(1, #d + 1) == d .. "/" then return p end
+end
+d = d:match("^(.*)/[^/]+$")
+end
+end
+local hit = idx[key] or FC.Resolved[filename]
 if hit then return hit end
 local full = FC.Dir .. "/" .. filename
 if Util.FS.IsFile(full) == true then FC.Resolved[filename] = full; return full end
 local legacy = Util.AssetLegacyPath(filename)
 if Util.FS.IsFile(legacy) == true then FC.Resolved[filename] = legacy; return legacy end
+if list and (scope == FC.Dir or #list == 1) then return list[1] end -- another package's file only when there is no ambiguity
 return full
 end
 -- [ASSET TRACK] Missing-file tracking for Movesets / Dances. Lives on Util (no new chunk-level local). Writes through Util.AssetLog (= InitLogsText.Add, installed once the Init Logs exist).
@@ -50805,7 +51595,7 @@ end
 if source:sub(1, 7) == "MARKET/" then
 source = "https://raw.githubusercontent.com/STEVE-916-create/Uhhhhhh-Store/main/" .. EnsureUrlEncode(source:sub(8))
 end
-local path = AssetGetPathFromFilename(filename)
+local path = AssetGetPathFromFilename(filename, owner and Util.FullContents.ScopeOf[owner])
 if owner then Util.AssetTrack.Want(owner, filename, path) end
 if source:sub(1, 8) == "https://" then local g = (getgenv and getgenv()) or _G; if type(g.UhAssetSrc) ~= "table" then g.UhAssetSrc = {} end; g.UhAssetSrc[path] = source end
 return AssetDownloadAgent(source, filename, path)
@@ -50824,18 +51614,35 @@ pcall(function()
 if filename:lower():sub(-5) == ".rbxm" then V.RegisterModelFile(filename, path, type(g.UhAssetSrc) == "table" and g.UhAssetSrc[path] or nil, id) else V.BindFile(filename, id) end
 end)
 end
-local function AssetGetContentId(filename)
-local path = AssetGetPathFromFilename(filename)
+local function AssetGetContentId(filename, scope)
+local path = AssetGetPathFromFilename(filename, scope)
 if not isfile(path) then return "" end
 local pc = Util.PreloadIds
-if pc and pc[filename] then VfxNoteAsset(filename, path, pc[filename]); return pc[filename] end
+local key = scope and path or filename
+if pc and pc[key] then VfxNoteAsset(filename, path, pc[key]); return pc[key] end
 local s, id = pcall(getcustomasset, path)
 if s and id then
-if pc then pc[filename] = id end
+if pc then pc[key] = id end
 VfxNoteAsset(filename, path, id)
 return id
 end
 return ""
+end
+-- modules from Full contents get resolvers bound to their folder; the proxy keeps GiveFunctionsToFunction from overwriting them
+function Util.FullContents.ScopeChunk(func, path)
+local FC = Util.FullContents
+local dir = tostring(path):match("^(.*)/[^/]+$")
+if not dir or (dir ~= FC.Dir and dir:sub(1, #FC.Dir + 1) ~= FC.Dir .. "/") then return end
+if dir == FC.Dir and next(FC.Tree) == nil then return end
+if type(setfenv) ~= "function" or type(getfenv) ~= "function" then return end
+local base = getfenv(func)
+local over = setmetatable({
+AssetGetPathFromFilename = function(name) return AssetGetPathFromFilename(name, dir) end,
+AssetGetContentId = function(name) return AssetGetContentId(name, dir) end,
+}, {__index = base})
+setfenv(func, setmetatable({__UHScope = dir}, {__index = over, __newindex = function(_, k, v)
+if rawget(over, k) == nil then base[k] = v end
+end}))
 end
 local function AssetEnsure(list, owner)
 local ok = true
@@ -50932,7 +51739,7 @@ Util.AssetPlay = (function()
 			if type(entry) ~= "string" then continue end
 			local name = name_of(entry)
 			if name:sub(-5):lower() == ".anim" and (cat == nil or category(name) == cat) then
-				local tr = load_track(AssetGetPathFromFilename(name))
+				local tr = load_track(AssetGetPathFromFilename(name, Util.FullContents.ScopeOf[m]))
 				if tr then return tr end
 			end
 		end
@@ -51099,7 +51906,7 @@ Util.AssetPlay = (function()
 			for _, entry in m.Assets do
 				if type(entry) ~= "string" then continue end
 				local name = name_of(entry)
-				local path = AssetGetPathFromFilename(name)
+				local path = AssetGetPathFromFilename(name, Util.FullContents.ScopeOf[m])
 				local present = isfile(path)
 				s.Paths[path] = true
 				if not present then s.Absent[path] = true end
@@ -51526,6 +52333,7 @@ local target = m
 if type(target) == "function" then target = target() end -- pooled row: whatever it shows now
 F.Toggle(st.kind, target, heart)
 end)
+if Util.Folders then pcall(Util.Folders.Button, st.kind, m, item) end
 return heart
 end
 -- the Favorite page rows are not search entries of their own (the original rows already are)
@@ -51773,6 +52581,7 @@ on = true
 end
 local h = st.hearts[m]
 if h then paint(h, on) end
+if src and src ~= h then paint(src, on) end
 local fr = st.favRows[hash]
 if fr then paint(fr.heart, on) end
 local pe = src or h
@@ -51880,6 +52689,461 @@ end
 return F
 end)()
 end)
+-- [FOLDERS] User folders on the Movesets / Dances pages. Saved in SaveData.MovesetFolders / SaveData.DanceFolders as
+-- { {name = "...", items = {moduleHash, ...}}, ... }, newest folder first. A folder only decides where a row is listed; modules are never touched.
+pcall(function()
+Util.Folders = (function()
+local D = {}
+local KEY = {moveset = "MovesetFolders", dance = "DanceFolders"}
+local BASE = 3000000 -- folder rows sort above favorites (which sit around -1000000)
+local MAX_NAME = 32
+local CHECK = "\u{2713}"
+local cache, cleaned = {}, setmetatable({}, {__mode = "k"})
+local moveRecs, headers, views, pages = {}, {}, {}, {}
+local pendingSave, pendingMoves = false, false
+local chooseDialog, namePrompt, picker, folderPage, folderOptions
+local function list(kind)
+local key = KEY[kind]
+local l = SaveData[key]
+if type(l) ~= "table" then
+l = {}
+SaveData[key] = l
+end
+if not cleaned[l] then
+cleaned[l] = true
+local out, used = {}, {}
+for _, f in ipairs(l) do
+if type(f) == "table" and type(f.name) == "string" then
+local items = {}
+if type(f.items) == "table" then
+for _, h in ipairs(f.items) do
+if type(h) == "string" and not used[h] then
+used[h] = true
+items[#items + 1] = h
+end
+end
+end
+f.items = items
+out[#out + 1] = f
+end
+end
+table.clear(l)
+table.move(out, 1, #out, 1, l)
+end
+return l
+end
+-- hash -> folder, rebuilt only after a change
+local function owners(kind)
+local l = list(kind)
+local c = cache[kind]
+if c and c.list == l then return c.map end
+local map = {}
+for _, f in ipairs(l) do
+for _, h in ipairs(f.items) do map[h] = f end
+end
+cache[kind] = {list = l, map = map}
+return map
+end
+local function esc(s)
+return (s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+local function cleanName(s)
+s = string.gsub(tostring(s), "%s+", " ")
+s = string.match(s, "^%s*(.-)%s*$")
+local cut = utf8.len(s) and utf8.offset(s, MAX_NAME + 1)
+if cut then s = string.sub(s, 1, cut - 1) end
+return s
+end
+local function countText(kind, f)
+local n = #f.items
+return "Folder \u{00B7} " .. n .. " " .. kind .. (n == 1 and "" or "s")
+end
+-- folder UI must not show up as results in the global search
+local function dropSearch(root)
+pcall(function()
+local S = Util.Search
+local E = S.Entries
+for i = #E, 1, -1 do
+local o = E[i].Obj
+if typeof(o) == "Instance" and (o == root or o:IsDescendantOf(root)) then
+S.Items[o] = nil
+table.remove(E, i)
+end
+end
+end)
+end
+local function syncMoves()
+pendingMoves = false
+local page = pages.moveset
+if not page then return end
+local box = page.List
+local gate = Util.ListGate.Get(box)
+if not gate then return end
+local own = owners("moveset")
+for _, rec in moveRecs do
+gate.hide[rec.row] = own[rec.m.Hash] and true or nil
+end
+local alive = {}
+for i, f in ipairs(list("moveset")) do
+alive[f] = true
+local h = headers[f]
+if not h or h.row.Parent ~= box then
+local item = UI.CreateItemListItem(box)
+local name = UI.CreateText(item, " ", 20, Enum.TextXAlignment.Left)
+local desc = UI.CreateText(item, " ", 12, Enum.TextXAlignment.Left)
+name.Name, desc.Name = "LabelName", "LabelDesc"
+local pad = item:FindFirstChildOfClass("UIPadding")
+if pad then pad.PaddingRight = UDim.new(0, 34) end
+local icon = D.Icon(item.Parent, item)
+icon.AnchorPoint = Vector2.new(1, 0)
+icon.Position = UDim2.new(1, -10, 0, 10)
+Util.LinkDestroyI2C(item, item.Activated:Connect(function() folderPage(page, "moveset", f) end))
+dropSearch(item)
+h = {row = item.Parent, name = name, desc = desc}
+headers[f] = h
+end
+h.name.Text = esc(f.name) .. " &gt;"
+h.desc.Text = countText("moveset", f)
+h.row.Name = f.name
+h.row.LayoutOrder = i - BASE
+end
+for f, h in headers do
+if not alive[f] then
+headers[f] = nil
+h.row:Destroy()
+end
+end
+table.sort(gate.rows, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
+gate.Sync()
+if gate.active then gate.Pump() end
+end
+local function queueMoves()
+if pendingMoves then return end
+pendingMoves = true
+task.defer(syncMoves)
+end
+local function refresh(kind)
+if kind == "moveset" then
+queueMoves()
+else
+local gate = pages.dance and Util.ListGate.Get(pages.dance.List)
+if gate then
+gate.dirty = true
+gate.Queue()
+end
+end
+for o in views do
+if o.refresh and o.kind == kind then o.refresh() end
+end
+end
+local function changed(kind)
+cache[kind] = nil
+if not pendingSave then
+pendingSave = true
+task.defer(function()
+pendingSave = false
+pcall(Util.SaveFlush)
+end)
+end
+refresh(kind)
+end
+-- folder = nil returns the item to the unorganized list
+local function assign(kind, hash, folder)
+for _, f in ipairs(list(kind)) do
+local i = table.find(f.items, hash)
+if i then table.remove(f.items, i) end
+end
+if folder then table.insert(folder.items, hash) end
+changed(kind)
+end
+local function hostOf(inst)
+while inst and inst.Parent ~= WindowContent do inst = inst.Parent end
+return inst
+end
+local function slide(page, x, direction)
+local tween = TweenService:Create(page, TweenInfo.new(0.5, Enum.EasingStyle.Cubic, direction), {
+Position = UDim2.new(0.5, x, 0.5, 0),
+})
+tween:Play()
+return tween
+end
+local function openOverlay(page, host)
+local o = {page = page, host = host}
+page.ZIndex = host.ZIndex + 1
+page.Position = UDim2.new(0.5, 360, 0.5, 0)
+page.Visible = true
+page.Interactable = false
+host.Interactable = false
+views[o] = true
+slide(page, 0, Enum.EasingDirection.In).Completed:Once(function()
+if not o.closed then page.Interactable = true end
+end)
+return o
+end
+-- instant = another overlay opens right after this one on the same host
+local function close(o, instant)
+if o.closed then return end
+o.closed = true
+views[o] = nil
+o.page.Interactable = false
+local function finish()
+if o.done then return end
+o.done = true
+if o.gate then
+o.gate.token += 1
+o.gate.SetActive(false)
+end
+if o.host.Parent then o.host.Interactable = true end
+o.page:Destroy()
+end
+if instant then
+finish()
+return
+end
+slide(o.page, 360, Enum.EasingDirection.Out).Completed:Once(finish)
+task.delay(3, finish)
+end
+local function dialog(host, title, build)
+local page = UI.CreatePage()
+local o = openOverlay(page, host)
+UI.CreateButton(page, "&lt; Cancel", 20).Activated:Connect(function() close(o) end)
+UI.CreateText(page, title, 18, Enum.TextXAlignment.Center)
+build(page, o)
+dropSearch(page)
+end
+chooseDialog = function(kind, m, from)
+local host = hostOf(from)
+if not host then return end
+local current = owners(kind)[m.Hash]
+dialog(host, "Folder for " .. m.Name, function(page, o)
+UI.CreateButton(page, "+ Create Folder", 20).Activated:Connect(function()
+if o.closed then return end
+close(o, true)
+namePrompt(host, kind, nil)
+end)
+for _, f in ipairs(list(kind)) do
+UI.CreateButton(page, (f == current and CHECK .. " " or "") .. esc(f.name), 18).Activated:Connect(function()
+if o.closed then return end
+close(o)
+assign(kind, m.Hash, f)
+end)
+end
+if current then
+UI.CreateButton(page, "Remove from " .. esc(current.name), 18).Activated:Connect(function()
+if o.closed then return end
+close(o)
+assign(kind, m.Hash, nil)
+end)
+end
+end)
+end
+namePrompt = function(host, kind, folder)
+dialog(host, folder and "Rename folder" or ("New " .. kind .. " folder"), function(page, o)
+local box = UI.CreateTextbox(page, folder and folder.name or "", "Folder name", 20)
+local function confirm()
+if o.closed then return end
+local name = cleanName(box.Text)
+if name == "" then
+Util.Notify("Type a folder name first.")
+return
+end
+if folder then
+close(o)
+folder.name = name
+changed(kind)
+else
+close(o, true)
+local f = {name = name, items = {}}
+table.insert(list(kind), 1, f)
+changed(kind)
+picker(host, kind, f)
+end
+end
+UI.CreateButton(page, folder and "Save" or "Create", 20).Activated:Connect(confirm)
+box.FocusLost:Connect(function(enter)
+if enter then confirm() end
+end)
+end)
+end
+-- folder contents and the item picker are both the pooled virtual list over the same records
+local function listOverlay(host, kind, placeholder, opts)
+local page = UI.CreateItemListPage()
+local o = openOverlay(page, host)
+local gate = Util.ListGate.Virtual(page, kind == "moveset" and moveRecs or Util.DanceStore, false)
+opts.kind = kind
+gate.opts = opts
+o.gate, o.kind = gate, kind
+o.refresh = function()
+for _, r in gate.pool do r.rec = nil end
+gate.dirty = true
+gate.Queue()
+end
+page.Search.Box.PlaceholderText = placeholder
+page.Back.Activated:Connect(function() close(o) end)
+gate.SetActive(true)
+return o
+end
+picker = function(host, kind, folder)
+listOverlay(host, kind, "Add to " .. folder.name, {
+noHeart = true,
+text = function(rec)
+local cur = owners(kind)[rec.m.Hash]
+if cur == folder then
+return CHECK .. " " .. rec.m.Name, "In this folder - tap to remove"
+elseif cur then
+return rec.m.Name, "In " .. esc(cur.name) .. " - tap to move here"
+end
+return rec.m.Name, rec.sub
+end,
+click = function(rec)
+if not table.find(list(kind), folder) then return end
+pcall(Util.FX.Click, "click", 1, 1)
+local target = nil
+if owners(kind)[rec.m.Hash] ~= folder then target = folder end
+assign(kind, rec.m.Hash, target)
+end,
+})
+end
+folderOptions = function(host, kind, folder, view)
+dialog(host, esc(folder.name), function(page, o)
+UI.CreateButton(page, "Rename", 20).Activated:Connect(function()
+if o.closed then return end
+close(o, true)
+namePrompt(host, kind, folder)
+end)
+local armed = false
+local del, delText = UI.CreateButton(page, "Delete folder", 20)
+del.Activated:Connect(function()
+if o.closed then return end
+if not armed then
+armed = true
+delText.Text = "Tap again to delete (items are kept)"
+return
+end
+close(o, true)
+close(view)
+local l = list(kind)
+local i = table.find(l, folder)
+if i then table.remove(l, i) end
+changed(kind)
+end)
+end)
+end
+folderPage = function(host, kind, folder)
+local view
+view = listOverlay(host, kind, "Seek in " .. folder.name, {
+accept = function(rec) return owners(kind)[rec.m.Hash] == folder end,
+head = function(filter)
+if filter ~= "" then return {} end
+return {
+{title = "+ Add " .. kind .. "s", sub = countText(kind, folder), key = "",
+open = function(page) picker(page, kind, folder) end},
+{title = "Folder options", sub = "Rename or delete " .. esc(folder.name), key = "",
+open = function(page) folderOptions(page, kind, folder, view) end},
+}
+end,
+})
+end
+-- monochrome icon drawn from frames so it follows the row's text color like the heart does
+function D.Icon(parent, item)
+local lbl = item:FindFirstChild("LabelName", true)
+local icon = Util.Instance("Frame", parent)
+icon.BackgroundTransparency = 1
+icon.BorderSizePixel = 0
+icon.Size = UDim2.fromOffset(18, 14)
+icon.ZIndex = item.ZIndex + 5
+local tab = Util.Instance("Frame", icon)
+tab.Position = UDim2.fromOffset(1, 0)
+tab.Size = UDim2.fromOffset(7, 3)
+tab.BorderSizePixel = 0
+local body = Util.Instance("Frame", icon)
+body.Position = UDim2.fromOffset(1, 3)
+body.Size = UDim2.fromOffset(16, 10)
+body.BackgroundTransparency = 1
+body.BorderSizePixel = 0
+local stroke = Util.Instance("UIStroke", body)
+stroke.Thickness = 1.5
+local function paint()
+local c = lbl and lbl.TextColor3 or Color3.new(1, 1, 1)
+tab.BackgroundColor3 = c
+stroke.Color = c
+end
+if lbl then Util.LinkDestroyI2C(icon, lbl:GetPropertyChangedSignal("TextColor3"):Connect(paint)) end
+paint()
+return icon
+end
+-- called for every heart; m is a module, or a function returning what a pooled row shows right now
+function D.Button(kind, m, item)
+local pad = item:FindFirstChildOfClass("UIPadding")
+if pad then pad.PaddingRight = UDim.new(0, 66) end
+local row = item.Parent
+local button = Util.Instance("TextButton", row)
+button.Name = "FolderButton"
+button.AnchorPoint = Vector2.new(1, 0)
+button.Position = UDim2.new(1, -34, 0, 3)
+button.Size = UDim2.fromOffset(30, 28)
+button.BackgroundTransparency = 1
+button.BorderSizePixel = 0
+button.AutoButtonColor = false
+button.Text = ""
+button.ZIndex = item.ZIndex + 5
+local icon = D.Icon(button, item)
+icon.AnchorPoint = Vector2.new(0.5, 0.5)
+icon.Position = UDim2.new(0.5, 0, 0.5, 0)
+button.Activated:Connect(function()
+pcall(Util.FX.Click, "click", 1, 1)
+local target = m
+if type(target) == "function" then target = target() end
+if target and target.Hash then chooseDialog(kind, target, row) end
+end)
+end
+function D.AttachMoveset(m, item, opener)
+local row, hash = item.Parent, m.Hash
+if not (row and hash) then return end
+moveRecs[#moveRecs + 1] = {m = m, row = row, open = opener,
+sub = string.split(m.Description, "\n")[1], key = string.lower(m.Name .. " " .. m.Description)}
+if owners("moveset")[hash] then queueMoves() end
+end
+function D.Setup(kind, page)
+local gate = Util.ListGate.Get(page.List)
+if not gate then return end
+pages[kind] = page
+if kind == "moveset" then
+gate.hide = setmetatable({}, {__mode = "k"})
+syncMoves()
+return
+end
+gate.opts = {
+-- searching still finds foldered dances; the plain list shows only unorganized ones
+accept = function(rec, filter) return filter ~= "" or not owners("dance")[rec.m.Hash] end,
+head = function(filter)
+local out = {}
+for _, f in ipairs(list("dance")) do
+local key = string.lower(f.name)
+if filter == "" or string.find(key, filter, 1, true) then
+out[#out + 1] = {folder = f, title = esc(f.name), sub = countText("dance", f), key = key,
+open = function(p) folderPage(p, "dance", f) end}
+end
+end
+return out
+end,
+}
+gate.dirty = true
+gate.Queue()
+end
+-- modules were cleared (reload): drop rows and open folder views, keep the saved folders
+function D.Reset()
+for o in views do close(o, true) end
+table.clear(moveRecs)
+for _, h in headers do pcall(h.row.Destroy, h.row) end
+table.clear(headers)
+table.clear(cache)
+if pages.moveset then queueMoves() end
+if pages.dance then refresh("dance") end
+end
+return D
+end)()
+end)
 local MovesetsPage = UI.CreateItemListPage()
 pcall(function() Util.Search.Titles[MovesetsPage] = "Movesets" end)
 MovesetsPage.ZIndex = 1
@@ -51891,6 +53155,7 @@ Util.FCMark("moves")
 local MovesetsOpenButton = UI.CreateButton(MainPage, "Movesets &gt;", 20)
 BindListPageNav(MovesetsPage, MovesetsGate, MovesetsOpenButton)
 if Util.Fav and not pcall(Util.Fav.Setup, "moveset", MovesetsPage) then warn("[Favorites] Favorite Movesets page failed to build") end
+if Util.Folders and not pcall(Util.Folders.Setup, "moveset", MovesetsPage) then warn("[Folders] Movesets folders failed to build") end
 local DancesPage = UI.CreateItemListPage()
 pcall(function() Util.Search.Titles[DancesPage] = "Dances" end)
 DancesPage.ZIndex = 1
@@ -51902,6 +53167,7 @@ local DancesGate = Util.ListGate.Virtual(DancesPage, Util.DanceStore, false)
 local DancesOpenButton = UI.CreateButton(MainPage, "Dances &gt;", 20)
 BindListPageNav(DancesPage, DancesGate, DancesOpenButton)
 if Util.Fav and not pcall(Util.Fav.Setup, "dance", DancesPage) then warn("[Favorites] Favorite Dances page failed to build") end
+if Util.Folders and not pcall(Util.Folders.Setup, "dance", DancesPage) then warn("[Folders] Dance folders failed to build") end
 local KeybindsPage = UI.CreateItemListPage()
 pcall(function() Util.Search.Titles[KeybindsPage] = "Dance Keybinds" end)
 KeybindsPage.ZIndex = 1
@@ -52257,6 +53523,7 @@ Util.ClearAllChildrenGui(DancesPage.List)
 Util.ListGate.Reset(MovesetsPage.List)
 Util.ListGate.Reset(DancesPage.List)
 if Util.Fav then pcall(Util.Fav.Reset) end
+if Util.Folders then pcall(Util.Folders.Reset) end
 RefreshKeybinds()
 end
 local function GetModuleHash(m)
@@ -52566,7 +53833,7 @@ w += 0.1
 end
 if stale() then return end
 end
-local path = AssetGetPathFromFilename(file)
+local path = AssetGetPathFromFilename(file, Util.FullContents.ScopeOf[m])
 local entry = cacheGet(path)
 if not entry then
 if not fileExists(path) then
@@ -52788,7 +54055,7 @@ if detail and detail.Parent then return end
 host = host or MovesetsPage
 local page = UI.CreatePage()
 detail = page
-page.ZIndex = 2
+page.ZIndex = host.ZIndex + 1
 page.Position = UDim2.new(0.5, 360, 0.5, 0)
 page.Interactable = false
 page.Visible = true
@@ -52842,6 +54109,7 @@ end)
 end
 Util.LinkDestroyI2C(item, item.Activated:Connect(function() openDetail(MovesetsPage) end))
 if Util.Fav then pcall(Util.Fav.Attach, "moveset", m, item, openDetail) end
+if Util.Folders then pcall(Util.Folders.AttachMoveset, m, item, openDetail) end
 return m.Name
 end
 end
@@ -52867,7 +54135,7 @@ if detail and detail.Parent then return end
 host = host or DancesPage
 local page = UI.CreatePage()
 detail = page
-page.ZIndex = 2
+page.ZIndex = host.ZIndex + 1
 page.Position = UDim2.new(0.5, 360, 0.5, 0)
 page.Interactable = false
 page.Visible = true
@@ -52969,6 +54237,8 @@ GiveFunctionsToFunction(func)
 if Util.ReanimGuard then pcall(Util.ReanimGuard.Wrap, func) end
 local m = func()
 if m and type(m) == "table" then
+local scope = b_getfenv(func).__UHScope
+if scope then Util.FullContents.ScopeOf[m] = scope end
 if m.ModuleType == "MOVESET" then
 return AddMoveset(m)
 elseif m.ModuleType == "DANCE" then
@@ -53741,7 +55011,7 @@ function BSE.TorsoStatus()
 	return nil
 end
 
--- respawntp (same 5 options as the Hats config): handled exactly like the Torso Offset above - handed to HatReanimator.RespawnPosOverride only for the hat
+-- respawntp (same options as the Hats config, including Sky/On top of ReanimCharacter): handled exactly like the Torso Offset above - handed to HatReanimator.RespawnPosOverride only for the hat
 -- reanimation this effect starts, cleared when the effect ends / fails / is cancelled, RespawnPosition and its saved value are never written.
 BSE.RespawnNames = HatReanimator.RespawnPositionNames
 function BSE.GetRespawnTp() return S.RespTp end
@@ -59682,8 +60952,8 @@ return not stale()
 end
 local DL_BATCH = slow and 2 or 4 -- assets requested at once (a module's whole asset list is never fired in one burst)
 local Files = Util.AssetTrack.Files
-local function dead(entry) -- that asset's download already ended in failure: waiting longer cannot help
-local f = type(entry) == "string" and Files[AssetGetPathFromFilename((string.split(entry, "@")[1]))]
+local function dead(entry, scope) -- that asset's download already ended in failure: waiting longer cannot help
+local f = type(entry) == "string" and Files[AssetGetPathFromFilename((string.split(entry, "@")[1]), scope)]
 return not not (f and f.Status == "failed")
 end
 local queue, seen, fails, last = {MovementStyles[MovementStyleIndex]}, {}, 0, os.clock()
@@ -59706,7 +60976,7 @@ if not ready then worked = true end
 while not ready and w < 48 and not stale() do -- ~12 s at most for downloads still in flight
 local lost = false
 for _, entry in group do
-if dead(entry) then lost = true break end
+if dead(entry, Util.FullContents.ScopeOf[m]) then lost = true break end
 end
 if lost then break end
 task.wait(0.25)
@@ -59722,7 +60992,7 @@ if name and name:sub(-5) ~= ".anim" and name:sub(-6) ~= ".anims" then
 if not idle() then return end
 local ids = Util.PreloadIds
 local had = ids and ids[name]
-AssetGetContentId(name)
+AssetGetContentId(name, Util.FullContents.ScopeOf[m])
 if not had then worked = true task.wait() end -- first registration of a file: one frame; already registered files: nothing
 end
 end
@@ -59770,7 +61040,8 @@ for _, line in Util.AssetTrack.History do InitLogsText.Add(line) end
 ClearModules()
 table.clear(UserModulesListor)
 Util.FullContents.EnsureReadme()
-Util.FullContents.Refresh()
+Util.FullContents.Unzip(InitLogsText.Add)
+Util.FullContents.Refresh(InitLogsText.Add)
 Util.UINotify("Checking hashes...", 0.05)
 InitLogsText.Add("\n[LOG] Checking SHA1 hashes...")
 local filesofbuiltins = {"v_moveset1.lua", "v_moveset2.lua", "v_moveset3.lua", "v_dance1.lua", "v_dance2.lua", "d_limbmap.lua", "d_hatsmap.lua"}
@@ -60173,7 +61444,7 @@ end
 InitLogsText.Add("\n[LOG] " .. #userfiles .. " user module file(s) found in Full contents + Modules.")
 if Util.ModuleProgress then Util.ModuleProgress.Total = Util.ModuleProgress.Total + #userfiles end
 RunPhase(userfiles, function(i, path)
-local x = path:match("[^/\\]+$") or path
+local x = Util.FullContents.Key(path)
 local data = nil
 xpcall(function()
 InitLogsText.Add("\n[LOG] Reading local USER " .. x .. "...")
@@ -60185,7 +61456,7 @@ return data
 end, function(i, path, data)
 if type(data) ~= "string" or data == "" then return end
 data = data:gsub("^\239\187\191", "")
-local x = path:match("[^/\\]+$") or path
+local x = Util.FullContents.Key(path)
 xpcall(function()
 local blocked = Util.Security and Util.Security.GateModule(path, data)
 if blocked then
@@ -60196,6 +61467,7 @@ InitLogsText.Add("\n[LOG] Loadstringing USER " .. x .. "...")
 Sched.Pace()
 local func, comperr = loadstring(data, "Uhhhhhh :: " .. x)
 if func then
+Util.FullContents.ScopeChunk(func, path)
 if Util.ReanimGuard then pcall(Util.ReanimGuard.Wrap, func) end
 local list = func()
 if modular then
@@ -65478,7 +66750,7 @@ do
 end
 
 -- [RELIABILITY MODE + RELIABLE UI]
--- Novoline UI = the Novoline shell above (Novoline_UI.lua; internal mode id stays "original"). Reliable UI = a separate compact interface: sidebar on PC, bottom bar on mobile, no blur; the Features tab uses one-shot tweens only (ANIM_ON flag).
+-- Novoline UI = the Novoline shell above (Novoline_UI.lua; internal mode id stays "original"). Reliable UI = a separate compact interface: left-docked vertical sidebar on every device, no blur; all motion is one-shot tweens (follows FX.Settings.Transitions).
 -- It reuses the shell's bound host data (Util.Shell.Host: commands, steppers, player actions, music, server) and hosts the ORIGINAL Feature Center pages
 -- (Util.FC.Goto into WindowContent), so no feature is re-implemented and switching interfaces only re-parents UI (reanimation / ownership untouched).
 -- Preference: SaveData.ReliabilityMode (direct field, same convention as ShellStart / MuteUISound). nil = never saved = OFF by default (the Novoline UI is the recommended interface). ON = Reliable UI is the default choice.
@@ -65499,14 +66771,18 @@ do
 		local function warnErr(tag, e) warn("[ReliableUI] " .. tag .. ": " .. tostring(e)) end
 
 		-- ---------- primitives ----------
-		local M = {compact = false, touch = false, row = 32, ts = 14, h2 = 42, cw = 60, bw = 76, vp = Vector2.new(1280, 720)}
+		local M = {compact = false, touch = false, row = 34, ts = 14, h2 = 42, cw = 60, bw = 76, scale = 1, vp = Vector2.new(1280, 720)}
 		local function measure()
 			local cam = workspace.CurrentCamera
 			local vp = cam and cam.ViewportSize or M.vp
 			if vp.X < 1 then return end
+			-- the UI scale preference lives on UIMainFrame: lay out in pre-scale units so the dock stays on the real screen edge
+			local us = UIMainFrame:FindFirstChildOfClass("UIScale")
+			M.scale = us and us.Scale > 0 and us.Scale or 1
+			vp = vp / M.scale
 			M.vp, M.compact, M.touch = vp, vp.X < 720 or vp.Y < 460, UIS.TouchEnabled
 			local big = M.compact or M.touch
-			M.row, M.ts, M.cw, M.bw = big and 40 or 32, 14, big and 68 or 60, big and 68 or 76
+			M.row, M.ts, M.cw, M.bw = M.touch and 42 or (M.compact and 40 or 34), 14, big and 68 or 60, big and 68 or 76
 			M.h2 = math.max(M.row, M.ts * 2 + 14)
 		end
 		measure()
@@ -65522,12 +66798,186 @@ do
 			for k, v in props or {} do t[k] = v end
 			return t
 		end
+		-- ---------- motion ("dock" language): one-shot tweens, quint for travel, a soft back-ease for small parts ----------
+		local TS = game:GetService("TweenService")
+		local T_FAST = TweenInfo.new(0.09, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		local T_MED = TweenInfo.new(0.18, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+		local MO = {
+			slide = TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+			out = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+			spring = TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+			ripple = TweenInfo.new(0.36, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		}
+		local function animOn()
+			local s = Util.FX and Util.FX.Settings
+			return not s or s.Transitions ~= false
+		end
+		local function lite()
+			local ok, v = pcall(function() return Util.FX.Lite() end)
+			return ok and v == true
+		end
+		local function tw(o, info, props)
+			if not (o and o.Parent) then return end
+			if not animOn() then for k, v in props do o[k] = v end return end
+			pcall(function() TS:Create(o, info, props):Play() end)
+		end
+		local function isPress(i) return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch end
+		-- hover highlight, press squish + rebound, touch ripple. Never sinks input and never delays Activated.
+		-- Buttons inside a UIListLayout are not scaled (that would shift their neighbours).
+		local function pressable(b, r)
+			if b:GetAttribute("Motion") then return b end
+			b:SetAttribute("Motion", true)
+			b.AutoButtonColor = false
+			local soft = b.AutomaticSize ~= Enum.AutomaticSize.None -- auto-sized chips get no overlay child
+			local shade, scale, ripple
+			if not soft then
+				shade = mk("Frame", b, {Name = "Shade", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = b.ZIndex + 1, Active = false})
+				corner(shade, r or 8)
+			end
+			local hover, down = false, false
+			local function paint(info)
+				if shade then
+					tw(shade, T_FAST, {BackgroundTransparency = down and 0.84 or hover and 0.93 or 1})
+				else
+					tw(b, T_FAST, {BackgroundTransparency = down and 0.3 or hover and 0.12 or 0})
+				end
+				if b.Parent and not b.Parent:FindFirstChildOfClass("UIListLayout") then
+					if not scale then scale = mk("UIScale", b) end
+					tw(scale, info, {Scale = down and 0.93 or hover and 1.04 or 1})
+				end
+			end
+			local function release() down = false paint(MO.spring) end
+			b.MouseEnter:Connect(function()
+				if UIS:GetLastInputType() == Enum.UserInputType.MouseMovement then hover = true paint(T_MED) end
+			end)
+			b.MouseLeave:Connect(function() hover = false release() end)
+			b.InputBegan:Connect(function(i)
+				if not isPress(i) then return end
+				down = true
+				paint(T_FAST)
+				if i.UserInputType == Enum.UserInputType.Touch and not soft and animOn() and not lite() and b.AbsoluteSize.X > 0 then
+					if not ripple then
+						b.ClipsDescendants = true
+						ripple = mk("Frame", b, {Name = "Ripple", AnchorPoint = Vector2.new(0.5, 0.5), SizeConstraint = Enum.SizeConstraint.RelativeXX, BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = b.ZIndex + 1, Active = false})
+						corner(ripple, 999)
+					end
+					ripple.Position = UDim2.fromScale(math.clamp((i.Position.X - b.AbsolutePosition.X) / b.AbsoluteSize.X, 0, 1), 0.5)
+					ripple.Size, ripple.BackgroundTransparency = UDim2.fromScale(0.15, 0.15), 0.8
+					tw(ripple, MO.ripple, {Size = UDim2.fromScale(2.2, 2.2), BackgroundTransparency = 1})
+				end
+				local c
+				c = i.Changed:Connect(function()
+					if i.UserInputState == Enum.UserInputState.End or i.UserInputState == Enum.UserInputState.Cancel then
+						c:Disconnect()
+						release()
+					end
+				end)
+			end)
+			b.InputEnded:Connect(function(i) if isPress(i) then release() end end)
+			return b
+		end
 		local function btn(parent, str, fn, props)
-			local b = mk("TextButton", parent, {BackgroundColor3 = COL.item, BorderSizePixel = 0, AutoButtonColor = true, Text = str, TextColor3 = COL.text, Font = Enum.Font.GothamBold, TextSize = M.ts})
+			local b = mk("TextButton", parent, {BackgroundColor3 = COL.item, BorderSizePixel = 0, AutoButtonColor = false, Text = str, TextColor3 = COL.text, Font = Enum.Font.GothamBold, TextSize = M.ts})
 			corner(b, 8)
 			for k, v in props or {} do b[k] = v end
 			if fn then b.Activated:Connect(fn) end
-			return b
+			return pressable(b)
+		end
+		-- turns a button into a sliding switch; the first paint is instant, later changes animate
+		local function paintSwitch(sw, on)
+			local knob, st = sw:FindFirstChild("Knob"), sw:FindFirstChild("State")
+			local first = not knob
+			if first then sw.Text, sw.Size = "", UDim2.fromOffset(M.cw, M.row - 6) end
+			local d = sw.Size.Y.Offset - 8
+			local goal = on and UDim2.new(1, -(d / 2 + 4), 0.5, 0) or UDim2.new(0, d / 2 + 4, 0.5, 0)
+			if first then
+				for _, o in {sw, sw:FindFirstChild("Shade")} do
+					local c = o:FindFirstChildOfClass("UICorner")
+					if c then c.CornerRadius = UDim.new(1, 0) end
+				end
+				st = label(sw, "", {Name = "State", Size = UDim2.new(1, -(d + 8), 1, 0), Font = Enum.Font.GothamBold, TextSize = M.ts - 3, TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = false})
+				knob = mk("Frame", sw, {Name = "Knob", AnchorPoint = Vector2.new(0.5, 0.5), Position = goal, Size = UDim2.fromOffset(d, d), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0})
+				corner(knob, 999)
+			end
+			st.Text = on and "ON" or "OFF"
+			st.Position = UDim2.fromOffset(on and 2 or d + 6, 0)
+			if first then
+				sw.BackgroundColor3 = on and COL.on or COL.off
+				return
+			end
+			tw(sw, T_MED, {BackgroundColor3 = on and COL.on or COL.off})
+			if knob.Position ~= goal then
+				tw(knob, T_FAST, {Size = UDim2.fromOffset(d + 7, d - 3)})
+				tw(knob, MO.spring, {Position = goal})
+				task.delay(0.1, function() tw(knob, MO.spring, {Size = UDim2.fromOffset(d, d)}) end)
+			end
+		end
+		-- slider rail under a stepper label: fill and knob glide to the value
+		local function meter(row, lo, hi, b)
+			local track = mk("Frame", row, {Name = "Meter", Position = UDim2.new(0, 10, 1, -6), Size = UDim2.new(1, -(b * 2 + 110), 0, 2), BackgroundColor3 = COL.off, BorderSizePixel = 0})
+			corner(track, 2)
+			local fill = mk("Frame", track, {Size = UDim2.fromScale(0, 1), BackgroundColor3 = COL.accent, BorderSizePixel = 0})
+			corner(fill, 2)
+			local knob = mk("Frame", track, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = COL.tag, BorderSizePixel = 0})
+			corner(knob, 999)
+			return function(v, instant)
+				local x = math.clamp(((tonumber(v) or lo) - lo) / math.max(hi - lo, 1e-6), 0, 1)
+				if instant then
+					fill.Size, knob.Position = UDim2.fromScale(x, 1), UDim2.fromScale(x, 0.5)
+				else
+					tw(fill, T_MED, {Size = UDim2.fromScale(x, 1)})
+					tw(knob, MO.spring, {Position = UDim2.fromScale(x, 0.5)})
+				end
+			end
+		end
+		local function pulse(t)
+			t.TextColor3 = COL.tag
+			tw(t, MO.slide, {TextColor3 = COL.text})
+		end
+		local function flash(o, base)
+			if not (animOn() and o) then return end
+			tw(o, T_FAST, {BackgroundColor3 = COL.on})
+			task.delay(0.18, function() tw(o, T_MED, {BackgroundColor3 = base or COL.item}) end)
+		end
+		local function focusable(tb)
+			local st = mk("UIStroke", tb, {Color = COL.accent, Thickness = 1, Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
+			local base = tb.BackgroundColor3
+			tb.Focused:Connect(function()
+				tw(st, T_MED, {Transparency = 0, Thickness = 2})
+				tw(tb, T_MED, {BackgroundColor3 = base:Lerp(Color3.new(1, 1, 1), 0.07)})
+			end)
+			tb.FocusLost:Connect(function()
+				tw(st, T_MED, {Transparency = 1, Thickness = 1})
+				tw(tb, T_MED, {BackgroundColor3 = base})
+			end)
+			return tb
+		end
+		-- staggered fade-in of the first rows of a freshly rendered list
+		local function appear(list)
+			if not (list and animOn()) or lite() then return end
+			local items = {}
+			for _, c in list:GetChildren() do
+				if c:IsA("GuiObject") and c.Visible then items[#items + 1] = c end
+			end
+			table.sort(items, function(x, y) return x.LayoutOrder < y.LayoutOrder end)
+			for i = 1, math.min(#items, 9) do
+				local saved = {}
+				local function hide(o, prop)
+					local v = o[prop]
+					if v < 1 then saved[#saved + 1] = {o, prop, v} o[prop] = 1 end
+				end
+				local all = items[i]:GetDescendants()
+				all[#all + 1] = items[i]
+				for _, o in all do
+					if o:IsA("GuiObject") then
+						hide(o, "BackgroundTransparency")
+						if o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox") then hide(o, "TextTransparency") end
+					end
+				end
+				task.delay((i - 1) * 0.025, function()
+					for _, s in saved do tw(s[1], T_MED, {[s[2]] = s[3]}) end
+				end)
+			end
 		end
 		local function clearList(o)
 			for _, c in o:GetChildren() do
@@ -65543,7 +66993,7 @@ do
 		local function itemFrame(parent, h, order, class)
 			local f = mk(class or "Frame", parent, {Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = COL.item, BorderSizePixel = 0, LayoutOrder = order})
 			corner(f, 8)
-			if class == "TextButton" then f.Text, f.AutoButtonColor = "", true end
+			if class == "TextButton" then f.Text = "" pressable(f) end
 			return f
 		end
 		local function twoLine(parent, name, desc, rightPad)
@@ -65574,42 +67024,25 @@ do
 		end
 		local function confirmBtn(parent, str, fn, w)
 			local b, armed
+			local presses = 0
+			local function arm(v)
+				armed, b.Text = v, v and "Confirm?" or str
+				tw(b, T_MED, {BackgroundColor3 = v and COL.accent or COL.item})
+			end
 			b = rightBtn(parent, str, function()
+				presses += 1
 				if not armed then
-					armed, b.Text = true, "Confirm?"
-					task.delay(3, function() if b.Parent then armed, b.Text = false, str end end)
+					arm(true)
+					local mine = presses
+					task.delay(3, function() if b.Parent and mine == presses then arm(false) end end)
 					return
 				end
-				armed, b.Text = false, str
+				arm(false)
 				fn()
 			end, w)
 			return b
 		end
-
-		-- ---------- Features tab animations: one-shot TweenService tweens only (no RunService, no loops, no blur) ----------
-		local TS = game:GetService("TweenService")
-		local ANIM_ON = true -- false: every Features-tab transition is applied instantly
 		local ORIGINAL_FALLBACK = true -- a feature without a native builder (Iface.Native) still opens its original page, tagged "Classic"; set false once every feature has a native builder
-		local T_FAST = TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-		local T_MED = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-		local function tw(o, info, props)
-			if not (o and o.Parent) then return end
-			if not ANIM_ON then for k, v in props do o[k] = v end return end
-			pcall(function() TS:Create(o, info, props):Play() end)
-		end
-		local function isPress(i) return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch end
-		-- press/release feedback: a white shade child fades in on press and out on release; it never sinks input and is independent of the button's own color
-		local function pressable(b, r)
-			b.AutoButtonColor = false
-			local s = mk("Frame", b, {Name = "Shade", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = b.ZIndex + 1, Active = false})
-			corner(s, r or 8)
-			local function up() tw(s, T_FAST, {BackgroundTransparency = 1}) end
-			b.InputBegan:Connect(function(i) if isPress(i) then tw(s, T_FAST, {BackgroundTransparency = 0.86}) end end)
-			b.InputEnded:Connect(function(i) if isPress(i) then up() end end)
-			b.MouseLeave:Connect(up)
-			return b
-		end
-
 		-- ---------- state ----------
 		local Iface = {}
 		Util.Interface = Iface
@@ -65617,12 +67050,13 @@ do
 		Shell.Reliable = R
 		local PAGES = {"Home", "Features", "Players", "Music", "Settings"}
 		local built
-		local layer, canvas, panel, panelCorner, side, headerFrame, content, bottom, menuBtn, titleLbl, backBtn, closeBtn, card, sideTitle, sideSub, sideList
-		local sideBtns, bottomBtns, pageFrames, renderers = {}, {}, {}, {}
+		local layer, canvas, panel, panelCorner, side, headerFrame, content, menuBtn, titleLbl, backBtn, closeBtn, card, sideTitle, sideSub, sideList
+		local rail, veil, safeProbe
+		local sideBtns, pageFrames, renderers = {}, {}, {}
 		local featList, featHost, hostHolder, hostScale
 		local featView, featScroll, featCols = nil, nil, 1
 		local homeSearch, homeChips, homeList, musSearch, musList, plList, setList
-		local lockConn, fillConn, camConn
+		local lockConn, fillConn, camConn, safeConn, scaleConn
 		local lastKey
 
 		-- ---------- preference + Performance-page switch ----------
@@ -65675,43 +67109,126 @@ do
 			musSearch.Position, musSearch.Size, musSearch.TextSize = UDim2.fromOffset(8, 8), UDim2.new(1, -16, 0, M.row), M.ts
 			musList.Position, musList.Size = UDim2.fromOffset(0, y1), UDim2.new(1, 0, 1, -y1)
 		end
+		local NAV_ICONS = {Home = "\u{1F3E0}", Features = "\u{2728}", Players = "\u{1F465}", Music = "\u{1F3B5}", Settings = "\u{2699}\u{FE0F}"}
+		local NAV_GAP = 4
+		local dock = {x = 0, y = 0, w = 640, ly = 200}
+		local nav = {top = 58, h = 34, stacked = false, labels = true}
+		local winToken, railToken, veilToken, lastView = 0, 0, 0, nil
+
+		-- screen insets in layout units: Roblox top bar plus device notches / home indicator
+		local function insets()
+			local top, left, right, bottom = 0, 0, 0, 0
+			pcall(function() top = game:GetService("GuiService"):GetGuiInset().Y end)
+			pcall(function()
+				local full, safe = Util.TopGui, safeProbe
+				if safe.AbsoluteSize.X <= 0 then return end
+				local p, o = safe.AbsolutePosition, full.AbsolutePosition
+				local function cl(v) return math.clamp(v, 0, 100) end
+				left, top = cl(p.X - o.X), math.max(top, cl(p.Y - o.Y))
+				right = cl(o.X + full.AbsoluteSize.X - p.X - safe.AbsoluteSize.X)
+				bottom = cl(o.Y + full.AbsoluteSize.Y - p.Y - safe.AbsoluteSize.Y)
+			end)
+			local s = M.scale
+			return math.ceil(top / s), math.ceil(left / s), math.ceil(right / s), math.ceil(bottom / s)
+		end
+		local function capPos(on)
+			if nav.stacked then return UDim2.new(0, 0, 1, -15) end
+			return UDim2.fromOffset(on and 39 or 36, 0)
+		end
+		local function iconPos() return nav.stacked and UDim2.fromOffset(0, 1) or UDim2.fromOffset(9, 0) end
+		-- the accent rail stretches toward the new tab, then settles onto it
+		local function moveRail(animate)
+			local i = table.find(PAGES, R.page) or 1
+			local y, h = nav.top + (i - 1) * (nav.h + NAV_GAP) + 7, nav.h - 14
+			railToken += 1
+			local goal = {Position = UDim2.fromOffset(1, y), Size = UDim2.fromOffset(3, h)}
+			if not (animate and animOn()) then rail.Position, rail.Size = goal.Position, goal.Size return end
+			local from = rail.Position.Y.Offset
+			local lo, hi = math.min(from, y), math.max(from + rail.Size.Y.Offset, y + h)
+			tw(rail, T_FAST, {Position = UDim2.fromOffset(1, lo), Size = UDim2.fromOffset(3, hi - lo)})
+			local mine = railToken
+			task.delay(0.09, function() if mine == railToken then tw(rail, MO.spring, goal) end end)
+		end
+		local function paintNav(animate)
+			for name, b in sideBtns do
+				local on = name == R.page
+				local icon, cap = b:FindFirstChild("Icon"), b:FindFirstChild("Cap")
+				local color = on and COL.accent or COL.item
+				if animate then
+					tw(b, T_MED, {BackgroundColor3 = color})
+					tw(cap, MO.spring, {Position = capPos(on)})
+					if on then icon.Position = iconPos() - UDim2.fromOffset(0, 5) end
+					tw(icon, MO.spring, {Position = iconPos()})
+				else
+					b.BackgroundColor3 = color
+					cap.Position, icon.Position = capPos(on), iconPos()
+				end
+			end
+			moveRail(animate)
+		end
+		local function veilTo(from, to, info, dur)
+			veilToken += 1
+			local mine = veilToken
+			if not animOn() then veil.Visible = false return end
+			veil.Visible, veil.BackgroundTransparency = true, from
+			tw(veil, info, {BackgroundTransparency = to})
+			if to >= 1 then task.delay(dur, function() if mine == veilToken and veil then veil.Visible = false end end) end
+		end
 		local function relayout()
 			if not built then return end
 			measure()
+			if not scaleConn then
+				local us = UIMainFrame:FindFirstChildOfClass("UIScale")
+				if us then scaleConn = us:GetPropertyChangedSignal("Scale"):Connect(relayout) end
+			end
 			local vp = M.vp
 			canvas.Size = UDim2.fromOffset(vp.X, vp.Y)
-			local pw, ph, sw, gap
-			if M.compact then
-				pw, ph, sw, gap = math.min(vp.X - 16, 540), math.min(vp.Y - 16, 440), 72, 6
-			else
-				pw, ph, sw, gap = math.min(vp.X - 32, 640), math.min(vp.Y - 32, 400), 132, 8
+			local top, left, right, bottom = insets()
+			local aw, ph = vp.X - left - right, vp.Y - top - bottom
+			local sw = aw < 520 and 60 or M.compact and 116 or aw >= 1200 and 176 or 148
+			local cardW = aw - sw - 1
+			-- phones / tablets use the whole remaining width; with a mouse and keyboard the content column is capped
+			if not (M.compact or (M.touch and not UIS.KeyboardEnabled)) then
+				cardW = math.min(cardW, math.clamp(math.floor(aw * 0.4), 440, 640))
 			end
 			local hh = M.row + 4
-			local cardW = pw - sw - gap
 			local cw, ch = cardW - 12, ph - hh - 6
-			panel.Size = UDim2.fromOffset(pw, ph)
-			panelCorner.CornerRadius = UDim.new(0, 0)
-			side.Visible, bottom.Visible = true, false
+			dock.x, dock.y, dock.w, dock.ly = left, top, sw + 1 + cardW, top + math.floor(ph * 0.3)
+			panel.Position, panel.Size = UDim2.fromOffset(left, top), UDim2.fromOffset(dock.w, ph)
 			side.Position, side.Size = UDim2.fromOffset(0, 0), UDim2.fromOffset(sw, ph)
-			card.Position, card.Size = UDim2.fromOffset(sw + gap, 0), UDim2.fromOffset(cardW, ph)
+			card.Position, card.Size = UDim2.fromOffset(sw + 1, 0), UDim2.fromOffset(cardW, ph)
 			headerFrame.Position, headerFrame.Size = UDim2.fromOffset(0, 0), UDim2.fromOffset(cardW, hh)
 			content.Position, content.Size = UDim2.fromOffset(6, hh), UDim2.fromOffset(cw, ch)
-			sideTitle.Text = M.compact and "UH" or "Nooby's UH"
-			sideTitle.TextXAlignment = M.compact and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
-			sideTitle.Position, sideTitle.Size = UDim2.fromOffset(M.compact and 0 or 12, 8), UDim2.new(1, M.compact and 0 or -24, 0, 22)
-			sideSub.Visible = not M.compact
-			local top = M.compact and 36 or 54
-			sideList.Position, sideList.Size = UDim2.fromOffset(6, top), UDim2.new(1, -12, 1, -(top + 6))
-			menuBtn.Size, menuBtn.TextSize = UDim2.fromOffset(M.touch and 96 or 84, M.row), M.ts
-			backBtn.Size, backBtn.TextSize = UDim2.fromOffset(M.bw, M.row - 8), M.ts
-			closeBtn.Size, closeBtn.TextSize = UDim2.fromOffset(M.bw, M.row - 8), M.ts
-			titleLbl.TextSize = M.ts + 2
+			local wide = sw >= 140
+			sideTitle.Text = wide and "Nooby's UH" or "UH"
+			sideTitle.TextXAlignment = wide and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center
+			sideTitle.Position, sideTitle.Size = UDim2.fromOffset(wide and 12 or 0, 6), UDim2.new(1, wide and -24 or 0, 0, 22)
+			sideSub.Visible = wide and ph >= 360
+			nav.stacked = sw <= 64
+			nav.top = ph < 360 and 32 or wide and 58 or 40
+			nav.h = math.clamp(math.floor((ph - nav.top - 6 - NAV_GAP * (#PAGES - 1)) / #PAGES), 30, nav.stacked and 54 or M.row + 6)
+			nav.labels = not nav.stacked or nav.h >= 40
+			sideList.Position, sideList.Size = UDim2.fromOffset(6, nav.top), UDim2.new(1, -12, 1, -nav.top)
 			for _, b in sideBtns do
-				b.Size, b.TextSize = UDim2.new(1, 0, 0, M.row), M.compact and M.ts - 3 or M.ts
-				b.TextXAlignment = M.compact and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
-				local p = b:FindFirstChildOfClass("UIPadding")
-				if p then p.PaddingLeft, p.PaddingRight = UDim.new(0, M.compact and 2 or 12), UDim.new(0, M.compact and 2 or 6) end
+				b.Size = UDim2.new(1, 0, 0, nav.h)
+				local icon, cap = b:FindFirstChild("Icon"), b:FindFirstChild("Cap")
+				cap.Visible = nav.labels
+				if nav.stacked then
+					icon.Size, icon.TextSize = UDim2.new(1, 0, 1, nav.labels and -15 or 0), 18
+					icon.TextXAlignment = Enum.TextXAlignment.Center
+					cap.Size, cap.TextSize, cap.TextXAlignment = UDim2.new(1, 0, 0, 13), 10, Enum.TextXAlignment.Center
+				else
+					icon.Size, icon.TextSize = UDim2.new(0, 24, 1, 0), 16
+					icon.TextXAlignment = Enum.TextXAlignment.Center
+					cap.Size, cap.TextSize, cap.TextXAlignment = UDim2.new(1, -40, 1, 0), sw < 130 and M.ts - 2 or M.ts, Enum.TextXAlignment.Left
+				end
 			end
+			paintNav(false)
+			menuBtn.Size = UDim2.fromOffset(M.touch and 44 or 34, 84)
+			menuBtn.Position = UDim2.fromOffset(left, dock.ly)
+			backBtn.Size, backBtn.TextSize = UDim2.fromOffset(M.bw, M.row - 4), M.ts
+			closeBtn.Size, closeBtn.TextSize = UDim2.fromOffset(M.bw, M.row - 4), M.ts
+			titleLbl.TextSize = M.ts + 2
 			layoutHost(cw, ch)
 			layoutPages()
 			featCols = cw >= 420 and 2 or 1
@@ -65724,26 +67241,80 @@ do
 		end
 
 		-- ---------- navigation ----------
-		local function paintNav()
-			for name, b in sideBtns do b.BackgroundColor3 = name == R.page and COL.accent or COL.item end
-			for name, b in bottomBtns do b.BackgroundColor3 = name == R.page and COL.accent or COL.item end
-		end
 		local function updateHeader()
 			local sub = R.sub
 			local inSub = sub ~= nil and sub.page == R.page
 			backBtn.Visible = inSub
 			local x = inSub and (M.bw + 16) or 12
 			titleLbl.Position, titleLbl.Size = UDim2.fromOffset(x, 0), UDim2.new(1, -(x + M.bw + 14), 1, 0)
-			titleLbl.Text = inSub and sub.name or R.page
+			local title = inSub and sub.name or R.page
+			if titleLbl.Text ~= title then
+				titleLbl.Text = title
+				if animOn() then titleLbl.TextTransparency = 1 tw(titleLbl, MO.slide, {TextTransparency = 0}) end
+			end
+		end
+		local function listFor(name)
+			if name == "Home" then return homeList end
+			if name == "Players" then return plList end
+			if name == "Music" then return musList end
+			if name == "Settings" then return setList end
+			if R.sub and R.sub.page == name and R.sub.native then return featScroll end
+			return nil
+		end
+		-- slide out of the left edge, overshoot by a few pixels, settle; nav labels follow one by one
+		local function openDock()
+			local x, y, mine = dock.x, dock.y, winToken
+			if not animOn() then
+				panel.Position = UDim2.fromOffset(x, y)
+				side.BackgroundTransparency, card.BackgroundTransparency, veil.Visible = 0, 0, false
+				return
+			end
+			panel.Position = UDim2.fromOffset(-dock.w - 8, y)
+			side.BackgroundTransparency, card.BackgroundTransparency = 0.7, 0.7
+			veilTo(0, 1, MO.slide, 0.3)
+			tw(panel, MO.slide, {Position = UDim2.fromOffset(x + 7, y)})
+			tw(side, MO.slide, {BackgroundTransparency = 0})
+			tw(card, MO.slide, {BackgroundTransparency = 0})
+			task.delay(0.24, function() if mine == winToken then tw(panel, T_MED, {Position = UDim2.fromOffset(x, y)}) end end)
+			for i, name in PAGES do
+				local b = sideBtns[name]
+				for _, part in {"Icon", "Cap"} do
+					local l = b:FindFirstChild(part)
+					local goal = part == "Icon" and iconPos() or capPos(name == R.page)
+					l.TextTransparency, l.Position = 1, goal - UDim2.fromOffset(12, 0)
+					task.delay(0.05 + i * 0.03, function() tw(l, MO.spring, {TextTransparency = 0, Position = goal}) end)
+				end
+			end
+		end
+		local function showLauncher()
+			menuBtn.Visible = R.attached
+			if not R.attached then return end
+			menuBtn.Position = UDim2.fromOffset(-menuBtn.Size.X.Offset, dock.ly)
+			tw(menuBtn, MO.spring, {Position = UDim2.fromOffset(dock.x, dock.ly)})
 		end
 		function R.Show(name)
 			if not R.attached then return end
 			name = pageFrames[name] and name or R.page
+			local opening = not R.open
+			if opening then relayout() end
+			local sub = R.sub
+			local subName = sub and sub.page == name and sub.name or ""
+			local view = name .. "/" .. subName
+			local changed = view ~= lastView
+			lastView = view
+			-- pages move the way the rail moves (vertical); feature drill-down / back moves sideways
+			local dx, dy = 0, 0
+			if name ~= R.page then
+				dy = (table.find(PAGES, name) or 1) > (table.find(PAGES, R.page) or 1) and 22 or -22
+			else
+				dx = subName ~= "" and 26 or -26
+			end
 			R.open = true
+			if opening then winToken += 1 end
 			panel.Visible, menuBtn.Visible = true, false
 			R.page = name
-			for n, f in pageFrames do f.Visible = n == name end
-			paintNav()
+			for n, f in pageFrames do f.Visible, f.Position = n == name, UDim2.new() end
+			paintNav(changed and not opening)
 			updateHeader()
 			if name == "Home" and Shell.Refresh then pcall(Shell.Refresh) end
 			local r = renderers[name]
@@ -65751,11 +67322,32 @@ do
 				local ok, e = pcall(r)
 				if not ok then warnErr(name, e) end
 			end
+			if opening then
+				openDock()
+			elseif changed and animOn() and not (subName ~= "" and sub.native) then
+				pageFrames[name].Position = UDim2.fromOffset(dx, dy)
+				tw(pageFrames[name], MO.slide, {Position = UDim2.new()})
+				veilTo(0.1, 1, MO.slide, 0.3)
+			end
+			if opening or changed then appear(listFor(name)) end
 		end
 		function R.Close()
-			if not built then return end
+			if not (built and panel) then return end
+			local wasOpen = R.open
 			R.open = false
-			panel.Visible, menuBtn.Visible = false, R.attached
+			winToken += 1
+			local mine = winToken
+			local function done()
+				if mine ~= winToken or not panel then return end
+				panel.Visible = false
+				showLauncher()
+			end
+			if not (wasOpen and panel.Visible and animOn()) then done() return end
+			veilTo(1, 0, MO.out, 0.2)
+			tw(panel, MO.out, {Position = UDim2.fromOffset(-dock.w - 8, dock.y)})
+			tw(side, MO.out, {BackgroundTransparency = 0.7})
+			tw(card, MO.out, {BackgroundTransparency = 0.7})
+			task.delay(0.18, done)
 		end
 		function R.Toggle() if R.open then R.Close() else R.Show() end end
 		function R.Back()
@@ -65817,20 +67409,19 @@ do
 
 		-- ---------- page: Home (quick controls) ----------
 		local homeFilter, homeQuery, homeLimit = "All", "", 40
+		local lastChip = "All"
 		local function commandRow(list, c, order)
 			local f = itemFrame(list, M.h2, order)
 			twoLine(f, tostring(c.name), c.desc, M.cw)
 			if c.lever then
 				local sw
-				local function paint()
-					local on = c.lever.Value == true
-					sw.Text, sw.BackgroundColor3 = on and "ON" or "OFF", on and COL.on or COL.off
-				end
+				local function paint() paintSwitch(sw, c.lever.Value == true) end
 				sw = rightBtn(f, "OFF", function() c.lever.Value = not c.lever.Value end)
 				paint()
 				Util.LinkDestroyI2C(sw, c.lever.Changed:Connect(paint))
 			elseif c.run then
-				rightBtn(f, "Run", function() task.spawn(c.run) end)
+				local b
+				b = rightBtn(f, "Run", function() flash(b) task.spawn(c.run) end)
 			end
 		end
 		function renderers.Home()
@@ -65847,20 +67438,25 @@ do
 			end
 			if not seen[homeFilter] then homeFilter = "All" end
 			for i, k in cats do
-				local chip = btn(homeChips, k, function() homeFilter, homeLimit = k, 40 renderers.Home() end, {AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, M.row - 6), BackgroundColor3 = k == homeFilter and COL.accent or COL.item, LayoutOrder = i, TextSize = M.ts - 1})
+				local on = k == homeFilter
+				local chip = btn(homeChips, k, function() homeFilter, homeLimit = k, 40 renderers.Home() appear(homeList) end, {AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, M.row - 6), BackgroundColor3 = on and lastChip == k and COL.accent or COL.item, LayoutOrder = i, TextSize = M.ts - 1})
 				pad(chip, 14, 0, 14, 0)
+				if on and lastChip ~= k then tw(chip, T_MED, {BackgroundColor3 = COL.accent}) end
 			end
+			lastChip = homeFilter
 			if homeQuery == "" and homeFilter == "All" and H.steppers and #H.steppers > 0 then
 				section(homeList, "ADJUST VALUES", ord())
 				for _, st in H.steppers do
-					local f = itemFrame(homeList, M.row, ord())
+					local f = itemFrame(homeList, M.row + 4, ord())
 					local b = M.row - 4
-					label(f, tostring(st.label), {Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -(b * 2 + 100), 1, 0), Font = Enum.Font.GothamBold, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
-					local val = label(f, tostring(st.value.Value), {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -(b + 10), 0, 0), Size = UDim2.fromOffset(70, M.row), TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = false})
+					label(f, tostring(st.label), {Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -(b * 2 + 100), 1, -4), Font = Enum.Font.GothamBold, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
+					local val = label(f, tostring(st.value.Value), {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -(b + 10), 0, 0), Size = UDim2.new(0, 70, 1, 0), TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = false})
+					local set = meter(f, st.min or 0, st.max or 500, b)
+					set(st.value.Value, true)
 					local function step(d) st.value.Value = math.clamp(st.value.Value + d * (st.step or 1), st.min or 0, st.max or 500) end
 					btn(f, "-", function() step(-1) end, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -(b + 84), 0.5, 0), Size = UDim2.fromOffset(b, b)})
 					btn(f, "+", function() step(1) end, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(b, b)})
-					Util.LinkDestroyI2C(val, st.value.Changed:Connect(function(v) val.Text = tostring(v) end))
+					Util.LinkDestroyI2C(val, st.value.Changed:Connect(function(v) val.Text = tostring(v) set(v) pulse(val) end))
 				end
 				section(homeList, "CONTROLS", ord())
 			end
@@ -65902,7 +67498,6 @@ do
 			local function ord() n += 1 return n end
 			local function rowH(d) return (d and d ~= "") and M.h2 or M.row end
 			local function fmtNum(v) return type(v) == "number" and tostring(math.round(v * 1000) / 1000) or tostring(v) end
-			local function paintSwitch(sw, on) sw.Text, sw.BackgroundColor3 = on and "ON" or "OFF", on and COL.on or COL.off end
 			local function run(name, fn, ...)
 				local a = table.pack(...)
 				task.spawn(function()
@@ -65943,25 +67538,30 @@ do
 			function ui.button(name, desc, fn, text, confirm)
 				local f = itemFrame(list, rowH(desc), ord())
 				twoLine(f, name, desc, M.cw + 8)
-				local go = function() run(name, fn) end
-				pressable(confirm and confirmBtn(f, text or "Run", go) or rightBtn(f, text or "Run", go))
+				local b
+				local go = function() flash(b) run(name, fn) end
+				b = confirm and confirmBtn(f, text or "Run", go) or rightBtn(f, text or "Run", go)
 				return f
 			end
 			-- full-width button whose caption follows the original button's label
 			function ui.action(textObj, fn)
 				local b = pressable(btn(list, plain(textObj.Text), fn, {Size = UDim2.new(1, 0, 0, M.row), LayoutOrder = ord()}))
+				b.Activated:Connect(function() flash(b) end)
 				Util.LinkDestroyI2C(b, textObj:GetPropertyChangedSignal("Text"):Connect(function() b.Text = plain(textObj.Text) end))
 				return b
 			end
 			function ui.stepper(name, st)
-				local f = itemFrame(list, M.row, ord())
+				local f = itemFrame(list, M.row + 4, ord())
 				local b = M.row - 4
-				label(f, name, {Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -(b * 2 + 100), 1, 0), Font = Enum.Font.GothamBold, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
-				local val = label(f, fmtNum(st.value.Value), {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -(b + 10), 0, 0), Size = UDim2.fromOffset(70, M.row), TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = false})
-				local function step(d) st.value.Value = math.clamp(math.round((st.value.Value + d * (st.step or 1)) * 1000) / 1000, st.min or 0, st.max or 500) end
-				pressable(btn(f, "-", function() step(-1) end, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -(b + 84), 0.5, 0), Size = UDim2.fromOffset(b, b)}), 6)
-				pressable(btn(f, "+", function() step(1) end, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(b, b)}), 6)
-				Util.LinkDestroyI2C(val, st.value.Changed:Connect(function(v) val.Text = fmtNum(v) end))
+				local lo, hi = st.min or 0, st.max or 500
+				label(f, name, {Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -(b * 2 + 100), 1, -4), Font = Enum.Font.GothamBold, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
+				local val = label(f, fmtNum(st.value.Value), {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -(b + 10), 0, 0), Size = UDim2.new(0, 70, 1, 0), TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = false})
+				local set = meter(f, lo, hi, b)
+				set(st.value.Value, true)
+				local function step(d) st.value.Value = math.clamp(math.round((st.value.Value + d * (st.step or 1)) * 1000) / 1000, lo, hi) end
+				btn(f, "-", function() step(-1) end, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -(b + 84), 0.5, 0), Size = UDim2.fromOffset(b, b)})
+				btn(f, "+", function() step(1) end, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(b, b)})
+				Util.LinkDestroyI2C(val, st.value.Changed:Connect(function(v) val.Text = fmtNum(v) set(v) pulse(val) end))
 				return f
 			end
 			function ui.choice(name, desc, options, get, set, signal)
@@ -65969,25 +67569,63 @@ do
 				corner(f, 8)
 				mk("UIListLayout", f, {SortOrder = Enum.SortOrder.LayoutOrder})
 				local head = mk("TextButton", f, {Size = UDim2.new(1, 0, 0, M.h2), BackgroundTransparency = 1, Text = "", LayoutOrder = 1})
-				twoLine(head, name, desc, M.cw + 30)
+				twoLine(head, name, desc, M.cw + 44)
 				local okv, v = pcall(get)
-				local cur = label(head, plain(tostring(okv and v ~= nil and v or "")), {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(M.cw + 20, M.row), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = COL.tag, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
-				local opts = mk("Frame", f, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, LayoutOrder = 2})
+				local cur = label(head, plain(tostring(okv and v ~= nil and v or "")), {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -28, 0.5, 0), Size = UDim2.fromOffset(M.cw + 20, M.row), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = COL.tag, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
+				local arrow = label(head, "\u{25BE}", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -15, 0.5, 0), Size = UDim2.fromOffset(16, 16), TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = COL.sub, TextWrapped = false})
+				local opts = mk("Frame", f, {Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, LayoutOrder = 2, ClipsDescendants = true})
 				mk("UIListLayout", opts, {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder})
 				pad(opts, 6, 0, 6, 6)
+				local full = #options * (M.row - 4) + math.max(#options - 1, 0) * 4 + 6
+				local rows, open, token = {}, false, 0
+				local function setOpen(state)
+					open = state
+					token += 1
+					local mine = token
+					tw(arrow, MO.spring, {Rotation = state and 180 or 0})
+					if state then
+						opts.Visible = true
+						for i, row in rows do
+							row.BackgroundColor3 = row.Text == cur.Text and COL.accent or COL.panel
+							if i <= 12 and animOn() then
+								row.TextTransparency = 1
+								task.delay((i - 1) * 0.02, function() if mine == token then tw(row, T_MED, {TextTransparency = 0}) end end)
+							else
+								row.TextTransparency = 0
+							end
+						end
+						tw(opts, MO.slide, {Size = UDim2.new(1, 0, 0, full)})
+					else
+						for _, row in rows do tw(row, T_FAST, {TextTransparency = 1}) end
+						tw(opts, T_MED, {Size = UDim2.new(1, 0, 0, 0)})
+						task.delay(animOn() and 0.18 or 0, function() if mine == token then opts.Visible = false end end)
+					end
+				end
+				local function swap(value)
+					local t = plain(tostring(value))
+					if cur.Text == t then return end
+					cur.Text = t
+					if animOn() then
+						cur.TextTransparency, cur.Position = 1, UDim2.new(1, -28, 0.5, 6)
+						tw(cur, T_MED, {TextTransparency = 0, Position = UDim2.new(1, -28, 0.5, 0)})
+					end
+				end
 				for i, o in options do
-					pressable(btn(opts, plain(tostring(o)), function()
-						opts.Visible = false
+					local row
+					row = btn(opts, plain(tostring(o)), function()
+						for _, other in rows do tw(other, T_FAST, {BackgroundColor3 = other == row and COL.accent or COL.panel}) end
+						setOpen(false)
 						task.spawn(function()
 							local ok, e = pcall(set, o)
 							if not ok then warnErr(name, e) end
 							local ok2, v2 = pcall(get)
-							if ok2 and cur.Parent then cur.Text = plain(tostring(v2)) end
+							if ok2 and cur.Parent then swap(v2) end
 						end)
-					end, {Size = UDim2.new(1, 0, 0, M.row - 4), LayoutOrder = i, BackgroundColor3 = COL.panel}), 6)
+					end, {Size = UDim2.new(1, 0, 0, M.row - 4), LayoutOrder = i, BackgroundColor3 = COL.panel})
+					rows[i] = row
 				end
-				pressable(head).Activated:Connect(function() opts.Visible = not opts.Visible end)
-				if signal then Util.LinkDestroyI2C(cur, signal:Connect(function() local ok2, v2 = pcall(get) if ok2 then cur.Text = plain(tostring(v2)) end end)) end
+				pressable(head).Activated:Connect(function() setOpen(not open) end)
+				if signal then Util.LinkDestroyI2C(cur, signal:Connect(function() local ok2, v2 = pcall(get) if ok2 then swap(v2) end end)) end
 				return f
 			end
 			function ui.input(name, desc, get, set)
@@ -65996,12 +67634,13 @@ do
 				local okv, v = pcall(get)
 				local tb = mk("TextBox", f, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(134, M.row - 4), BackgroundColor3 = COL.panel, BorderSizePixel = 0, Text = tostring(okv and v ~= nil and v or ""), TextColor3 = COL.text, Font = Enum.Font.GothamMedium, TextSize = M.ts, ClearTextOnFocus = false})
 				corner(tb, 8)
+				focusable(tb)
 				tb.FocusLost:Connect(function()
 					task.spawn(function()
 						local ok, e = pcall(set, tb.Text)
 						if not ok then warnErr(name, e) end
 						local ok2, v2 = pcall(get)
-						if ok2 and tb.Parent then tb.Text = tostring(v2) end
+						if ok2 and tb.Parent then tb.Text = tostring(v2) pulse(tb) end
 					end)
 				end)
 				return f
@@ -66161,7 +67800,7 @@ do
 			local ds = label(c, desc, {Position = UDim2.fromOffset(12, M.ts + 14), Size = UDim2.new(1, -24, 0, (M.ts - 2) * 2 + 2), TextSize = M.ts - 2, TextColor3 = COL.sub, TextYAlignment = Enum.TextYAlignment.Top, TextTruncate = Enum.TextTruncate.AtEnd})
 			local classic = not isNative and ORIGINAL_FALLBACK
 			local ch = label(c, classic and "Classic" or ">", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 8), Size = UDim2.fromOffset(60, M.ts + 4), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = classic and COL.tag or COL.sub, TextSize = classic and M.ts - 3 or M.ts, TextWrapped = false})
-			if ANIM_ON and idx <= 12 then
+			if animOn() and idx <= 12 then
 				local p1, p2 = nm.Position, ds.Position
 				c.BackgroundTransparency, nm.TextTransparency, ds.TextTransparency, ch.TextTransparency = 1, 1, 1, 1
 				nm.Position, ds.Position = p1 + UDim2.fromOffset(0, 6), p2 + UDim2.fromOffset(0, 6)
@@ -66177,7 +67816,7 @@ do
 				if busy then return end
 				busy, lastFeat = true, key
 				tw(c, T_FAST, {BackgroundColor3 = COL.accent})
-				task.delay(ANIM_ON and 0.1 or 0, function()
+				task.defer(function()
 					busy = false
 					if R.attached and R.open and R.page == "Features" and not R.sub then
 						if isNative or not ORIGINAL_FALLBACK then openNative(key, name, desc) else openFeature(key, name) end
@@ -66218,7 +67857,7 @@ do
 		end
 
 		-- ---------- page: Players ----------
-		local target
+		local target, lastTarget
 		local function afterAction(page, fn)
 			task.spawn(function()
 				fn()
@@ -66241,7 +67880,7 @@ do
 				local r = itemFrame(plList, M.row, ord(), "TextButton")
 				label(r, name, {Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -90, 1, 0), Font = Enum.Font.GothamBold, TextWrapped = false})
 				label(r, stateText or "", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 0), Size = UDim2.fromOffset(70, M.row), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = stateText == "ON" and COL.on or COL.sub, TextWrapped = false})
-				r.Activated:Connect(fn)
+				r.Activated:Connect(function() flash(r) fn() end)
 			end
 			for _, a in {"Goto", "ESP", "Spectate", "Hide", "Mute"} do
 				local bound = acts[a]
@@ -66280,10 +67919,12 @@ do
 			table.sort(all, function(a, b) return a.DisplayName:lower() < b.DisplayName:lower() end)
 			for _, p in all do
 				local r = itemFrame(plList, M.row, ord(), "TextButton")
-				r.BackgroundColor3 = p == t and COL.accent or COL.item
+				r.BackgroundColor3 = p == t and lastTarget == t and COL.accent or COL.item
+				if p == t and lastTarget ~= t then tw(r, T_MED, {BackgroundColor3 = COL.accent}) end
 				label(r, p.DisplayName .. "  (@" .. p.Name .. ")" .. (p == Player and "  - you" or ""), {Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 1, 0), TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
 				r.Activated:Connect(function() target = p renderers.Players() end)
 			end
+			lastTarget = t
 		end
 
 		-- ---------- page: Music ----------
@@ -66333,7 +67974,7 @@ do
 			})
 			local tabs = {}
 			for _, name in {"Up next", "Library", "Playlists"} do
-				tabs[#tabs + 1] = {name, function() mTab, mLimit = name, 40 renderers.Music() end, name == mTab}
+				tabs[#tabs + 1] = {name, function() mTab, mLimit = name, 40 renderers.Music() appear(musList) end, name == mTab}
 			end
 			barRow(musList, ord(), tabs)
 			local ok3, songs = pcall(function() return m.songs and m.songs(mTab, mQuery) or {} end)
@@ -66342,7 +67983,7 @@ do
 				if i > mLimit then break end
 				local r = itemFrame(musList, M.h2, ord(), "TextButton")
 				twoLine(r, tostring(s.title), tostring(s.sub or ""), 10)
-				r.Activated:Connect(function() call("play", s) end)
+				r.Activated:Connect(function() flash(r) call("play", s) end)
 			end
 			if #songs > mLimit then
 				btn(musList, "Show more (" .. (#songs - mLimit) .. " left)", function() mLimit += 40 renderers.Music() end, {Size = UDim2.new(1, 0, 0, M.row), LayoutOrder = ord()})
@@ -66364,8 +68005,9 @@ do
 			label(f, "Reliability Mode", {Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -(M.cw + 28), 0, M.ts + 4), Font = Enum.Font.GothamBold, TextWrapped = false})
 			label(f, MODE_INFO, {Position = UDim2.fromOffset(10, M.ts + 12), Size = UDim2.new(1, -(M.cw + 28), 0, (M.ts - 2) * 2 + 2), TextSize = M.ts - 2, TextColor3 = COL.sub, TextYAlignment = Enum.TextYAlignment.Top})
 			local on = Iface.Enabled()
-			local sw = rightBtn(f, on and "ON" or "OFF", function() Iface.SetEnabled(not Iface.Enabled()) renderers.Settings() end)
-			sw.BackgroundColor3 = on and COL.on or COL.off
+			local sw
+			sw = rightBtn(f, "OFF", function() Iface.SetEnabled(not Iface.Enabled()) paintSwitch(sw, Iface.Enabled()) end)
+			paintSwitch(sw, on)
 			local c = itemFrame(setList, M.h2, ord())
 			twoLine(c, "Choose interface", "Switch now. Novoline UI = best visual effects (recommended)", M.cw + 8)
 			rightBtn(c, "Choose", function() Iface.OpenNotice() end)
@@ -66400,35 +68042,39 @@ do
 			local ok, e = pcall(function()
 				layer = mk("Frame", UIMainFrame, {Name = "ReliableUI", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 2, Visible = false})
 				canvas = mk("Frame", layer, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(M.vp.X, M.vp.Y), BackgroundTransparency = 1, BorderSizePixel = 0})
-				menuBtn = btn(canvas, "Menu", function() R.Show() end, {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 10), Size = UDim2.fromOffset(96, M.row), BackgroundColor3 = COL.panel, Visible = false})
-				panel = mk("Frame", canvas, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(640, 400), BackgroundColor3 = COL.bg, BackgroundTransparency = 1, BorderSizePixel = 0, Active = true, Visible = false})
-				panelCorner = corner(panel, 10)
+				pcall(function() safeProbe = mk("ScreenGui", Util.TopGui.Parent, {Name = "EasyUISafeArea", ResetOnSpawn = false, ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets}) end)
+				menuBtn = btn(canvas, "\u{2630}", function() R.Show() end, {AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.fromOffset(40, 84), BackgroundColor3 = COL.panel, TextSize = 20, Visible = false})
+				mk("UIStroke", menuBtn, {Color = COL.accent, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
+				panel = mk("Frame", canvas, {Size = UDim2.fromOffset(640, 400), BackgroundColor3 = COL.bg, BackgroundTransparency = 1, BorderSizePixel = 0, Active = true, Visible = false})
+				panelCorner = corner(panel, 0)
 				side = mk("Frame", panel, {BackgroundColor3 = COL.panel, BorderSizePixel = 0}) corner(side, 10)
-				sideTitle = label(side, "Nooby's UH", {Position = UDim2.fromOffset(14, 10), Size = UDim2.new(1, -28, 0, 22), Font = Enum.Font.GothamBold, TextSize = 16, TextWrapped = false})
-				sideSub = label(side, "Reliable interface", {Position = UDim2.fromOffset(14, 32), Size = UDim2.new(1, -28, 0, 16), TextSize = 11, TextColor3 = COL.sub, TextWrapped = false})
-				sideList = mk("Frame", side, {Position = UDim2.fromOffset(8, 62), Size = UDim2.new(1, -16, 1, -70), BackgroundTransparency = 1, BorderSizePixel = 0})
-				mk("UIListLayout", sideList, {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder})
-				bottom = mk("Frame", panel, {BackgroundColor3 = COL.panel, BorderSizePixel = 0})
-				mk("UIListLayout", bottom, {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder})
+				sideTitle = label(side, "Nooby's UH", {Position = UDim2.fromOffset(12, 6), Size = UDim2.new(1, -24, 0, 22), Font = Enum.Font.GothamBold, TextSize = 16, TextWrapped = false})
+				sideSub = label(side, "Reliable interface", {Position = UDim2.fromOffset(12, 30), Size = UDim2.new(1, -24, 0, 16), TextSize = 11, TextColor3 = COL.sub, TextWrapped = false})
+				sideList = mk("Frame", side, {BackgroundTransparency = 1, BorderSizePixel = 0})
+				mk("UIListLayout", sideList, {Padding = UDim.new(0, NAV_GAP), SortOrder = Enum.SortOrder.LayoutOrder})
 				for i, name in PAGES do
-					local sb = btn(sideList, name, function() navClick(name) end, {Size = UDim2.new(1, 0, 0, M.row), LayoutOrder = i, TextXAlignment = Enum.TextXAlignment.Left})
-					pad(sb, 14, 0, 8, 0)
+					local sb = btn(sideList, "", function() navClick(name) end, {Size = UDim2.new(1, 0, 0, M.row), LayoutOrder = i})
+					label(sb, NAV_ICONS[name], {Name = "Icon", TextWrapped = false})
+					label(sb, name, {Name = "Cap", Font = Enum.Font.GothamBold, TextWrapped = false})
 					sideBtns[name] = sb
-					bottomBtns[name] = btn(bottom, name, function() navClick(name) end, {Size = UDim2.new(0.2, -4, 1, -10), LayoutOrder = i, TextSize = M.ts - 2})
 				end
+				rail = mk("Frame", side, {Name = "Rail", Size = UDim2.fromOffset(3, 20), BackgroundColor3 = COL.tag, BorderSizePixel = 0, ZIndex = 3})
+				corner(rail, 2)
 				card = mk("Frame", panel, {BackgroundColor3 = COL.bg, BorderSizePixel = 0}) corner(card, 10)
 				headerFrame = mk("Frame", card, {BackgroundTransparency = 1, BorderSizePixel = 0})
-				backBtn = btn(headerFrame, "< Back", function() R.Back() end, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 8, 0.5, 0), Size = UDim2.fromOffset(88, M.row - 6), Visible = false})
+				backBtn = btn(headerFrame, "< Back", function() R.Back() end, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 8, 0.5, 0), Size = UDim2.fromOffset(88, M.row - 4), Visible = false})
 				titleLbl = label(headerFrame, "Home", {Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -118, 1, 0), Font = Enum.Font.GothamBold, TextSize = 17, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
-				closeBtn = btn(headerFrame, "Close", function() R.Close() end, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(88, M.row - 6)})
+				closeBtn = btn(headerFrame, "Close", function() R.Close() end, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(88, M.row - 4)})
 				content = mk("Frame", card, {BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true})
 				for _, name in PAGES do
 					pageFrames[name] = mk("Frame", content, {Name = name, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false})
 				end
+				veil = mk("Frame", content, {Name = "Veil", Size = UDim2.fromScale(1, 1), BackgroundColor3 = COL.bg, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 20, Active = false, Visible = false})
 				local function searchBox(parent, hint, onText)
 					local tb = mk("TextBox", parent, {BackgroundColor3 = COL.item, BorderSizePixel = 0, Text = "", PlaceholderText = hint, PlaceholderColor3 = COL.sub, TextColor3 = COL.text, Font = Enum.Font.GothamMedium, TextSize = M.ts, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left})
 					corner(tb, 8) pad(tb, 12, 0, 12, 0)
 					tb:GetPropertyChangedSignal("Text"):Connect(function() onText(tb.Text) end)
+					focusable(tb)
 					return tb
 				end
 				homeSearch = searchBox(pageFrames.Home, "Search controls", function(t) homeQuery, homeLimit = t, 40 renderers.Home() end)
@@ -66452,11 +68098,13 @@ do
 				setList.Size = UDim2.fromScale(1, 1)
 				built = true
 				camConn = workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(relayout)
+				if safeProbe then safeConn = safeProbe:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout) end
 				relayout()
 			end)
 			if not ok then
 				built = nil
 				if layer then layer:Destroy() layer = nil end
+				if safeProbe then safeProbe:Destroy() safeProbe = nil end
 				error(e, 0)
 			end
 		end
@@ -66503,6 +68151,7 @@ do
 		end
 		function R.detach()
 			R.attached, R.open = false, false
+			winToken += 1
 			if panel then panel.Visible = false end
 			if menuBtn then menuBtn.Visible = false end
 			if layer then layer.Visible = false end
@@ -66524,11 +68173,14 @@ do
 			if fillConn then fillConn:Disconnect() fillConn = nil end
 			if lockConn then lockConn:Disconnect() lockConn = nil end
 			if camConn then camConn:Disconnect() camConn = nil end
+			if safeConn then safeConn:Disconnect() safeConn = nil end
+			if scaleConn then scaleConn:Disconnect() scaleConn = nil end
+			if safeProbe then safeProbe:Destroy() safeProbe = nil end
 			if layer then pcall(function() layer:Destroy() end) end
 			layer, canvas, panel, panelCorner, side, headerFrame = nil, nil, nil, nil, nil, nil
-			content, bottom, menuBtn, titleLbl, backBtn, closeBtn = nil, nil, nil, nil, nil, nil
+			content, menuBtn, titleLbl, backBtn, closeBtn, rail, veil = nil, nil, nil, nil, nil, nil, nil
 			hostHolder, hostScale, built = nil, nil, true -- built = true: build() can never recreate it
-			table.clear(sideBtns) table.clear(bottomBtns) table.clear(pageFrames) table.clear(renderers)
+			table.clear(sideBtns) table.clear(pageFrames) table.clear(renderers)
 			Shell.Reliable = nil
 			return true
 		end
@@ -67550,7 +69202,7 @@ Util.ClearAllChildrenGui(LocalPage.List)
 local _, file2name, file2aitemu = GetMarketList()
 for _,path in (Util.FullContents.UserModules()) do
 if isfile(path) then
-local x = path:match("[^/\\]+$") or path
+local x = Util.FullContents.Key(path)
 local item = UI.CreateItemListItem(LocalPage.List)
 local name = file2name[x] or x
 UI.CreateText(item, name .. " &gt;", 20, Enum.TextXAlignment.Left)
