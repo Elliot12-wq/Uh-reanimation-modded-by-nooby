@@ -295,7 +295,7 @@ local Util = {}
 -- ===== UhCache (v792 lazy loading): disk-backed module cache in the "uhhhhhhh" folder + lazy-feature lifecycle =====
 Util.UhCache = (function()
 local g = (getgenv and getgenv()) or _G
-local C = {Dir = "uhhhhhhh", Files = {["Intro15Song"] = {file = "Intro15Song.ce1b4baef280.b64", size = 5983688}, ["CrossClientVfx"] = {file = "CrossClientVfx.18f71cc016ae.lua", size = 137495}, ["Embed.BannerUI"] = {file = "Embed.BannerUI.65788369ccd1.lua", size = 37406}, ["Embed.BannerReceiver"] = {file = "Embed.BannerReceiver.7efd697154ba.lua", size = 28627}, ["Embed.BannerSender"] = {file = "Embed.BannerSender.2963a8017c99.lua", size = 2349}, ["Embed.ModTools"] = {file = "Embed.ModTools.28279cdbb893.lua", size = 4491}, ["Embed.VerifiedPlayerFeatures"] = {file = "Embed.VerifiedPlayerFeatures.e8990d47cbb6.lua", size = 81555}, ["Embed.Blacklist"] = {file = "Embed.Blacklist.f964425796e0.lua", size = 14978}, ["Embed.AltFling"] = {file = "Embed.AltFling.c67c8be9e6e5.lua", size = 22272}, ["HatCollide"] = {file = "HatCollide.6dfe174644f1.lua", size = 16560}, ["AnimStudio"] = {file = "AnimStudio.13421af429ab.lua", size = 180149}}, Fn = {}, Features = {}}
+local C = {Dir = "uhhhhhhh", Files = {["Intro15Song"] = {file = "Intro15Song.ce1b4baef280.b64", size = 5983688}, ["CrossClientVfx"] = {file = "CrossClientVfx.18f71cc016ae.lua", size = 137495}, ["Embed.BannerUI"] = {file = "Embed.BannerUI.65788369ccd1.lua", size = 37406}, ["Embed.BannerReceiver"] = {file = "Embed.BannerReceiver.7efd697154ba.lua", size = 28627}, ["Embed.BannerSender"] = {file = "Embed.BannerSender.2963a8017c99.lua", size = 2349}, ["Embed.ModTools"] = {file = "Embed.ModTools.28279cdbb893.lua", size = 4491}, ["Embed.VerifiedPlayerFeatures"] = {file = "Embed.VerifiedPlayerFeatures.e8990d47cbb6.lua", size = 81555}, ["Embed.Blacklist"] = {file = "Embed.Blacklist.0ce3c886836b.lua", size = 15151}, ["Embed.AltFling"] = {file = "Embed.AltFling.c67c8be9e6e5.lua", size = 22272}, ["HatCollide"] = {file = "HatCollide.6dfe174644f1.lua", size = 16560}, ["AnimStudio"] = {file = "AnimStudio.13421af429ab.lua", size = 180149}}, Fn = {}, Features = {}}
 local fsOk = type(readfile) == "function"
 function C.Read(name) -- the cached source of one module (nil + reason when it is missing or damaged)
 local f = C.Files[name]
@@ -1070,6 +1070,70 @@ end
 while not l.done and os.clock() - l.t < 8 do task.wait(0.05) end
 return nameIds[name]
 end
+-- ===== positive proof of spoofing =====
+local latch -- set once and never cleared: putting the hooked functions back does not lift it
+local webIds, webLookups = {}, {}
+-- Engine-side name reads that use neither a "Name" read nor the global tostring: "%*" calls the Instance __tostring
+-- itself and GetFullName is built by the engine. nil when they cannot be read or disagree (inconclusive).
+local function engineName()
+local ok, a, b = pcall(function()
+local p = game:GetService("Players").LocalPlayer
+return string.format("%*", p), p.GetFullName(p):match("([^%.]+)$")
+end)
+if ok and a == b and type(a) == "string" and a:match("^[%w_]+$") then return a end
+return nil
+end
+-- name -> userId from Roblox's users API through the executor's request(), which never passes through game's metamethods
+local function userIdFromWeb(name, noYield)
+local key = name:lower()
+if webIds[key] or noYield then return webIds[key] end
+local req = request or http_request or (syn and syn.request)
+if type(req) ~= "function" then return nil end
+local l = webLookups[key]
+if not l or (l.done and os.clock() - l.t >= 30) then
+l = {t = os.clock()}
+webLookups[key] = l
+task.spawn(function()
+pcall(function()
+local r = req({Url = "https://users.roblox.com/v1/usernames/users", Method = "POST", Headers = {["Content-Type"] = "application/json"},
+Body = HttpService.JSONEncode(HttpService, {usernames = {name}, excludeBannedUsers = false})})
+if r.StatusCode ~= 200 then return end
+local u = HttpService.JSONDecode(HttpService, r.Body).data[1]
+if u and u.name:lower() == key then webIds[key] = tonumber(u.id) end
+end)
+l.done = true
+end)
+end
+while not l.done and os.clock() - l.t < 8 do task.wait(0.05) end
+return webIds[key]
+end
+-- the one enforcement path for detected spoofing: close the gates, report to the Worker, kick, keep features stopped
+local function punish(reason, name)
+if latch then return end
+latch = {reason = reason, name = name}
+G.State, G.Reason, G.Warned = "violation", reason, true
+warn("[UH Security] identity spoofing detected: " .. reason)
+task.spawn(function()
+latch.userId = name and userIdFromWeb(name) or nil
+local req = request or http_request or (syn and syn.request)
+if type(req) ~= "function" then return end
+-- only an id confirmed by the users API is sent, and a device id only together with it: never a forged account
+local body = {violation = "identity_spoof", detail = reason, name = name, userId = latch.userId, verified = latch.userId ~= nil,
+nonce = HttpService.GenerateGUID(HttpService, false):gsub("-", ""):lower(), gv = G.VERSION}
+if latch.userId then body.hwid = G.Hwid() end
+pcall(req, {Url = G.BACKEND .. "/guard", Method = "POST", Headers = {["Content-Type"] = "application/json"}, Body = HttpService.JSONEncode(HttpService, body)})
+end)
+task.spawn(function()
+local msg, halted = "UH Security: account identity spoofing detected", nil
+while true do -- repeats in case a Kick is swallowed by a hook or the banner is started again
+local g = (getgenv and getgenv()) or _G
+if g.UhBanner ~= halted then halted = g.UhBanner pcall(G.Halt) end
+pcall(function() local p = game:GetService("Players").LocalPlayer p.Kick(p, msg) end)
+pcall(function() game:GetService("Players").LocalPlayer:Kick(msg) end)
+task.wait(3)
+end
+end)
+end
 -- verified = Roblox's name lookup agrees with an independent read. trusted = safe to act as this account (false: spoofing seen AND not verified).
 -- ids = every account id observed; the blacklist is checked against all of them, so faking one source does not hide the others.
 function G.Identity(noYield)
@@ -1084,6 +1148,20 @@ if not rawequal(ref, plain) then refId = num(function() return ref.UserId end) e
 if type(gethiddenproperty) == "function" then hidId = num(function() return (gethiddenproperty(ref, "UserId")) end) end
 local name = read(function() return tostring(ref) end)
 if type(name) ~= "string" then name = nil end
+local native = engineName()
+if native then
+local shownName = read(function() return plain.Name end)
+local shownText = read(function() return tostring(plain) end)
+if (shownName ~= nil and shownName ~= native) or (shownText ~= nil and shownText ~= native) then punish("name reads disagree with the engine", native) end
+end
+if plainId and refId and plainId ~= refId then punish("cloneref changes the UserId", native) end
+local realId = native and userIdFromWeb(native, noYield or latch ~= nil) or nil
+if realId and plainId and plainId ~= realId and hidId == realId then punish("UserId reads disagree with the account", native) end
+if latch then -- every forged read is dropped
+local real = latch.userId or (native == latch.name and realId) or nil
+return {userId = real, name = latch.name, ids = {real}, alt = {}, verified = real ~= nil, tampered = true, trusted = false, spoofed = true, ref = ref}
+end
+name = native or name
 local webId = name and userIdFromName(svc, name, noYield) or nil
 local appId = num(function() return ref.CharacterAppearanceId end)
 local verified = false
@@ -1091,6 +1169,9 @@ if webId then
 if webId == hidId or webId == refId then verified = true
 elseif not (hidId or refId) then verified = webId == plainId or webId == appId end
 end
+if realId and realId == plainId then verified, webId = true, realId end
+local conflict = realId ~= nil and plainId ~= nil and realId ~= plainId -- unexplained: refuse to start, but not proof
+if conflict then verified = false end
 local userId = (verified and webId) or hidId or refId or plainId
 local tampered = (plainId ~= nil and ((hidId ~= nil and hidId ~= plainId) or (refId ~= nil and refId ~= plainId)))
 or (refId ~= nil and hidId ~= nil and refId ~= hidId) or (verified and plainId ~= userId)
@@ -1106,7 +1187,7 @@ if tampered and not G.IdWarned then
 G.IdWarned = true
 warn("[UH Security] LocalPlayer identity is being spoofed (" .. (verified and "real account confirmed" or "real account NOT confirmed") .. ")")
 end
-return {userId = userId, name = name, ids = ids, alt = alt, verified = verified, tampered = tampered, trusted = verified or not tampered, ref = ref}
+return {userId = userId, name = name, ids = ids, alt = alt, verified = verified, tampered = tampered, trusted = not conflict and (verified or not tampered), ref = ref}
 end
 function G.Listed(e, id) -- entry with a userId: any observed account id; entry added by username only: the account name
 local eid = tonumber(e.userId)
@@ -1139,6 +1220,7 @@ local req = request or http_request or (syn and syn.request)
 if type(req) ~= "function" then return "unavailable", "this executor has no request()" end
 local nonce = HttpService:GenerateGUID(false):gsub("-", ""):lower()
 local id = G.Identity()
+if id.spoofed then return "violation", "identity spoofing" end
 if not id.userId then return "unavailable", "local account could not be identified" end
 local body = {userId = id.userId, verified = id.verified, alt = id.alt, nonce = nonce, gv = G.VERSION}
 local hw = G.Hwid()
@@ -1151,6 +1233,7 @@ done = true
 end)
 local t0 = os.clock()
 while not done and os.clock() - t0 < 8 do task.wait(0.05) end
+if latch then return "violation", "identity spoofing" end -- detected while the request was in flight
 if type(res) ~= "table" then return "unavailable", "no response" end
 local okJ, d = pcall(HttpService.JSONDecode, HttpService, type(res.Body) == "string" and res.Body or "")
 if not okJ or type(d) ~= "table" then return "unavailable", "HTTP " .. tostring(res.StatusCode) end
@@ -1225,6 +1308,7 @@ G.Seen.Roles = true
 local okGet, body = pcall(function() return game:HttpGet(Base .. "blacklist.json?t=" .. os.time()) end)
 G.Seen.Blacklist = true
 local Id = G.Identity()
+if Id.spoofed then return end -- Util.Guard is already reporting and kicking
 if okGet then
 local okJson, data = pcall(HttpService.JSONDecode, HttpService, body)
 if okJson and type(data) == "table" and type(data.entries) == "table" then
@@ -75538,7 +75622,7 @@ return function(Env, R)
 	return F
 end
 ]==]},
-{name = "Embed.Blacklist", file = "Embed.Blacklist.f964425796e0.lua", size = 14978, data = [==[
+{name = "Embed.Blacklist", file = "Embed.Blacklist.0ce3c886836b.lua", size = 15151, data = [==[
 -- Blacklist.lua | loads the blacklist from the backend (GET /blacklist, falls back to blacklist.json in the repo); lets OWNER / CO-OWNER add + remove entries (Yes/No warning each time)
 -- Usage (main script, after Env is built):  local BL = loadstring(game:HttpGet(Base .. "Blacklist.lua"))()(Env)
 -- Env needs: Player, Players, HttpService, Request, Base, Backend (owner / co-owner recognised by userId from roles.json on GitHub, no key)
@@ -75602,6 +75686,7 @@ return function(Env)
 
 	function B.Enforce() -- kicks the local player when listed
 		local id = identity()
+		if id.spoofed then return true, {reason = "account identity spoofing"} end -- Util.Guard reports, kicks and halts
 		local hit, e = selfEntry(id)
 		if hit then pcall(function() (id.ref or Env.Player):Kick(B.KickText(e)) end) end
 		if (hit or not id.trusted) and Env.Guard and Env.Guard.Halt then pcall(Env.Guard.Halt) end -- also covers a blocked Kick
@@ -75623,7 +75708,8 @@ return function(Env)
 			local rounds = 0
 			while B.Watching do
 				for _ = 1, 80 do if not B.Watching then return end task.wait(0.25) end
-				if B.Fetch() then B.Enforce() end
+				B.Fetch()
+				B.Enforce() -- identity is re-checked even when the list cannot be refreshed
 				rounds += 1
 				if rounds % 15 == 0 and Env.Guard and Env.Guard.Recheck then pcall(Env.Guard.Recheck) end -- device ban / backend handshake re-check about every 5 min (a failed request never bans anyone)
 			end
