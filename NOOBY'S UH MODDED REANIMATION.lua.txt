@@ -24198,7 +24198,7 @@ local g = getGroup()
 local ok, cur = pcall(function() return s.SoundGroup end)
 if not ok then return end
 if cur ~= g then
-if not e.held then e.prev = cur end
+if not e.held or (cur and cur.Name ~= g.Name) then e.prev = cur end
 pcall(function() s.SoundGroup = g end)
 end
 e.held = true
@@ -24206,7 +24206,10 @@ end
 local function release(s, e)
 if not e.held then return end
 e.held = false
-pcall(function() if s.SoundGroup == group then s.SoundGroup = e.prev end end)
+pcall(function()
+local cur = s.SoundGroup
+if cur and cur.Name == "UH_ReanimMute" then s.SoundGroup = (e.prev and e.prev.Parent) and e.prev or nil end
+end)
 e.prev = nil
 end
 local function apply(s, e)
@@ -24218,6 +24221,7 @@ local function track(s)
 local e = { held = false, seen = false, born = os.clock() }
 tracked[s] = e
 pcall(apply, s, e)
+pcall(function() s.Destroying:Connect(function() tracked[s] = nil end) end)
 pcall(function() s.Loaded:Connect(function() if tracked[s] then pcall(apply, s, e) end end) end)
 end
 local function wrappedNew(...)
@@ -24235,18 +24239,16 @@ return (pcall(setfenv, func, proxy))
 end
 function RG.Poll()
 local now = os.clock()
-if now < nextPoll then return end
+local mute = SaveData.MuteReanimMusic
+if now < nextPoll and mute == RG.LastMute then return end
 nextPoll = now + 0.2
-pcall(function()
+RG.LastMute = mute
 for s, e in pairs(tracked) do
 if s.Parent ~= nil then e.seen = true end
-if s.Parent == nil and (e.seen or now - e.born > 5) then
-tracked[s] = nil
-else
-apply(s, e)
+pcall(apply, s, e)
+-- a held sound stays tracked while unparented, otherwise it could never be released
+if not e.held and s.Parent == nil and (e.seen or now - e.born > 5) then tracked[s] = nil end
 end
-end
-end)
 end
 end
 UISound.MovesetMusic = Util.Instance("Sound", UIMainFrame)
@@ -24281,26 +24283,57 @@ function Util.SilentSpeed(sound, speed)
 local c = Util.SilentMusic[sound]
 if c then c.Pos, c.At, c.Speed = Util.SilentRaw(c), os.clock(), speed end
 end
+Util.MusicReq = {}
+-- one settle thread per request: a newer request or a stop replaces the entry and retires the old thread
+function Util.MusicSettle(sound, req)
+task.wait()
+local function stale() return Util.MusicReq[sound] ~= req or sound.Parent == nil end
+local function ready() return sound.IsLoaded or sound.TimeLength > 0 end
+if stale() or (ready() and sound.IsPlaying) then return end
+for attempt = 1, 3 do
+pcall(function() game:GetService("ContentProvider"):PreloadAsync({sound}) end)
+local deadline = os.clock() + 5
+while not stale() and not ready() and os.clock() < deadline do task.wait(0.1) end
+if stale() then return end
+if ready() then
+if not (sound.IsPlaying and sound.TimePosition > req.Seek + 0.1) then
+if req.Region then sound.LoopRegion = req.Region end
+sound:Play()
+sound.TimePosition = req.Seek
+end
+return
+end
+if attempt < 3 then
+sound.SoundId = ""
+sound.SoundId = req.Id
+sound:Play()
+end
+end
+end
+function Util.MusicPlay(sound, soundid, region)
+local req = {Id = soundid, Region = region, Seek = 0}
+Util.MusicReq[sound] = req
+sound:Stop()
+sound.SoundId = soundid
+sound.PlaybackRegionsEnabled = region ~= nil
+if region ~= nil then sound.LoopRegion = region end
+sound.PlaybackSpeed = 1
+sound.TimePosition = 0
+sound:Play()
+if soundid ~= "" then task.spawn(Util.MusicSettle, sound, req) end
+end
 local function SetOverrideMovesetMusic(soundid, soundname, volume, region)
 if soundid then
-UISound.MovesetMusic.SoundId = soundid
 UISound.MovesetMusic.Name = soundname or "(unknown)"
 if volume ~= nil then
 UISound.MovesetMusic:SetAttribute("Volume", volume)
 else
 UISound.MovesetMusic:SetAttribute("Volume", 1)
 end
-if region ~= nil then
-UISound.MovesetMusic.PlaybackRegionsEnabled = true
-UISound.MovesetMusic.LoopRegion = region
-else
-UISound.MovesetMusic.PlaybackRegionsEnabled = false
-end
-UISound.MovesetMusic.PlaybackSpeed = 1
-UISound.MovesetMusic.TimePosition = 0
-UISound.MovesetMusic:Play()
+Util.MusicPlay(UISound.MovesetMusic, soundid, region)
 Util.SilentStart(UISound.MovesetMusic, soundid, region)
 else
+Util.MusicReq[UISound.MovesetMusic] = nil
 UISound.MovesetMusic:Stop()
 Util.SilentMusic[UISound.MovesetMusic] = nil
 end
@@ -24309,6 +24342,8 @@ local function GetOverrideMovesetMusicTime()
 return Util.SilentTime(UISound.MovesetMusic)
 end
 local function SetOverrideMovesetMusicTime(t)
+local req = Util.MusicReq[UISound.MovesetMusic]
+if req then req.Seek = t end
 UISound.MovesetMusic.TimePosition = t
 Util.SilentSeek(UISound.MovesetMusic, t)
 end
@@ -24324,24 +24359,16 @@ UISound.DanceMusic.Name = "(unknown)"
 UISound.DanceMusic:SetAttribute("Volume", 1)
 local function SetOverrideDanceMusic(soundid, soundname, volume, region)
 if soundid then
-UISound.DanceMusic.SoundId = soundid
 UISound.DanceMusic.Name = soundname or "(unknown)"
 if volume ~= nil then
 UISound.DanceMusic:SetAttribute("Volume", volume)
 else
 UISound.DanceMusic:SetAttribute("Volume", 1)
 end
-if region ~= nil then
-UISound.DanceMusic.PlaybackRegionsEnabled = true
-UISound.DanceMusic.LoopRegion = region
-else
-UISound.DanceMusic.PlaybackRegionsEnabled = false
-end
-UISound.DanceMusic.PlaybackSpeed = 1
-UISound.DanceMusic.TimePosition = 0
-UISound.DanceMusic:Play()
+Util.MusicPlay(UISound.DanceMusic, soundid, region)
 Util.SilentStart(UISound.DanceMusic, soundid, region)
 else
+Util.MusicReq[UISound.DanceMusic] = nil
 UISound.DanceMusic:Stop()
 Util.SilentMusic[UISound.DanceMusic] = nil
 end
@@ -24350,6 +24377,8 @@ local function GetOverrideDanceMusicTime()
 return Util.SilentTime(UISound.DanceMusic)
 end
 local function SetOverrideDanceMusicTime(t)
+local req = Util.MusicReq[UISound.DanceMusic]
+if req then req.Seek = t end
 UISound.DanceMusic.TimePosition = t
 Util.SilentSeek(UISound.DanceMusic, t)
 end
@@ -24368,15 +24397,17 @@ if SaveData.MuteReanimMusic then
 UISound.MovesetMusic.Volume = 0
 UISound.DanceMusic.Volume = 0
 else
-if UISound.DanceMusic.IsPlaying then
+local dance, moveset = UISound.DanceMusic, UISound.MovesetMusic
+-- a dance track that has not loaded must not silence a working moveset track
+local danceLive = dance.IsPlaying and (dance.TimeLength > 0 or not moveset.IsPlaying)
+dance.Volume = dance:GetAttribute("Volume")
+moveset.Volume = danceLive and 0 or moveset:GetAttribute("Volume")
+if danceLive then
 mustmute = true
-UISound.DanceMusic.Volume = UISound.DanceMusic:GetAttribute("Volume")
-UISound.MovesetMusic.Volume = 0
-musicname = UISound.DanceMusic.Name
-elseif UISound.MovesetMusic.IsPlaying then
+musicname = dance.Name
+elseif moveset.IsPlaying then
 mustmute = true
-UISound.MovesetMusic.Volume = UISound.MovesetMusic:GetAttribute("Volume")
-musicname = UISound.MovesetMusic.Name
+musicname = moveset.Name
 end
 end
 if _MainMusicIsMuted ~= mustmute then
@@ -26229,6 +26260,7 @@ Util.Fling.InstantPower = 1e36 -- magnitude per axis (linear + angular); finite 
 Util.Fling.InstantRequireOwnership = false -- true: skip a pulse on any frame where our root is not locally simulated (ReceiveAge ~= 0)
 Util.Fling.PRootDuration = 1.0
 Util.Fling.PRootPower = 9e8
+Util.Fling.WalkPower = 9e8 -- Walk Fling (Limb Ownership / R15): per-axis linear + angular pulse written to every owned limb after each physics step; same finite magnitude Default / Fling 1-3 / PRoot use, clamped to 1.5e38. If it goes inert, lower it
 Util.Fling.DefaultDuration = 1.25 -- Default Fling minimum run time (raised from the caller's 0.5/1s so the ownership handoff has time to land); ends early once the target is flung >150 studs away
 Util.Fling.DefaultPower = 9e8 -- Default Fling magnitude per axis (linear + angular); same proven finite value Fling 1-3 / PRoot use, clamped to 3e38
 Util.Fling.KillDuration = 3.0 -- exactly 3 seconds per activation; no early end on target death (only ends sooner if the target's part is destroyed/removed from workspace)
@@ -26363,6 +26395,11 @@ Util.Fling.WeldGrace = 0.15
 Util.Fling.WeldMaxOffset = 64
 Util.Fling.WeldDrift = 3
 Util.Fling.RepRefresh = 0.5
+-- TightLock (instant-track): PhysicsRepRootRef is pointed at the target part BEFORE the first snap and re-asserted on every step (RepRefresh is ignored), and the pose writers always write the target's
+-- live CFrame (Welded() never reports true), so the lock no longer depends on a constraint catching up or on the WeldDrift window. false = previous behaviour (0.5 s refresh, WeldDrift skip).
+Util.Fling.TightLock = true
+-- GlueConstraint: keep the rigid AlignPosition enabled while TightLock is on. false = the constraint is created but inert, so nothing drags the part along besides the per-step CFrame write. Ignored when TightLock is off.
+Util.Fling.GlueConstraint = false
 -- PhysicsRepRootRef is written with an InstanceHandle (InstanceHandle.new(targetPart)), never the raw part. One handle is built per attachment (rec.Handle) and reused by every refresh;
 -- a new target is a new attachment, so a handle is never carried over. No InstanceHandle / no hidden-property setter: the property is left untouched (the AlignPosition glue still works locally), there is no raw-part fallback.
 Util.Fling.NewRepHandle = function(ref)
@@ -26417,6 +26454,7 @@ return table.remove(queue, 1)
 end
 -- true while part is held by a live constraint to the part the fling record (ft, optional) currently resolves to, and is still within WeldDrift of its held position
 Util.Fling.Welded = function(part, ft)
+if Util.Fling.TightLock then return false end -- TightLock: every writer writes the live CFrame every step
 local rec = Util.Fling.Joints[part]
 if not rec or not Util.Fling.JointAlive(part, rec) then return false end
 if ft ~= nil and rec.Ref ~= Util.Fling.GlueRef(ft.Target) then return false end
@@ -26462,7 +26500,7 @@ rec.Offset = offset
 rec.A1.CFrame = offset
 end
 end
-if now - rec.RepAt > Util.Fling.RepRefresh then
+if Util.Fling.TightLock or now - rec.RepAt > Util.Fling.RepRefresh then
 rec.RepAt = now
 Util.Fling.AssertRep(part, rec)
 end
@@ -26475,6 +26513,8 @@ local snap = typeof(offset) == "CFrame"
 if not snap then rel = ref.CFrame:ToObjectSpace(part.CFrame) end
 local rp = rel.Position
 if rp.X ~= rp.X or rp.Y ~= rp.Y or rp.Z ~= rp.Z or rp.Magnitude > (snap and Util.Fling.WeldMaxOffset or Util.Fling.SnapOffsetMax) then rel = CFrame.identity snap = true end
+local prehandle = Util.Fling.NewRepHandle(ref)
+if prehandle ~= nil and Util.Fling.TightLock then pcall(sethiddenproperty, part, "PhysicsRepRootRef", prehandle) end -- root first, then the snap
 if snap then pcall(function() part.CFrame = ref.CFrame * rel end) end -- immediate local snap onto the live target part (zero offset unless the caller asked for one), no waiting for the constraint
 local a0, a1, con
 local ok = pcall(function()
@@ -26492,6 +26532,7 @@ con.Attachment0 = a0
 con.Attachment1 = a1
 con.RigidityEnabled = true
 con.ReactionForceEnabled = false
+con.Enabled = (not Util.Fling.TightLock) or Util.Fling.GlueConstraint == true
 con.Parent = part
 end)
 if con then pcall(function() con.ApplyAtCenterOfMass = true end) end
@@ -26499,14 +26540,60 @@ if not ok or not con or con.Parent ~= part then
 if con then pcall(con.Destroy, con) end
 if a0 then pcall(a0.Destroy, a0) end
 if a1 then pcall(a1.Destroy, a1) end
+if prehandle ~= nil and Util.Fling.TightLock then pcall(sethiddenproperty, part, "PhysicsRepRootRef", nil) end
 return false
 end
 local now = os.clock()
-local nrec = {Con = con, A0 = a0, A1 = a1, Ref = ref, Offset = rel, Seen = now, Rep = false, RepAt = now, Handle = Util.Fling.NewRepHandle(ref)}
+local nrec = {Con = con, A0 = a0, A1 = a1, Ref = ref, Offset = rel, Seen = now, Rep = false, RepAt = now, Handle = prehandle}
 if nrec.Handle ~= nil then Util.Fling.AssertRep(part, nrec) end
 Util.Fling.Joints[part] = nrec
 Util.Fling.JointWatch()
 return true
+end
+-- SetGlue above only ever covers ONE part (gpart, the contact part). Every Util.Fling.ApplyRoot mode also
+-- writes CFrame + Velocity/AssemblyLinearVelocity straight onto every OTHER real BasePart of our character
+-- (ourChar:GetChildren() in ApplyRoot) every single frame -- but without PhysicsRepRootRef pointed at the
+-- target, a part that loses NetworkOwnership (ReceiveAge ~= 0, which a fast or penetrating part does almost
+-- immediately) has those writes become local-only: they never replicate, so the target and every other client
+-- only ever see the one glued contact part (usually Torso/UpperTorso) actually push. SetGlueAll re-asserts the
+-- SAME replication handle SetGlue uses on every other real part each frame so their writes get a fair shot at
+-- replicating too. No AlignPosition/attachment is created for them -- ApplyRoot's own hard CFrame/velocity
+-- write (or, under Limb Ownership, LimbOwn.Drive's frozen-offset drive) is still what moves them; this only
+-- fixes who the engine believes should be trusted to simulate them.
+Util.Fling.RepOnly = {}
+Util.Fling.RepOnlyRef, Util.Fling.RepOnlyHandle = nil, nil
+Util.Fling.SetGlueAll = function(char, gpart, ref)
+if typeof(ref) ~= "Instance" or not ref:IsA("BasePart") then
+-- clear path first, and unconditional on char/gpart: this must still run and release every
+-- tracked part's PhysicsRepRootRef even if the character is already gone by the time fling ends
+for part in pairs(Util.Fling.RepOnly) do
+pcall(sethiddenproperty, part, "PhysicsRepRootRef", nil)
+Util.Fling.RepOnly[part] = nil
+end
+Util.Fling.RepOnlyRef, Util.Fling.RepOnlyHandle = nil, nil
+return
+end
+if typeof(char) ~= "Instance" then return end
+local handle = Util.Fling.RepOnlyHandle
+if ref ~= Util.Fling.RepOnlyRef or handle == nil then
+handle = Util.Fling.NewRepHandle(ref)
+if handle == nil then return end
+Util.Fling.RepOnlyRef, Util.Fling.RepOnlyHandle = ref, handle
+end
+local seen = {}
+for _, bp in char:GetChildren() do
+if bp:IsA("BasePart") and bp ~= gpart then
+seen[bp] = true
+Util.Fling.RepOnly[bp] = true
+pcall(sethiddenproperty, bp, "PhysicsRepRootRef", handle)
+end
+end
+for part in pairs(Util.Fling.RepOnly) do
+if not seen[part] then
+pcall(sethiddenproperty, part, "PhysicsRepRootRef", nil)
+Util.Fling.RepOnly[part] = nil
+end
+end
 end
 if not Util.Fling.RespawnConn then
 Util.Fling.RespawnConn = Player.CharacterRemoving:Connect(function() Util.Fling.DetachAll() end)
@@ -27912,6 +27999,14 @@ LimbReanimator.Velocity = SaveData.Reanimator.LimbVelocity
 LimbReanimator.InitMode = SaveData.Reanimator.LimbInitMode
 LimbReanimator.ReplicateFPS10 = SaveData.Reanimator.LimbReplicateFPS10
 LimbReanimator.FlingEnabled = not SaveData.Reanimator.LimbRoleplay
+-- Walk Fling is the default (and only) fling of Ragdoll Reanimation > Limb Ownership / R15 ownership. Older saves stored an explicit false, so the default is applied once; the switch still works afterwards.
+if not SaveData.Reanimator.LimbWalkFlingDefaultOn then
+SaveData.Reanimator.LimbWalkFlingDefaultOn = true
+SaveData.Reanimator.LimbWalkFling = true
+else
+SaveData.Reanimator.LimbWalkFling = SaveData.Reanimator.LimbWalkFling ~= false
+end
+LimbReanimator.WalkFling = SaveData.Reanimator.LimbWalkFling -- Walk Fling (Ragdoll Reanimation: Limb Ownership + R15 ownership only)
 do
 	local RS = SaveData.Reanimator
 	if type(RS.IndependentJoint) ~= "table" then RS.IndependentJoint = {} end
@@ -27968,8 +28063,27 @@ pcall(function()
 Util.ShowPartHitbox(Player.Character.HumanoidRootPart)
 end)
 end
+-- Ragdoll Reanimation with Limb Ownership / R15 ownership: target fling is OFF for the whole run (click fling, the regular fling and anything else that goes through LimbReanimator.Fling are refused); Walk Fling is its only fling.
+-- Keyed on the run that actually started (LimbReanimator.Own, set once in Start), not on the live dropdown, so changing the dropdown mid-run cannot switch target fling off for an Original run. The RCD Reanimator reuses the Limb Ownership pipeline (Own is set there too) and keeps its target fling.
+function LimbReanimator.OwnWalkOnly()
+return LimbReanimator.Own ~= nil and not LimbReanimator.RCDMode
+end
+function LimbReanimator.TargetFlingOn()
+if LimbReanimator.OwnWalkOnly() then return false end
+if LimbReanimator.RagdollMode and (LimbReanimator.RagdollMethod or 1) >= 2 then return true end -- RCD Reanimator: unchanged, always on
+return LimbReanimator.FlingEnabled and true or false
+end
 function LimbReanimator.Fling(target, duration)
-if not LimbReanimator.FlingEnabled then return end
+if not LimbReanimator.TargetFlingOn() then
+if LimbReanimator.OwnWalkOnly() then
+local now = os.clock()
+if not LimbReanimator.WalkOnlyNotified or now - LimbReanimator.WalkOnlyNotified > 5 then
+LimbReanimator.WalkOnlyNotified = now
+pcall(Util.Notify, "Target fling is disabled for Limb Ownership / R15 ownership: walk into players (Walk Fling)")
+end
+end
+return
+end
 if not target then return false end
 if typeof(target) == "Instance" and target:IsA("Player") then target = target.Character end
 if not target then return false end
@@ -29512,12 +29626,40 @@ SaveData.Reanimator.LimbReplicateFPS10 = val
 end)
 pcall(function() Reanimate.HeadMotion.ConfigSwitch(parent) end) -- Dynamic Head Movement
 Reanimate.LimbHider.Switches(parent, hiderKey or "Limbs")
-UI.CreateSwitch(parent, "Target Fling Enabled", LimbReanimator.FlingEnabled).Changed:Connect(function(val)
+local tfLever, tfLabel = UI.CreateSwitch(parent, "Target Fling Enabled", LimbReanimator.FlingEnabled)
+tfLever.Changed:Connect(function(val)
 LimbReanimator.FlingEnabled = val
 SaveData.Reanimator.LimbRoleplay = not val
 end)
+if hiderKey == "Ragdoll" then
+local tfRow = tfLabel
+while tfRow.Parent and tfRow.Parent ~= parent do tfRow = tfRow.Parent end
+local tfPrev = LimbReanimator.SyncOwnRows
+LimbReanimator.SyncOwnRows = function()
+if tfPrev then tfPrev() end
+tfRow.Visible = (LimbReanimator.RagdollMethod or 1) < 2 -- no toggle for Limb Ownership / R15 ownership reanimation
+end
+LimbReanimator.SyncOwnRows()
+end
 UI.CreateText(parent, "vvv touch player = they lose ownership vvv", 10, Enum.TextXAlignment.Center)
 UI.CreateText(parent, "fling style is chosen with the 'Fling Method' dropdown on the main page\n(Default / Weak / Nooby's / Fling 1 / Fling 2 / Fling 3 / Kill Fling / Under void fling / Sky fling)", 10, Enum.TextXAlignment.Center)
+if hiderKey == "Ragdoll" then
+local wfLever, wfLabel = UI.CreateSwitch(parent, "Walk Fling (Limb Ownership / R15)", LimbReanimator.WalkFling)
+wfLever.Changed:Connect(function(val)
+LimbReanimator.WalkFling = val
+SaveData.Reanimator.LimbWalkFling = val
+end)
+local wfRow = wfLabel
+while wfRow.Parent and wfRow.Parent ~= parent do wfRow = wfRow.Parent end
+local wfText = UI.CreateText(parent, "^^^ walk into players to fling them. Every limb you really own gets a huge velocity pulse after each physics step and its normal velocity back before the next one, so you keep walking normally. Limb Ownership and R15 ownership reanimation only. Target fling (click fling and the regular fling) is disabled there, so this is the only fling; it is on by default.", 10, Enum.TextXAlignment.Center)
+local syncPrev = LimbReanimator.SyncOwnRows
+LimbReanimator.SyncOwnRows = function()
+if syncPrev then syncPrev() end
+local own = LimbReanimator.RagdollMethod >= 2
+wfRow.Visible, wfText.Visible = own, own
+end
+LimbReanimator.SyncOwnRows()
+end
 UI.CreateSeparator(parent)
 do
 local UX = Reanimate.UnanchoredReanimator
@@ -29709,7 +29851,7 @@ rg.Conn = nil
 end
 if rg.Cut and rg.GS then pcall(function() rg.GS.Enabled = true end) end
 if rg.Undo then pcall(rg.Undo) end
-for _,o in {rg.AP, rg.AO, rg.DA, rg.BS, rg.A0, rg.A1, rg.PX} do
+for _,o in {rg.AP, rg.AO, rg.VF, rg.DA, rg.BS, rg.A0, rg.A1, rg.PX} do
 pcall(o.Destroy, o)
 end
 if RagdollByPart[rg.P1] == map then
@@ -29899,12 +30041,24 @@ end
 -- ===== Limb Ownership (ragdoll-first Ragdoll Reanimation method): uses the ragdoll the player made by hand; nothing is ragdolled, reset or killed by the script =====
 if LimbReanimator.Own then
 (function(LimbOwn)
-	-- SETTLE: the ragdoll must hold this long before anything starts; GRACE: a lost ragdoll is tolerated this long; EASE: drive fade-in
-	local SETTLE, GRACE, EASE, BLEND = 0.35, 1.0, 0.4, 0.2
+	-- SETTLE: the ragdoll must hold this long before anything starts; GRACE: a lost ragdoll is tolerated this long; EASE: takeover blend
+	local SETTLE, GRACE, EASE = 0.35, 1.0, 0.4
+	-- HOLD: longest gap between two animation updates that still counts as moving
+	local HOLD = 0.045
+	-- LAG: the spring target is led by LAG / Responsiveness seconds to cancel the follower's trail (estimate, the engine's curve is unpublished)
+	-- ACCEL: force budget per unit of mass; SNAP: only an error this large (target teleported) places a limb, once
+	local LAG, ACCEL, SNAP = 2, 1500, 12
+	-- velocity sampling window shared by all limbs: index, length, start time
+	local TICK, TICKDT, TICKAT = 0, 0, 0
 	local OWN, Since, Lost = {}, nil, nil
+	-- Fling Ownership Override: rate limit for the aggressive SimulationRadius reassertion that runs for the
+	-- whole fling window (separate from Util.HatOwn.SimWanted's once-per-real-loss, once-per-second throttle)
+	local FLING_REACH_PERIOD = 0.1
+	local FlingReachAt = 0
+	local WasFlinging = false
 	-- the socket stays enabled: it keeps the limb in the character's mechanism, which is what replicates it to others.
-	-- While driven, its parent-side pivot follows the animated joint and its limits are lifted so it never pulls against the pose
-	local function follow(rg, pose, base)
+	-- While driven, its parent-side pivot follows the animated joint (joint = limb pose in parent space) and its limits are lifted
+	local function follow(rg, joint)
 		local socket = rg.GS or rg.BS
 		local a0, a1 = socket and socket.Attachment0, socket and socket.Attachment1
 		if not (a0 and a1) then return end
@@ -29917,28 +30071,45 @@ if LimbReanimator.Own then
 				a0.CFrame, socket.LimitsEnabled, socket.TwistLimitsEnabled = cf, lim, twist
 			end
 		end
-		a0.CFrame = base:ToObjectSpace(pose * a1.CFrame)
+		a0.CFrame = joint * a1.CFrame
 	end
 	local function off(rg)
 		if rg.On then
 			rg.On = false
-			rg.AP.Enabled, rg.AO.Enabled = false, false
+			rg.AP.Enabled, rg.AO.Enabled, rg.VF.Enabled = false, false, false
 		end
 		if rg.Undo then rg.Undo() end
 	end
+	-- small differences are frame timing noise and get averaged; starts, stops and reversals pass straight through
+	local function steady(old, new, soft)
+		return old:Lerp(new, math.min(0.6 + (new - old).Magnitude / (new.Magnitude + soft), 1))
+	end
 	-- velocity of the animated target, replicated with the part so the motion is interpolated instead of stepping
-	-- sampled over at least one frame: Drive runs twice per frame with unequal gaps
+	-- every limb samples in the same window, so all velocities describe the same slice of the animation
 	local function motion(rg, goal, now)
-		local dt = rg.VT and now - rg.VT
-		if not dt or dt > 0.1 then
-			rg.VG, rg.VT, rg.LV, rg.AV = goal, now, RagdollZero, RagdollZero
-		elseif dt >= 1 / 65 then
-			local lv = (goal.Position - rg.VG.Position) / dt
-			local axis, ang = (goal.Rotation * rg.VG.Rotation:Inverse()):ToAxisAngle()
-			local av = axis * (ang / dt)
-			rg.LV = lv.Magnitude < 100 and lv or RagdollZero
-			rg.AV = av.Magnitude < 35 and av or RagdollZero
-			rg.VG, rg.VT = goal, now
+		if rg.VK ~= TICK then
+			if rg.VK ~= TICK - 1 or TICKDT > 0.15 then
+				rg.VG, rg.VM, rg.LV, rg.AV = goal, now, RagdollZero, RagdollZero
+			else
+				local step = goal.Position - rg.VG.Position
+				local axis, ang = (goal.Rotation * rg.VG.Rotation:Inverse()):ToAxisAngle()
+				local age = now - rg.VM
+				if step.Magnitude > 1e-3 or ang > 1e-3 then
+					-- poses refreshed slower than the tick (Replicate FPS 10) keep their real speed instead of reading as a burst
+					local dt = age <= 0.15 and age or TICKDT
+					local lv, av = step / dt, axis * (ang / dt)
+					-- a pose snap is a teleport, not movement: nothing to extrapolate
+					if lv.Magnitude > 250 or av.Magnitude > 75 then
+						rg.LV, rg.AV = RagdollZero, RagdollZero
+					else
+						rg.LV, rg.AV = steady(rg.LV, lv, 4), steady(rg.AV, av, 2)
+					end
+					rg.VG, rg.VM = goal, now
+				elseif age > HOLD then
+					rg.LV, rg.AV = RagdollZero, RagdollZero
+				end
+			end
+			rg.VK = TICK
 		end
 		return rg.LV, rg.AV
 	end
@@ -29971,7 +30142,7 @@ if LimbReanimator.Own then
 		rg.BS.Enabled = true
 	end
 	local function build(rg)
-		for _,o in {rg.AP, rg.AO, rg.DA} do o:Destroy() end
+		for _,o in {rg.AP, rg.AO, rg.VF, rg.DA} do o:Destroy() end
 		local stiff = math.clamp(LimbReanimator.RagdollStiffness or 100, 10, 200)
 		local da = Instance.new("Attachment")
 		da.Name = "RagdollDrive"
@@ -29981,8 +30152,9 @@ if LimbReanimator.Own then
 		ap.Enabled = false
 		ap.Mode = Enum.PositionAlignmentMode.OneAttachment
 		ap.Attachment0 = da
+		ap.RigidityEnabled = false
+		ap.ReactionForceEnabled = false
 		ap.ApplyAtCenterOfMass = true
-		ap.MaxVelocity = 120
 		ap.Responsiveness = stiff
 		ap.Parent = rg.P1
 		local ao = Instance.new("AlignOrientation")
@@ -29990,10 +30162,20 @@ if LimbReanimator.Own then
 		ao.Enabled = false
 		ao.Mode = Enum.OrientationAlignmentMode.OneAttachment
 		ao.Attachment0 = da
-		ao.MaxAngularVelocity = 35
+		ao.RigidityEnabled = false
+		ao.ReactionTorqueEnabled = false
 		ao.Responsiveness = stiff
 		ao.Parent = rg.P1
-		rg.DA, rg.AP, rg.AO = da, ap, ao
+		-- carries the weight, so the position spring only has to move the limb and never sags below the pose
+		local vf = Instance.new("VectorForce")
+		vf.Name = "RagdollLift"
+		vf.Enabled = false
+		vf.Attachment0 = da
+		vf.ApplyAtCenterOfMass = true
+		vf.RelativeTo = Enum.ActuatorRelativeTo.World
+		vf.Force = RagdollZero
+		vf.Parent = rg.P1
+		rg.DA, rg.AP, rg.AO, rg.VF, rg.Stiff = da, ap, ao, vf, stiff
 		rg.On = false
 	end
 	-- loose = the joint is gone and the limb is its own physics assembly: that is the ragdoll the player made by hand
@@ -30020,48 +30202,82 @@ if LimbReanimator.Own then
 		pcall(sethiddenproperty, Player, "SimulationRadius", r)
 		Util.HatOwn.RaiseMax(r)
 	end
-	local function drive(rg, goal, base, now)
+	-- owned limbs are written onto the pose and the aligns only hold it through the physics step; otherwise the aligns follow it as a critically damped spring-damper
+	local function drive(rg, goal, base, now, core)
 		local p1 = rg.P1
-		if not (rg.AP and rg.AP.Parent and rg.AO.Parent and rg.DA.Parent) then build(rg) end
+		if not (rg.AP and rg.AP.Parent and rg.AO.Parent and rg.VF.Parent and rg.DA.Parent) then build(rg) end
 		local first = not rg.On
-		if first or goal ~= rg.Goal then
-			rg.Goal = goal
-			rg.AP.Position = goal.Position
-			rg.AO.CFrame = goal
-		end
-		-- hard sync: the aligns alone trail a torso that moves every frame, so the limb is also set onto its goal with its motion cleared
-		-- on takeover, blend briefly from the free ragdoll pose (relative to the parent) instead of popping
+		local cf = p1.CFrame
+		-- a limb back from a fling can sit far from its goal or hold a non-finite pose: it is placed on its goal instead of easing from there (an ease starting at NaN never recovers)
+		local stray = not RagdollFiniteCF(cf) or (first and (cf.Position - goal.Position).Magnitude > SNAP)
 		if first then
-			rg.VT, rg.T1 = nil, now
-			rg.From = (p1.Position - goal.Position).Magnitude < 8 and base:ToObjectSpace(p1.CFrame) or nil
-		end
-		local at = goal
-		if rg.From then
-			local k = (now - rg.T1) / BLEND
-			if k < 1 then
-				at = base * rg.From:Lerp(base:ToObjectSpace(goal), k * k * (3 - 2 * k))
+			-- takeover starts from the free ragdoll pose, so the springs begin with zero error
+			rg.VK, rg.T0, rg.Last, rg.Resp = nil, now, now, rg.Stiff
+			if stray then
+				rg.From, rg.FromJoint = nil, nil
 			else
-				rg.From = nil
+				rg.From, rg.FromJoint = base:ToObjectSpace(cf), rg.P0.CFrame:ToObjectSpace(cf)
 			end
 		end
-		follow(rg, at, base)
-		p1.CFrame = at
-		p1.AssemblyLinearVelocity, p1.AssemblyAngularVelocity = motion(rg, goal, now)
+		rg.Goal = goal
+		local lv, av = motion(rg, goal, now)
+		local at, joint, k = goal, base:ToObjectSpace(goal), 1
+		if rg.From then
+			local t = (now - rg.T0) / EASE
+			if t < 1 then
+				k = t * t * (3 - 2 * t)
+				at = base * rg.From:Lerp(joint, k)
+				joint = rg.FromJoint:Lerp(joint, k)
+			else
+				rg.From, rg.FromJoint = nil, nil
+			end
+		end
+		follow(rg, joint)
+		if stray then
+			p1.CFrame = at
+			p1.AssemblyLinearVelocity, p1.AssemblyAngularVelocity = RagdollZero, RagdollZero
+			cf = p1.CFrame
+		end
+		-- position is driven at the assembly's centre of mass, which is off-centre on a limb that carries welded parts
+		local com = p1.AssemblyCenterOfMass
+		local offset = cf:PointToObjectSpace(com)
+		rg.DA.Position = offset
+		local want = at * offset
+		local err = (want - com).Magnitude
+		local vcom = lv + av:Cross(at:VectorToWorldSpace(offset))
+		-- ReceiveAge is read directly: owned() stays true through a blip, when a write would be local only. The takeover ease and flings stay spring driven
+		local hard = k >= 1 and p1.ReceiveAge == 0 and LimbReanimator.FlingTargets[1] == nil
+		if hard or err > SNAP then
+			p1.CFrame = at
+			p1.AssemblyLinearVelocity, p1.AssemblyAngularVelocity = vcom, av
+			err = 0
+		end
+		local speed, spin = lv.Magnitude, av.Magnitude
+		-- firmer for fast or trailing limbs; eased so the stiffness itself never steps
+		local response = math.clamp(rg.Stiff * (1 + (speed + spin) / 30 + err), rg.Stiff, 200)
+		response = rg.Resp + (response - rg.Resp) * (1 - math.exp(-(now - rg.Last) * (response > rg.Resp and 30 or 8)))
+		rg.Resp, rg.Last = response, now
+		-- lead the spring by its own lag, bounded so a sudden stop cannot visibly overshoot
+		-- a written part already starts the step on the pose: aim where that step ends (1/60 s), not ahead by the spring's lag
+		local lead = hard and 1 / 60 or math.min(LAG / response, 0.05) * k
+		local push = vcom * lead
+		if push.Magnitude > 1.5 then push = push.Unit * 1.5 end
+		rg.AP.Position = want + push
+		rg.AO.CFrame = spin > 1e-3 and CFrame.fromAxisAngle(av / spin, math.min(spin * lead, 0.5)) * at.Rotation or at.Rotation
+		rg.AP.Responsiveness, rg.AO.Responsiveness = response, response
+		rg.AP.MaxVelocity = math.min(60 + speed * 1.5 + err * 25, 500)
+		rg.AO.MaxAngularVelocity = math.min(30 + spin * 1.5, 90)
+		local m = p1.AssemblyMass
+		-- the torso also absorbs the pull of every limb socketed to it
+		local grip = m * (core and 4 or 1) * (0.25 + 0.75 * k)
+		rg.AP.MaxForce, rg.AO.MaxTorque = grip * ACCEL, grip * 2000
+		rg.VF.Force = Vector3.new(0, m * workspace.Gravity * k, 0)
 		if first then
-			-- takeover from the free ragdoll: drop leftover spin, then fade the drive in
-			local m = p1.AssemblyMass
-			rg.FM, rg.TM, rg.T0, rg.Ease = m * (workspace.Gravity + 1200), m * 2000, now, true
-			p1.AssemblyAngularVelocity = RagdollZero
-			rg.AP.Enabled, rg.AO.Enabled = true, true
+			rg.AP.Enabled, rg.AO.Enabled, rg.VF.Enabled = true, true, true
 			rg.On = true
 		end
-		if rg.Ease then
-			local k = (now - rg.T0) / EASE
-			if k >= 1 then k, rg.Ease = 1, false end
-			rg.AP.MaxForce, rg.AO.MaxTorque = rg.FM * k, rg.TM * k
-		end
 	end
-	local DONE, CR, CN, CC, ANY = {}, nil, 0, true, false
+	local DONE, CR, CN, CC, ANY, FLING = {}, nil, 0, true, false, false
 	-- where a joint's parent is this frame: the goal it was just driven to, otherwise its pose target
 	local function parent_cf(p0)
 		local pm = RagdollByPart[p0]
@@ -30094,12 +30310,53 @@ if LimbReanimator.Own then
 					rg.Cut = rg.Hidden
 					socket.Enabled = not rg.Hidden
 				end
-				-- the exact animated pose, translation included
-				local goal = RagdollWorld(p1)
-				if RagdollFiniteCF(goal) then
-					drive(rg, goal, parent_cf(p0), CN)
+				-- Fling Ownership Override: FLING means Util.Fling.ApplyRoot is this frame writing a
+				-- velocity/CFrame fling impulse onto every real body part (every fling mode loops
+				-- ourChar:GetChildren()). The old behaviour was off(rg) for every limb: that stopped drive()
+				-- fighting ApplyRoot back towards the idle animated pose, but a soft BallSocket ragdoll loses
+				-- NetworkOwnership (ReceiveAge == 0) on high-velocity / penetrating parts almost immediately,
+				-- and once a limb is unowned ApplyRoot's writes to it are local-only -- they never replicate.
+				-- Only the contact part (gpart, usually Torso/UpperTorso) tends to hold ownership long enough
+				-- to actually push the target; every other limb just rode along uselessly.
+				--
+				-- Fix: while a limb is still owned, drive() it onto a FROZEN relative offset from its live
+				-- parent instead of releasing it. rg.FlingOffset is captured once, the first frame this limb
+				-- sees FLING = true (or the first frame it's owned again after a mid-fling ownership loss),
+				-- from whatever shape the ragdoll physically is in at that instant -- that's the "weld": from
+				-- then on this limb is held rigid relative to its parent, so the parent chain (ultimately
+				-- gpart, which ApplyRoot drives directly) carries the whole body through the fling instead of
+				-- just the contact part. drive()'s own err > SNAP hard CFrame/velocity reset (always live,
+				-- fling or not -- see "hard" in drive()) does the actual re-snap every frame the relative error
+				-- exceeds SNAP studs, which an active fling guarantees almost every tick; that is what keeps
+				-- the limb glued to the parent instead of trailing on the soft AP/AO spring alone. A limb that
+				-- isn't owned this frame can't be helped from here (the write would just be local), so it
+				-- drops its offset and falls back to off() -- it re-welds fresh, from wherever it ends up,
+				-- the next frame it's owned again, instead of snapping back to the stale pre-loss pose.
+				if FLING then
+					if owned(p1, CN) then
+						local base = parent_cf(p0)
+						if not rg.FlingOffset then
+							rg.FlingOffset = base:ToObjectSpace(p1.CFrame)
+						end
+						local goal = base * rg.FlingOffset
+						if RagdollFiniteCF(goal) then
+							drive(rg, goal, base, CN, p0 == CR)
+						else
+							rg.FlingOffset = nil
+							off(rg)
+						end
+					else
+						rg.FlingOffset = nil
+						off(rg)
+					end
 				else
-					off(rg)
+					rg.FlingOffset = nil
+					local goal = RagdollWorld(p1)
+					if RagdollFiniteCF(goal) then
+						drive(rg, goal, parent_cf(p0), CN, p0 == CR)
+					else
+						off(rg)
+					end
 				end
 			else
 				off(rg)
@@ -30110,7 +30367,7 @@ if LimbReanimator.Own then
 		end
 		-- a torso still joined to the root is one assembly with it, and others follow that assembly's physics: the root carries the torso to its pose
 		if p0 == CR and CC and not rg.Hidden and p1.Parent and p1.AssemblyRootPart == p0.AssemblyRootPart
-			and not p0:IsGrounded() and LimbReanimator.FlingTargets[1] == nil then
+			and not p0:IsGrounded() and not FLING then
 			local goal = RagdollWorld(p1)
 			if RagdollFiniteCF(goal) then
 				pcall(Util.SetMotor6DTransform, rg.Motor, CFrame.identity)
@@ -30122,7 +30379,75 @@ if LimbReanimator.Own then
 			end
 		end
 	end
+	-- [LimbFlingDebug] read-only. While a fling is queued: 4 lines/s for the first 3 s, then 1 line/s; then 4 lines/s for 3 s after it ends. Set to false to silence.
+	local FLING_DEBUG = true
+	local DbgAt, DbgTail, DbgStartAt = {}, 0, 0
+	local function dbg_say(tag, now, text, period)
+		if now - (DbgAt[tag] or 0) < (period or 0.25) then return end
+		DbgAt[tag] = now
+		print("[LimbFlingDebug] " .. text)
+	end
+	-- per limb: D = drive on, W = fling weld captured, 0 / x = ReceiveAge is 0 / not 0, @n = studs from its animated pose (inf / nan show as such)
+	local function fling_debug(RootPart, now)
+		local ft = LimbReanimator.FlingTargets[1]
+		local gp = LimbReanimator.RCDContactPart(RootPart)
+		local tp = ft and typeof(ft.Target) == "Instance" and Util.Fling.GetPart(ft.Target) or nil
+		local dist = (gp and tp) and (gp.Position - tp.Position).Magnitude or -1
+		local rows, total, driven, welded, strict = {}, 0, 0, 0, 0
+		for _,map in LimbMapping do
+			local rg = map.RG
+			if rg and rg.P1 and rg.P1.Parent then
+				total += 1
+				local age = rg.P1.ReceiveAge
+				if rg.On then driven += 1 end
+				if rg.FlingOffset then welded += 1 end
+				if age == 0 then strict += 1 end
+				local goal = RagdollWorld(rg.P1)
+				rows[#rows + 1] = string.format("%s:%s%s%s@%.0f", rg.P1.Name, rg.On and "D" or "-", rg.FlingOffset and "W" or "-", age == 0 and "0" or "x", (rg.P1.Position - goal.Position).Magnitude)
+			end
+		end
+		dbg_say("fling", now, string.format("fling=%s ready=%s torsoOwned=%s mode=%s gpart=%s gpartAge=%.3f distToTarget=%.1f | driven %d/%d welded %d ReceiveAge0 %d | %s",
+			tostring(FLING), tostring(LimbOwn.Ready), tostring(CC), tostring(ft and ft.Mode), gp and gp.Name or "nil", gp and gp.ReceiveAge or -1, dist, driven, total, welded, strict, table.concat(rows, " ")),
+			(FLING and now - DbgStartAt > 3) and 1 or 0.25)
+	end
+	-- Walk Fling: classic walkfling timing. After the physics step (PostSimulation) every limb assembly this client really simulates
+	-- (ReceiveAge 0) gets a huge velocity that is replicated to the server and other players; before the next frame's drive / physics
+	-- (PreRender) the velocity it had is written back, so the limbs never integrate the pulse locally and keep following the pose.
+	-- A non-owned limb is never pulsed (that write would be local only). Off while a target fling runs (ApplyRoot owns the velocities then).
+	local WALK, WalkFlip = {}, false
+	function LimbOwn.WalkRestore()
+		for asm, saved in WALK do
+			WALK[asm] = nil
+			if asm.Parent then
+				pcall(function() asm.AssemblyLinearVelocity, asm.AssemblyAngularVelocity = saved[1], saved[2] end)
+			end
+		end
+	end
+	function LimbOwn.WalkPulse()
+		if next(WALK) then LimbOwn.WalkRestore() end
+		if not (LimbOwn.Ready and LimbReanimator.WalkFling) or LimbReanimator.FlingTargets[1] ~= nil then return end
+		local power = math.clamp(tonumber(Util.Fling.WalkPower) or 9e8, 1, 1.5e38)
+		WalkFlip = not WalkFlip
+		local sign = WalkFlip and 1 or -1
+		local lin = Vector3.new(power * sign, power, power * -sign)
+		local ang = Vector3.new(power, power * sign, power)
+		for _,map in LimbMapping do
+			local rg = map.RG
+			local p = rg and rg.On and rg.P1
+			if p and p.Parent and not p.Anchored and p.ReceiveAge == 0 then
+				local asm = p.AssemblyRootPart
+				if asm and not WALK[asm] and not asm.Anchored then
+					local lv, av = asm.AssemblyLinearVelocity, asm.AssemblyAngularVelocity
+					-- non-finite or absurd velocities are not saved as the restore value (the drive's own stray handling places that limb)
+					if not (lv.Magnitude < 1e5 and av.Magnitude < 1e5) then lv, av = RagdollZero, RagdollZero end
+					WALK[asm] = {lv, av}
+					asm.AssemblyLinearVelocity, asm.AssemblyAngularVelocity = lin, ang
+				end
+			end
+		end
+	end
 	function LimbOwn.Reset()
+		LimbOwn.WalkRestore()
 		LimbOwn.Ready, Since, Lost = false, nil, nil
 		LimbOwn.CarryAt = nil
 	end
@@ -30144,6 +30469,7 @@ if LimbReanimator.Own then
 		RagdollByPart[p1] = map
 	end
 	function LimbOwn.Drive(RootPart)
+		if next(WALK) then LimbOwn.WalkRestore() end
 		table.clear(RGWC)
 		table.clear(RagdollParts)
 		table.clear(OWN)
@@ -30180,6 +30506,9 @@ if LimbReanimator.Own then
 			end
 		end
 		if not LimbOwn.Ready then
+			if FLING_DEBUG and (LimbReanimator.FlingTargets[1] or now < DbgTail) then
+				dbg_say("notready", now, string.format("Limb Ownership is not Ready (fling queued: %s; ApplyRoot is skipped while not Ready): loose joints %d/%d, settling since=%s", tostring(LimbReanimator.FlingTargets[1] ~= nil), k, n, tostring(Since)))
+			end
 			for _,map in LimbMapping do
 				local rg = map.RG
 				if rg then
@@ -30202,9 +30531,55 @@ if LimbReanimator.Own then
 				core = owned(rg.P1, now)
 			end
 		end
+		if now - TICKAT >= 1 / 65 then
+			TICK, TICKDT, TICKAT = TICK + 1, now - TICKAT, now
+		end
 		table.clear(DONE)
-		CR, CN, CC, ANY = RootPart, now, core, false
+		CR, CN, CC, ANY, FLING = RootPart, now, core, false, LimbReanimator.FlingTargets[1] ~= nil
+		-- re-assert SimulationRadius aggressively for the whole fling duration instead of waiting for
+		-- Util.HatOwn.SimWanted's once-per-real-loss, once-per-second refresh: the fling window is short and
+		-- high-value, every limb that can be kept owned through it is worth the extra calls
+		if FLING then
+			if not WasFlinging then DbgStartAt = now end
+			WasFlinging = true
+			if now - FlingReachAt >= FLING_REACH_PERIOD then
+				FlingReachAt = now
+				reach()
+			end
+		else
+			FlingReachAt = 0
+			-- clean sweep on the fling-just-ended edge: a limb the ownership gate excluded for the entire
+			-- fling (never passed through limb()'s own FlingOffset clear) can't carry a stale weld offset
+			-- into a later, unrelated fling
+			if WasFlinging then
+				WasFlinging = false
+				DbgTail = now + 3
+				for _,map in LimbMapping do
+					local rg = map.RG
+					if rg then rg.FlingOffset = nil end
+				end
+				-- the fling leaves extreme velocities (and, on every satellite part, the PhysicsRepRootRef
+				-- SetGlueAll pointed at the target) on every real part ApplyRoot wrote to -- the actual
+				-- HumanoidRootPart included, which LimbMapping never tracks as a P1 and so the old cleanup
+				-- above never touched. Left on it, a stray velocity or a rep pointer still aimed at the old
+				-- target can keep loose()/owned() reading wrong after the fling is over, which is what stalls
+				-- Ready (and with it every Motor6D write below, i.e. the whole reanimated pose) instead of
+				-- settling back on its own.
+				local ourChar = RootPart.Parent
+				if ourChar then
+					for _, fp in ourChar:GetChildren() do
+						if fp:IsA("BasePart") then
+							pcall(function() fp.AssemblyLinearVelocity, fp.AssemblyAngularVelocity = RagdollZero, RagdollZero end)
+							pcall(sethiddenproperty, fp, "PhysicsRepRootRef", nil)
+						end
+					end
+				end
+				Util.Fling.SetGlueAll(ourChar, RootPart, nil) -- also clears Util.Fling.RepOnly's own bookkeeping, not just the properties
+				reach() -- one more aggressive SimulationRadius/ownership push right on the trailing edge, same helper the fling window itself used
+			end
+		end
 		for _,map in LimbMapping do limb(map) end
+		if FLING_DEBUG and (FLING or now < DbgTail) then pcall(fling_debug, RootPart, now) end
 		local any = ANY
 		-- same refresh the hat reanimators use: periodic, plus once (rate limited) after a real ownership loss
 		if any and (Util.FX.SimDue() or Util.HatOwn.SimWanted()) then reach() end
@@ -31406,6 +31781,37 @@ end
 return o
 end
 local function UpdateTransforms(ReanimCharacter, RootPart, rootcf, rootvel, flingtarget, flingcf, tcf, held)
+-- Post-fling recovery for every limb mode. Keyed on the queue, not on flingtarget: the PreRender call passes nil mid-fling.
+if LimbReanimator.FlingTargets[1] ~= nil then
+	LOPT.flung, LOPT.recoverUntil = true, nil
+elseif LOPT.flung or LOPT.recoverUntil then
+	local first = LOPT.flung
+	if first then LOPT.flung, LOPT.recoverUntil = false, os.clock() + 1 end
+	local char = RootPart.Parent
+	if char then
+		-- release every replication reference to the old target, or others keep seeing our parts relative to them
+		Util.Fling.SetGlueAll(nil, nil, nil)
+		for _, part in char:GetChildren() do
+			if part:IsA("BasePart") then
+				Util.Fling.SetGlue(part, nil)
+				pcall(sethiddenproperty, part, "PhysicsRepRootRef", nil)
+				local fake = ReanimCharacter and ReanimCharacter:FindFirstChild(part.Name)
+				local goal = part ~= RootPart and fake and fake:IsA("BasePart") and fake.CFrame or rootcf
+				local pos = part.Position
+				-- written as "not <=" so a NaN position counts as stray
+				local stray = not ((pos - goal.Position).Magnitude <= 48) and not ((pos - rootcf.Position).Magnitude <= 48)
+				if first or stray then
+					-- parts still jointed to the root move with it
+					if part == RootPart or part.AssemblyRootPart ~= RootPart.AssemblyRootPart then
+						part.CFrame = goal
+					end
+					part.AssemblyLinearVelocity, part.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
+				end
+			end
+		end
+	end
+	if os.clock() > LOPT.recoverUntil then LOPT.recoverUntil = nil end
+end
 local lo = LimbReanimator.Own
 if lo and not lo.Ready then
 -- Limb Ownership: the real character stays untouched until the manual ragdoll is detected
@@ -31414,9 +31820,11 @@ if not lo.Ready then return end
 end
 if flingtarget or not RootPart:IsGrounded() then
 if flingtarget then
-local gpart = LimbReanimator.RCDMode and LimbReanimator.RCDContactPart(RootPart) or RootPart -- RCD Reanimator: the REAL Torso is the contact part (HRP fallback)
+local gpart = (LimbReanimator.RCDMode or LimbReanimator.Own) and LimbReanimator.RCDContactPart(RootPart) or RootPart -- RCD Reanimator / Limb Ownership: the REAL Torso (R6) / UpperTorso (R15) is the contact part, HRP fallback; every Util.Fling.ApplyRoot mode reads gpart, so this alone routes all fling power through the Torso
 Util.Fling.ApplyRoot(gpart, flingtarget, flingcf)
-Util.Fling.SetGlue(gpart, Util.Fling.ModeGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil)
+local glueRef = Util.Fling.ModeGlue(flingtarget) and Util.PredictionFlingPart(flingtarget.Target) or nil
+Util.Fling.SetGlue(gpart, glueRef)
+Util.Fling.SetGlueAll(gpart.Parent, gpart, glueRef) -- whole-body fling: every other real part ApplyRoot just wrote needs the same replication push gpart gets, or it rides along uselessly
 LOPT.refDirty = true
 else
 RootPart.CFrame = rootcf + Vector3.new(0, 0, math.random(0, 1) * 0.005)
@@ -31590,12 +31998,12 @@ Camera.CameraSubject = RCHumanoid
 end
 local nowc, fpb, vz, infoT = os.clock(), Reanimate.FirstPersonBody and true or false, LOPT.vz, LOPT.info
 local hold = LimbReanimator.Own
-local r15 = hold and hold.R15
+local own = hold ~= nil
 hold = hold and not hold.Ready
 for _,v in BaseParts do
 if not hold then
 if v.CanCollide then v.CanCollide = false end
-if not RagdollParts[r15 and v.AssemblyRootPart or v] then
+if not RagdollParts[own and v.AssemblyRootPart or v] then
 if v.Velocity ~= vz then v.Velocity = vz end
 if v.RotVelocity ~= vz then v.RotVelocity = vz end
 end
@@ -31729,7 +32137,13 @@ else
 pcall(sethiddenproperty, Humanoid, "NetworkHumanoidState", Enum.HumanoidStateType.Flying.Value)
 end
 end
+local lowf = LimbReanimator.Own
+if lowf and lowf.Ready and LimbReanimator.WalkFling and LimbReanimator.FlingTargets[1] == nil then
+RunService.PostSimulation:Wait() -- Walk Fling: after the physics step, so the pulse is replicated but never integrated locally
+pcall(lowf.WalkPulse)
+end
 RunService.PreRender:Wait()
+if lowf then pcall(lowf.WalkRestore) end -- Walk Fling: the pre-pulse velocities are back before anything else touches the limbs
 if Reanimate:ShouldRotationType() then
 Reanimate:CameraLockCharacter()
 end
@@ -31768,6 +32182,7 @@ if UX and UX.StopExtra then pcall(UX.StopExtra) end
 end
 table.clear(LimbReanimator.FlingTargets)
 table.clear(LimbReanimator._TempNotFling)
+if LimbReanimator.Own then pcall(LimbReanimator.Own.WalkRestore) end
 CharConn:Disconnect()
 LimbReanimator.Preview.Clear()
 if LimbDescConn then LimbDescConn:Disconnect() LimbDescConn = nil end
@@ -31817,7 +32232,7 @@ LimbReanimator.RagdollMethod = val
 SaveData.Reanimator.RagdollMethod = val
 if LimbReanimator.SyncOwnRows then LimbReanimator.SyncOwnRows() end
 end)
-UI.CreateText(parent, "Original: the existing ragdoll reanimation (resets your character).\nLimb Ownership: ragdoll your character yourself first. Nothing is reset or ragdolled for you; the ragdolled limbs are driven only after the ragdoll is detected and their ownership is confirmed (applies on the next Reanimate).\nR15 ownership reanimation: Limb Ownership for R15, limbs move like R6 limbs (R6 characters run plain Limb Ownership).", 10, Enum.TextXAlignment.Center)
+UI.CreateText(parent, "Original: the existing ragdoll reanimation (resets your character).\nLimb Ownership: ragdoll your character yourself first. Nothing is reset or ragdolled for you; the ragdolled limbs are driven only after the ragdoll is detected and their ownership is confirmed (applies on the next Reanimate).\nR15 ownership reanimation: Limb Ownership for R15, limbs move like R6 limbs (R6 characters run plain Limb Ownership).\nFling (either mode): your REAL Torso / UpperTorso is the contact part (HumanoidRootPart fallback) for every fling method, same as the RCD Reanimator.", 10, Enum.TextXAlignment.Center)
 LimbReanimator.Config(parent, "Ragdoll")
 local sl = UI.CreateSlider(parent, "Ragdoll Stiffness", LimbReanimator.RagdollStiffness, 10, 200, 1)
 sl.Changed:Connect(function(val)
@@ -50055,7 +50470,7 @@ end
 if hats then
 return HatReanimator.FlingMethod ~= -1
 end
-return LimbReanimator.FlingEnabled and true or false
+return LimbReanimator.TargetFlingOn() and true or false
 end
 function NoobyKill.EspParents()
 local list = {}
