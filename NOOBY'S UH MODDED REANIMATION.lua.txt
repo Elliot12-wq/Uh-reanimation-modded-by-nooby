@@ -68319,8 +68319,8 @@ do
 		local UIS, GuiPlayers = game:GetService("UserInputService"), game:GetService("Players")
 		local C3 = Color3.fromHex
 		local COL = {
-			bg = C3("#101113"), panel = C3("#17181B"), item = C3("#24262B"), text = C3("#F4F4F5"),
-			sub = C3("#A1A1AA"), accent = C3("#2563EB"), tag = C3("#60A5FA"), on = C3("#16A34A"), off = C3("#52525B"),
+			bg = C3("#0B0B0C"), panel = C3("#070708"), item = C3("#151516"), text = C3("#ECEAE6"),
+			sub = C3("#7E7C78"), accent = C3("#2E2C29"), tag = C3("#D9CFBB"), on = C3("#8FAE8B"), off = C3("#29292B"),
 		}
 		local NOTICE_TEXT = "Choose how you want to use Nooby's UH Reanimation. The interface you do not pick is removed for this session. You can choose again the next time you execute the script."
 		local MODE_INFO = "Makes the lightweight Reliable interface your default. Keep OFF for the best visuals (Novoline UI)."
@@ -68355,6 +68355,73 @@ do
 			local t = mk("TextLabel", parent, {BackgroundTransparency = 1, BorderSizePixel = 0, Text = str, TextColor3 = COL.text, Font = Enum.Font.GothamMedium, TextSize = M.ts, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextWrapped = true})
 			for k, v in props or {} do t[k] = v end
 			return t
+		end
+		local Skin = {saved = setmetatable({}, {__mode = "k"}), art = {}}
+		do
+			local png = {
+				grain = "\137\080\078\071\013\010\026\010\000\000\000\013\073\072\068\082\000\000\000\048\000\000\000\048\008\006\000\000\000\087\002\249\135\000\000\002\149\073\068\065\084\120\218\181\089\055\110\004\065\012\083\199\134\255\255\238\025\112\181\222\083\032\053\227\098\129\011\059\073\129\162\056\241\249\124\226\241\224\241\153\175\255\182\015\147\053\176\028\251\245\060\095\204\038\085\127\219\024\128\143\049\211\187\152\014\208\045\136\228\127\190\190\099\176\222\228\133\231\119\020\007\067\182\150\227\066\184\238\125\188\083\205\003\211\242\236\060\048\077\196\196\098\072\188\194\211\176\112\030\053\113\112\154\108\069\008\208\244\194\219\136\012\033\145\040\134\021\095\079\022\066\016\114\077\053\226\239\225\111\064\035\018\107\178\176\052\139\185\038\175\160\138\004\101\050\039\140\208\036\041\011\004\115\066\242\107\063\019\084\186\008\051\109\080\173\043\242\033\079\019\114\170\184\183\230\070\149\083\074\105\135\008\171\177\220\156\059\007\167\028\168\066\228\004\223\059\184\132\128\118\165\247\078\011\205\006\250\078\214\226\027\145\220\248\069\019\114\014\235\068\081\035\236\144\138\075\148\025\027\247\047\016\009\239\048\086\044\144\085\219\140\057\098\216\120\086\165\081\120\023\170\161\038\190\002\129\203\071\195\052\033\048\083\010\099\202\132\087\097\020\011\168\132\065\159\185\237\240\182\184\205\109\210\153\227\056\085\255\016\067\038\026\034\022\002\073\195\130\150\080\105\117\059\004\193\178\177\199\064\234\028\079\140\164\238\166\210\064\035\252\148\240\066\130\092\105\029\064\129\187\108\010\016\151\044\117\162\018\120\065\242\004\203\017\130\090\016\131\090\016\151\218\077\026\225\153\162\016\076\029\072\129\073\053\159\104\180\180\209\029\224\132\062\168\104\134\038\137\225\214\005\005\119\187\086\208\101\172\106\159\044\147\204\077\245\069\193\103\148\210\079\017\034\033\138\001\113\018\135\248\007\022\059\133\219\151\112\166\054\208\184\068\187\051\047\194\132\099\091\220\101\131\026\048\019\088\129\199\073\079\045\229\245\048\168\179\242\217\149\231\153\052\047\199\007\224\178\248\096\073\079\040\084\224\063\235\196\080\105\059\234\192\005\151\159\012\144\117\124\109\116\168\009\117\098\213\024\004\223\013\113\108\061\192\161\073\071\131\231\016\148\110\022\050\137\083\039\174\169\018\104\056\016\005\003\080\236\019\074\078\229\050\072\136\061\129\042\014\028\075\146\055\175\079\099\200\165\142\030\108\027\036\220\220\188\202\064\097\116\102\029\192\048\235\200\092\165\026\205\034\016\026\033\245\210\068\102\163\089\091\215\133\200\233\053\236\182\231\192\083\220\197\112\029\084\065\224\036\125\116\149\054\027\063\081\012\108\228\117\154\183\149\092\222\220\096\128\222\242\096\202\001\248\241\245\026\136\006\129\048\174\037\118\167\210\162\066\065\216\212\007\071\153\064\151\196\044\044\142\195\162\131\133\167\194\201\169\031\161\194\253\090\105\170\191\075\000\000\000\000\073\069\078\068\174\066\096\130",
+				dots = "\137\080\078\071\013\010\026\010\000\000\000\013\073\072\068\082\000\000\000\048\000\000\000\048\008\006\000\000\000\087\002\249\135\000\000\000\085\073\068\065\084\120\218\237\214\177\009\000\048\012\003\176\092\209\255\063\117\251\066\166\006\162\193\091\008\008\060\184\146\156\151\106\100\212\125\053\159\143\011\000\000\000\000\000\000\192\111\128\045\164\066\000\000\000\000\000\000\182\144\045\164\066\000\000\000\000\000\000\182\144\045\164\066\000\000\000\000\000\000\155\000\023\071\008\231\231\032\031\147\204\000\000\000\000\073\069\078\068\174\066\096\130",
+				hatch = "\137\080\078\071\013\010\026\010\000\000\000\013\073\072\068\082\000\000\000\048\000\000\000\048\008\006\000\000\000\087\002\249\135\000\000\000\108\073\068\065\084\120\218\237\213\033\018\192\048\008\004\064\116\255\255\095\154\184\136\014\058\055\093\129\194\028\019\200\086\119\063\171\106\168\171\251\149\028\126\247\163\195\079\047\016\179\086\209\225\191\006\136\059\232\232\240\231\000\177\095\105\113\128\003\028\224\000\007\056\192\001\014\112\128\003\028\224\000\007\056\192\001\014\112\128\003\028\224\000\007\056\192\001\014\112\128\003\028\224\000\007\126\229\192\011\029\139\241\199\173\242\054\015\000\000\000\000\073\069\078\068\174\066\096\130",
+				mesh = "\137\080\078\071\013\010\026\010\000\000\000\013\073\072\068\082\000\000\000\048\000\000\000\048\008\006\000\000\000\087\002\249\135\000\000\000\082\073\068\065\084\120\218\237\215\033\010\000\048\012\003\192\200\253\255\195\153\217\015\038\202\216\137\064\077\197\065\076\210\118\189\156\156\035\023\025\253\007\000\000\000\000\000\000\000\000\000\152\007\216\003\042\004\000\000\000\000\000\000\000\000\096\015\216\003\042\004\000\000\000\000\000\000\000\000\240\015\096\003\172\129\239\063\123\054\068\138\000\000\000\000\073\069\078\068\174\066\096\130",
+				groove = "\137\080\078\071\013\010\026\010\000\000\000\013\073\072\068\082\000\000\000\048\000\000\000\048\008\006\000\000\000\087\002\249\135\000\000\000\082\073\068\065\084\120\218\237\211\177\013\000\064\008\003\049\106\246\223\055\255\099\128\112\001\125\164\115\037\233\205\087\255\173\062\003\038\012\096\064\066\012\048\032\033\006\024\144\016\003\012\072\136\001\006\036\196\000\003\018\098\128\001\009\049\192\128\132\024\096\064\066\012\048\032\033\006\024\144\208\149\001\015\025\214\253\007\223\026\014\138\000\000\000\000\073\069\078\068\174\066\096\130"
+			}
+			local asset = getcustomasset or getsynasset
+			function Skin.tex(parent, kind)
+				if not (asset and writefile) then return end -- no custom asset support: plain matte
+				pcall(function()
+					if not Skin.art[kind] then
+						if makefolder then pcall(makefolder, "uhhhhhhh") end
+						local path = "uhhhhhhh/tex_" .. kind .. ".png"
+						writefile(path, png[kind])
+						Skin.art[kind] = asset(path)
+					end
+					mk("ImageLabel", parent, {Name = "Texture", Image = Skin.art[kind], ScaleType = Enum.ScaleType.Tile, TileSize = UDim2.fromOffset(48, 48), Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 0})
+				end)
+			end
+		end
+		function Skin.num(v)
+			local n = tonumber(v)
+			if not n then return tostring(v) end
+			if math.abs(n) >= 1000 then return (string.format("%.1f", n / 1000):gsub("%.0$", "")) .. "k" end
+			return (string.format(math.abs(n) < 1 and "%.2f" or "%.1f", n):gsub("%.?0+$", ""))
+		end
+		function Skin.set(o, p, v)
+			local s = Skin.saved[o] or {}
+			Skin.saved[o] = s
+			if s[p] == nil then s[p] = {o[p]} end
+			o[p] = v
+		end
+		function Skin.dress(o)
+			pcall(function()
+				if o:IsA("UIGradient") then Skin.set(o, "Enabled", false) return end
+				if o:IsA("UIStroke") then Skin.set(o, "Color", COL.off) return end
+				if not o:IsA("GuiObject") then return end
+				local isText = o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox")
+				if isText then
+					Skin.set(o, "Font", Enum.Font.GothamMedium)
+					if o.Text == "&lt; Back" or o.Text == "< Back" then -- the header already has Back
+						local row = o
+						while row.Parent and not row.Parent:IsA("ScrollingFrame") do row = row.Parent end
+						if row:IsA("GuiObject") then Skin.set(row, "Visible", false) end
+					end
+				end
+				-- full-width surfaces only, so switch knobs and state lamps keep their colours
+				if o.BackgroundTransparency < 1 and o.Size.X.Scale >= 0.8 then
+					Skin.set(o, "BackgroundColor3", (o:IsA("GuiButton") or o:IsA("TextBox")) and COL.item or COL.bg)
+				end
+			end)
+		end
+		function Skin.adopt(root)
+			if Skin.conn then return end
+			for _, o in root:GetDescendants() do Skin.dress(o) end
+			Skin.conn = root.DescendantAdded:Connect(function(o) task.defer(Skin.dress, o) end)
+		end
+		function Skin.restore()
+			if Skin.conn then Skin.conn:Disconnect() Skin.conn = nil end
+			for o, props in Skin.saved do
+				for p, v in props do pcall(function() o[p] = v[1] end) end
+			end
+			table.clear(Skin.saved)
 		end
 		-- ---------- motion ("dock" language): one-shot tweens, quint for travel, a soft back-ease for small parts ----------
 		local TS = game:GetService("TweenService")
@@ -68474,7 +68541,7 @@ do
 		local function meter(row, lo, hi, b)
 			local track = mk("Frame", row, {Name = "Meter", Position = UDim2.new(0, 10, 1, -6), Size = UDim2.new(1, -(b * 2 + 110), 0, 2), BackgroundColor3 = COL.off, BorderSizePixel = 0})
 			corner(track, 2)
-			local fill = mk("Frame", track, {Size = UDim2.fromScale(0, 1), BackgroundColor3 = COL.accent, BorderSizePixel = 0})
+			local fill = mk("Frame", track, {Size = UDim2.fromScale(0, 1), BackgroundColor3 = COL.tag, BorderSizePixel = 0})
 			corner(fill, 2)
 			local knob = mk("Frame", track, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = COL.tag, BorderSizePixel = 0})
 			corner(knob, 999)
@@ -68496,6 +68563,18 @@ do
 			if not (animOn() and o) then return end
 			tw(o, T_FAST, {BackgroundColor3 = COL.on})
 			task.delay(0.18, function() tw(o, T_MED, {BackgroundColor3 = base or COL.item}) end)
+		end
+		function Skin.ring(o)
+			if not animOn() or lite() then return end
+			local r = mk("Frame", o, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(8, 8), BackgroundTransparency = 1})
+			corner(r, 999)
+			local st = mk("UIStroke", r, {Color = COL.tag, Thickness = 1})
+			tw(r, MO.ripple, {Size = UDim2.fromOffset(40, 40)})
+			tw(st, MO.ripple, {Transparency = 1})
+			task.delay(0.4, function() r:Destroy() end)
+		end
+		function Skin.hair(o)
+			mk("Frame", o, {Name = "Hair", Position = UDim2.new(0, 8, 1, -1), Size = UDim2.new(1, -16, 0, 1), BackgroundColor3 = COL.off, BorderSizePixel = 0})
 		end
 		local function focusable(tb)
 			local st = mk("UIStroke", tb, {Color = COL.accent, Thickness = 1, Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
@@ -68608,7 +68687,7 @@ do
 		Shell.Reliable = R
 		local PAGES = {"Home", "Features", "Players", "Music", "Settings"}
 		local built
-		local layer, canvas, panel, panelCorner, side, headerFrame, content, menuBtn, titleLbl, backBtn, closeBtn, card, sideTitle, sideSub, sideList
+		local layer, canvas, panel, panelCorner, side, headerFrame, content, titleLbl, backBtn, closeBtn, card, sideTitle, sideSub, sideList
 		local rail, veil, safeProbe
 		local sideBtns, pageFrames, renderers = {}, {}, {}
 		local featList, featHost, hostHolder, hostScale
@@ -68667,7 +68746,13 @@ do
 			musSearch.Position, musSearch.Size, musSearch.TextSize = UDim2.fromOffset(8, 8), UDim2.new(1, -16, 0, M.row), M.ts
 			musList.Position, musList.Size = UDim2.fromOffset(0, y1), UDim2.new(1, 0, 1, -y1)
 		end
-		local NAV_ICONS = {Home = "\u{1F3E0}", Features = "\u{2728}", Players = "\u{1F465}", Music = "\u{1F3B5}", Settings = "\u{2699}\u{FE0F}"}
+		local NAV_ICONS = { -- {x, y, w, h, corner, rotation} on a 16x16 grid
+			Home = {{1,1,6,6,1},{9,1,6,6,1},{1,9,6,6,1},{9,9,6,6,1}},
+			Features = {{3,3,10,10,2,45}},
+			Players = {{5,1,6,6,3},{2,9,12,6,3}},
+			Music = {{2,7,2,8,1},{7,2,2,13,1},{12,5,2,10,1}},
+			Settings = {{1,4,14,2,1},{9,2,5,6,3},{1,11,14,2,1},{3,9,5,6,3}},
+		}
 		local NAV_GAP = 4
 		local dock = {x = 0, y = 0, w = 640, ly = 200}
 		local nav = {top = 58, h = 34, stacked = false, labels = true}
@@ -68711,6 +68796,10 @@ do
 			for name, b in sideBtns do
 				local on = name == R.page
 				local icon, cap = b:FindFirstChild("Icon"), b:FindFirstChild("Cap")
+				for _, g in icon:GetChildren() do
+					if g:IsA("Frame") then tw(g, T_MED, {BackgroundColor3 = on and COL.tag or COL.sub}) end
+				end
+				tw(b, T_MED, {BackgroundTransparency = on and 0 or 1})
 				local color = on and COL.accent or COL.item
 				if animate then
 					tw(b, T_MED, {BackgroundColor3 = color})
@@ -68742,8 +68831,9 @@ do
 			local vp = M.vp
 			canvas.Size = UDim2.fromOffset(vp.X, vp.Y)
 			local top, left, right, bottom = insets()
+			top = math.max(top, 50)
 			local aw, ph = vp.X - left - right, vp.Y - top - bottom
-			local sw = aw < 520 and 60 or M.compact and 116 or aw >= 1200 and 176 or 148
+			local sw = aw < 520 and 60 or M.compact and 116 or aw >= 1200 and 168 or 144
 			local cardW = aw - sw - 1
 			-- phones / tablets use the whole remaining width; with a mouse and keyboard the content column is capped
 			if not (M.compact or (M.touch and not UIS.KeyboardEnabled)) then
@@ -68751,22 +68841,25 @@ do
 			end
 			local hh = M.row + 4
 			local cw, ch = cardW - 12, ph - hh - 6
-			dock.x, dock.y, dock.w, dock.ly = left, top, sw + 1 + cardW, top + math.floor(ph * 0.3)
-			panel.Position, panel.Size = UDim2.fromOffset(left, top), UDim2.fromOffset(dock.w, ph)
+			sw += left -- the rail runs under the notch; its content is padded past it
+			ph = vp.Y
+			ch = ph - top - bottom - hh - 6
+			dock.x, dock.y, dock.w, dock.ly = 0, 0, sw + 1 + cardW, math.floor(ph * 0.4)
+			panel.Position, panel.Size = UDim2.fromOffset(0, 0), UDim2.fromOffset(dock.w, ph)
 			side.Position, side.Size = UDim2.fromOffset(0, 0), UDim2.fromOffset(sw, ph)
 			card.Position, card.Size = UDim2.fromOffset(sw + 1, 0), UDim2.fromOffset(cardW, ph)
-			headerFrame.Position, headerFrame.Size = UDim2.fromOffset(0, 0), UDim2.fromOffset(cardW, hh)
-			content.Position, content.Size = UDim2.fromOffset(6, hh), UDim2.fromOffset(cw, ch)
-			local wide = sw >= 140
+			headerFrame.Position, headerFrame.Size = UDim2.fromOffset(0, top), UDim2.fromOffset(cardW, hh)
+			content.Position, content.Size = UDim2.fromOffset(6, top + hh), UDim2.fromOffset(cw, ch)
+			local wide = sw - left >= 140
 			sideTitle.Text = wide and "Nooby's UH" or "UH"
 			sideTitle.TextXAlignment = wide and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center
-			sideTitle.Position, sideTitle.Size = UDim2.fromOffset(wide and 12 or 0, 6), UDim2.new(1, wide and -24 or 0, 0, 22)
-			sideSub.Visible = wide and ph >= 360
-			nav.stacked = sw <= 64
-			nav.top = ph < 360 and 32 or wide and 58 or 40
-			nav.h = math.clamp(math.floor((ph - nav.top - 6 - NAV_GAP * (#PAGES - 1)) / #PAGES), 30, nav.stacked and 54 or M.row + 6)
+			sideTitle.Position, sideTitle.Size = UDim2.fromOffset(left + (wide and 12 or 0), top + 6), UDim2.new(1, -left - (wide and 24 or 0), 0, 22)
+			sideSub.Visible = false
+			nav.stacked = sw - left <= 64
+			nav.top = top + (ph < 360 and 32 or 44)
+			nav.h = math.clamp(math.floor((ph - bottom - nav.top - 6 - NAV_GAP * (#PAGES - 1)) / #PAGES), 30, nav.stacked and 54 or M.row + 6)
 			nav.labels = not nav.stacked or nav.h >= 40
-			sideList.Position, sideList.Size = UDim2.fromOffset(6, nav.top), UDim2.new(1, -12, 1, -nav.top)
+			sideList.Position, sideList.Size = UDim2.fromOffset(left + 6, nav.top), UDim2.new(1, -left - 12, 1, -nav.top)
 			for _, b in sideBtns do
 				b.Size = UDim2.new(1, 0, 0, nav.h)
 				local icon, cap = b:FindFirstChild("Icon"), b:FindFirstChild("Cap")
@@ -68782,8 +68875,6 @@ do
 				end
 			end
 			paintNav(false)
-			menuBtn.Size = UDim2.fromOffset(M.touch and 44 or 34, 84)
-			menuBtn.Position = UDim2.fromOffset(left, dock.ly)
 			backBtn.Size, backBtn.TextSize = UDim2.fromOffset(M.bw, M.row - 4), M.ts
 			closeBtn.Size, closeBtn.TextSize = UDim2.fromOffset(M.bw, M.row - 4), M.ts
 			titleLbl.TextSize = M.ts + 2
@@ -68844,12 +68935,6 @@ do
 				end
 			end
 		end
-		local function showLauncher()
-			menuBtn.Visible = R.attached
-			if not R.attached then return end
-			menuBtn.Position = UDim2.fromOffset(-menuBtn.Size.X.Offset, dock.ly)
-			tw(menuBtn, MO.spring, {Position = UDim2.fromOffset(dock.x, dock.ly)})
-		end
 		function R.Show(name)
 			if not R.attached then return end
 			name = pageFrames[name] and name or R.page
@@ -68863,13 +68948,15 @@ do
 			-- pages move the way the rail moves (vertical); feature drill-down / back moves sideways
 			local dx, dy = 0, 0
 			if name ~= R.page then
-				dy = (table.find(PAGES, name) or 1) > (table.find(PAGES, R.page) or 1) and 22 or -22
+				local from = ({Home = {0, 22}, Features = {30, 0}, Players = {-30, 0}, Music = {0, -22}, Settings = {0, 8}})[name]
+				dx, dy = from[1], from[2]
 			else
 				dx = subName ~= "" and 26 or -26
 			end
 			R.open = true
 			if opening then winToken += 1 end
-			panel.Visible, menuBtn.Visible = true, false
+			if R.arrow then tw(R.arrow, MO.spring, {Rotation = 0}) end
+			panel.Visible = true
 			R.page = name
 			for n, f in pageFrames do f.Visible, f.Position = n == name, UDim2.new() end
 			paintNav(changed and not opening)
@@ -68893,12 +68980,13 @@ do
 			if not (built and panel) then return end
 			local wasOpen = R.open
 			R.open = false
+			if Skin.spin then Skin.spin:Cancel() end
+			if R.arrow then tw(R.arrow, MO.spring, {Rotation = 180}) end
 			winToken += 1
 			local mine = winToken
 			local function done()
 				if mine ~= winToken or not panel then return end
 				panel.Visible = false
-				showLauncher()
 			end
 			if not (wasOpen and panel.Visible and animOn()) then done() return end
 			veilTo(1, 0, MO.out, 0.2)
@@ -68972,18 +69060,19 @@ do
 		-- ---------- page: Home (quick controls) ----------
 		local homeFilter, homeQuery, homeLimit = "All", "", 40
 		local lastChip = "All"
-		local function commandRow(list, c, order)
-			local f = itemFrame(list, M.h2, order)
-			twoLine(f, tostring(c.name), c.desc, M.cw)
+		local function commandTile(grid, c, order)
+			local t = itemFrame(grid, 0, order, "TextButton")
+			label(t, tostring(c.name), {Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -34, 0, 18), Font = Enum.Font.GothamBold, TextSize = M.ts - 1, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
+			label(t, tostring(c.desc or ""), {Position = UDim2.fromOffset(10, 27), Size = UDim2.new(1, -20, 1, -33), TextSize = M.ts - 3, TextColor3 = COL.sub, TextYAlignment = Enum.TextYAlignment.Top, TextTruncate = Enum.TextTruncate.AtEnd})
+			local lamp = mk("Frame", t, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -14, 0, 15), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = COL.off, BorderSizePixel = 0})
+			corner(lamp, 8)
 			if c.lever then
-				local sw
-				local function paint() paintSwitch(sw, c.lever.Value == true) end
-				sw = rightBtn(f, "OFF", function() c.lever.Value = not c.lever.Value end)
-				paint()
-				Util.LinkDestroyI2C(sw, c.lever.Changed:Connect(paint))
-			elseif c.run then
-				local b
-				b = rightBtn(f, "Run", function() flash(b) task.spawn(c.run) end)
+				local function paint() tw(lamp, T_MED, {BackgroundColor3 = c.lever.Value == true and COL.on or COL.off}) end
+				t.Activated:Connect(function() c.lever.Value = not c.lever.Value Skin.ring(lamp) end)
+				Util.LinkDestroyI2C(t, c.lever.Changed:Connect(paint))
+				lamp.BackgroundColor3 = c.lever.Value == true and COL.on or COL.off
+			else
+				t.Activated:Connect(function() Skin.ring(lamp) flash(t) task.spawn(c.run) end)
 			end
 		end
 		function renderers.Home()
@@ -69012,17 +69101,19 @@ do
 					local f = itemFrame(homeList, M.row + 4, ord())
 					local b = M.row - 4
 					label(f, tostring(st.label), {Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -(b * 2 + 100), 1, -4), Font = Enum.Font.GothamBold, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
-					local val = label(f, tostring(st.value.Value), {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -(b + 10), 0, 0), Size = UDim2.new(0, 70, 1, 0), TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = false})
+					local val = label(f, Skin.num(st.value.Value), {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -(b + 10), 0, 0), Size = UDim2.new(0, 70, 1, 0), TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = false})
 					local set = meter(f, st.min or 0, st.max or 500, b)
 					set(st.value.Value, true)
 					local function step(d) st.value.Value = math.clamp(st.value.Value + d * (st.step or 1), st.min or 0, st.max or 500) end
 					btn(f, "-", function() step(-1) end, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -(b + 84), 0.5, 0), Size = UDim2.fromOffset(b, b)})
 					btn(f, "+", function() step(1) end, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(b, b)})
-					Util.LinkDestroyI2C(val, st.value.Changed:Connect(function(v) val.Text = tostring(v) set(v) pulse(val) end))
+					Util.LinkDestroyI2C(val, st.value.Changed:Connect(function(v) val.Text = Skin.num(v) set(v) pulse(val) end))
 				end
 				section(homeList, "CONTROLS", ord())
 			end
 			local q = homeQuery:lower()
+			local grid = mk("Frame", homeList, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = ord()})
+			mk("UIGridLayout", grid, {CellSize = UDim2.new(0.5, -3, 0, 66), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder})
 			local shown, total = 0, 0
 			for _, c in cmds do
 				local okCat = homeFilter == "All" or (homeFilter == "Switches" and c.lever ~= nil) or c.cat == homeFilter
@@ -69030,12 +69121,12 @@ do
 					local hay = (tostring(c.name) .. " " .. tostring(c.desc or "")):lower()
 					if q == "" or hay:find(q, 1, true) then
 						total += 1
-						if shown < homeLimit then shown += 1 commandRow(homeList, c, ord()) end
+						if shown < homeLimit then shown += 1 commandTile(grid, c, ord()) end
 					end
 				end
 			end
 			if total > shown then
-				btn(homeList, "Show more (" .. (total - shown) .. " left)", function() homeLimit += 40 renderers.Home() end, {Size = UDim2.new(1, 0, 0, M.row), LayoutOrder = ord()})
+				btn(homeList, "Show more", function() homeLimit += 40 renderers.Home() end, {Size = UDim2.new(1, 0, 0, M.row), LayoutOrder = ord()})
 			elseif total == 0 then
 				note(homeList, #cmds == 0 and "Controls are still loading. Reopen this page in a moment." or "No controls match your search.", ord())
 			end
@@ -69059,7 +69150,7 @@ do
 			local n, ui = 0, {}
 			local function ord() n += 1 return n end
 			local function rowH(d) return (d and d ~= "") and M.h2 or M.row end
-			local function fmtNum(v) return type(v) == "number" and tostring(math.round(v * 1000) / 1000) or tostring(v) end
+			local function fmtNum(v) return Skin.num(v) end
 			local function run(name, fn, ...)
 				local a = table.pack(...)
 				task.spawn(function()
@@ -69316,9 +69407,9 @@ do
 			end
 			local n = uncoveredCount(page, covered)
 			if n > 0 then
-				ui.section("NOT AVAILABLE NATIVELY YET")
-				ui.note(n .. (n == 1 and " control" or " controls") .. " on this page (color pickers, lists, sub-pages, ...) still live only on the original page.")
-				if ORIGINAL_FALLBACK then ui.button("Open original page", nil, function() openFeature(key, sub.name) end, "Open") end
+				ui.section("More controls")
+				ui.note(n .. (n == 1 and " control" or " controls") .. " more on this tool: colour pickers, lists and sub-pages.")
+				if ORIGINAL_FALLBACK then ui.button("All controls", nil, function() openFeature(key, sub.name) end, "Open") end
 			end
 		end
 		local function builderFor(key)
@@ -69360,7 +69451,9 @@ do
 			mk("Frame", c, {Name = "Mark", Position = UDim2.fromOffset(0, 10), Size = UDim2.new(0, 3, 1, -20), BackgroundColor3 = COL.accent, BorderSizePixel = 0, Visible = key == lastFeat})
 			local nm = label(c, name, {Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -78, 0, M.ts + 4), Font = Enum.Font.GothamBold, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
 			local ds = label(c, desc, {Position = UDim2.fromOffset(12, M.ts + 14), Size = UDim2.new(1, -24, 0, (M.ts - 2) * 2 + 2), TextSize = M.ts - 2, TextColor3 = COL.sub, TextYAlignment = Enum.TextYAlignment.Top, TextTruncate = Enum.TextTruncate.AtEnd})
-			local classic = not isNative and ORIGINAL_FALLBACK
+			local classic = false
+			label(c, name:sub(1, 1), {AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -6, 1, 4), Size = UDim2.fromOffset(44, 50), Font = Enum.Font.GothamBlack, TextSize = 46, TextColor3 = COL.tag, TextTransparency = 0.92, TextXAlignment = Enum.TextXAlignment.Right})
+			mk("UIStroke", c, {Color = COL.off, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
 			local ch = label(c, classic and "Classic" or ">", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 8), Size = UDim2.fromOffset(60, M.ts + 4), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = classic and COL.tag or COL.sub, TextSize = classic and M.ts - 3 or M.ts, TextWrapped = false})
 			if animOn() and idx <= 12 then
 				local p1, p2 = nm.Position, ds.Position
@@ -69393,6 +69486,7 @@ do
 			local inSub = sub ~= nil and sub.page == "Features"
 			local nat = inSub and sub.native == true
 			featHost.Visible, featView.Visible, featList.Visible = inSub and not nat, nat, not inSub
+			if inSub and not nat then Skin.adopt(WindowContent) end
 			if inSub then
 				if nat then
 					local first = not sub.shown
@@ -69434,25 +69528,38 @@ do
 			local function ord() n += 1 return n end
 			if not (target and target.Parent == GuiPlayers) then target = Player end
 			local t = target
-			local card = itemFrame(plList, M.h2, ord())
-			twoLine(card, "Selected: " .. t.DisplayName, "@" .. t.Name, 20)
-			section(plList, "ACTIONS", ord())
-			local acts = H.playerActions or {}
-			local function actionRow(name, stateText, fn)
-				local r = itemFrame(plList, M.row, ord(), "TextButton")
-				label(r, name, {Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -90, 1, 0), Font = Enum.Font.GothamBold, TextWrapped = false})
-				label(r, stateText or "", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 0), Size = UDim2.fromOffset(70, M.row), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = stateText == "ON" and COL.on or COL.sub, TextWrapped = false})
-				r.Activated:Connect(function() flash(r) fn() end)
+			local function face(parent, p, size, x)
+				local im = mk("ImageLabel", parent, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, x, 0.5, 0), Size = UDim2.fromOffset(size, size), BackgroundColor3 = COL.off, BorderSizePixel = 0, Image = "rbxthumb://type=AvatarHeadShot&id=" .. p.UserId .. "&w=150&h=150"})
+				corner(im, 999)
+				return im
 			end
+			local who = itemFrame(plList, 84, ord())
+			local big = face(who, t, 60, 12)
+			local ringStroke = mk("UIStroke", big, {Color = COL.tag, Thickness = 1})
+			if lastTarget ~= t and animOn() then
+				big.Size = UDim2.fromOffset(40, 40)
+				ringStroke.Thickness = 5
+				tw(big, MO.spring, {Size = UDim2.fromOffset(60, 60)})
+				tw(ringStroke, MO.slide, {Thickness = 1})
+			end
+			label(who, t.DisplayName, {Position = UDim2.fromOffset(84, 22), Size = UDim2.new(1, -94, 0, 22), Font = Enum.Font.GothamBold, TextSize = M.ts + 4, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
+			label(who, "@" .. t.Name, {Position = UDim2.fromOffset(84, 46), Size = UDim2.new(1, -94, 0, 16), TextColor3 = COL.sub, TextWrapped = false})
+			local pills = mk("Frame", plList, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = ord()})
+			mk("UIGridLayout", pills, {CellSize = UDim2.new(1 / 3, -4, 0, M.row), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder})
+			local function pill(name, active, fn)
+				local p = btn(pills, name, nil, {LayoutOrder = ord(), TextSize = M.ts - 1, TextTruncate = Enum.TextTruncate.AtEnd, TextColor3 = active and COL.bg or COL.text, BackgroundColor3 = active and COL.tag or COL.item})
+				p.Activated:Connect(function() Skin.ring(p) fn() end)
+			end
+			local acts = H.playerActions or {}
 			for _, a in {"Goto", "ESP", "Spectate", "Hide", "Mute"} do
 				local bound = acts[a]
 				if bound then
-					local st
+					local active = false
 					if bound.state then
 						local ok, v = pcall(bound.state, t)
-						if ok and v ~= nil then st = v and "ON" or "OFF" end
+						active = ok and v == true
 					end
-					actionRow(a, st, function()
+					pill(a, active, function()
 						afterAction("Players", function()
 							local ok, e = pcall(bound.run, t)
 							if not ok then warnErr(a, e) end
@@ -69460,14 +69567,14 @@ do
 					end)
 				end
 			end
-			if clip then actionRow("Copy name", "", function() pcall(clip, t.Name) say("Copied " .. t.Name) end) end
+			if clip then pill("Copy name", false, function() pcall(clip, t.Name) say("Copied " .. t.Name) end) end
 			local plus = H.plus
 			if plus and plus.users and plus.actions then
 				local ok, users = pcall(plus.users)
 				if ok and type(users) == "table" and table.find(users, t) then
 					for i, a in plus.actions do
 						if i > 8 then break end
-						actionRow(tostring(a.name), "", function()
+						pill(tostring(a.name), false, function()
 							afterAction("Players", function()
 								local ok2, e = pcall(a.run, t)
 								if not ok2 then warnErr(tostring(a.name), e) end
@@ -69476,14 +69583,14 @@ do
 					end
 				end
 			end
-			section(plList, "EVERYONE (TAP TO SELECT)", ord())
+			section(plList, "In this server", ord())
 			local all = GuiPlayers:GetPlayers()
-			table.sort(all, function(a, b) return a.DisplayName:lower() < b.DisplayName:lower() end)
+			table.sort(all, function(x, y) return x.DisplayName:lower() < y.DisplayName:lower() end)
 			for _, p in all do
-				local r = itemFrame(plList, M.row, ord(), "TextButton")
-				r.BackgroundColor3 = p == t and lastTarget == t and COL.accent or COL.item
-				if p == t and lastTarget ~= t then tw(r, T_MED, {BackgroundColor3 = COL.accent}) end
-				label(r, p.DisplayName .. "  (@" .. p.Name .. ")" .. (p == Player and "  - you" or ""), {Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 1, 0), TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
+				local r = itemFrame(plList, 44, ord(), "TextButton")
+				r.BackgroundColor3 = p == t and COL.accent or COL.item
+				face(r, p, 30, 8)
+				label(r, p.DisplayName .. (p == Player and " (you)" or ""), {Position = UDim2.fromOffset(48, 0), Size = UDim2.new(1, -56, 1, 0), TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
 				r.Activated:Connect(function() target = p renderers.Players() end)
 			end
 			lastTarget = t
@@ -69506,8 +69613,25 @@ do
 			if not m then note(musList, "Music is not available yet.", ord()) return end
 			local ok, now = pcall(function() return m.now and m.now() or {} end)
 			now = ok and type(now) == "table" and now or {}
-			local card = itemFrame(musList, M.h2, ord())
-			twoLine(card, tostring(now.title or "Nothing playing"), fmt(now.pos) .. " / " .. fmt(now.length) .. (now.sub and ("  -  " .. tostring(now.sub)) or ""), 20)
+			if Skin.spin then Skin.spin:Cancel() Skin.spin = nil end
+			local deck = itemFrame(musList, 176, ord())
+			local disc = mk("Frame", deck, {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 12), Size = UDim2.fromOffset(100, 100), BackgroundColor3 = COL.panel, BorderSizePixel = 0})
+			corner(disc, 999)
+			for _, d in {96, 78, 60, 34} do
+				local g = mk("Frame", disc, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(d, d), BackgroundColor3 = COL.tag, BackgroundTransparency = d == 34 and 0 or 1, BorderSizePixel = 0})
+				corner(g, 999)
+				if d ~= 34 then mk("UIStroke", g, {Color = COL.off, Thickness = 1}) end
+			end
+			corner(mk("Frame", disc, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, -11), Size = UDim2.fromOffset(4, 8), BackgroundColor3 = COL.bg, BorderSizePixel = 0}), 2)
+			label(deck, tostring(now.title or "Nothing playing"), {Position = UDim2.fromOffset(10, 118), Size = UDim2.new(1, -20, 0, 18), Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
+			label(deck, fmt(now.pos) .. " / " .. fmt(now.length), {Position = UDim2.fromOffset(10, 138), Size = UDim2.new(1, -20, 0, 16), TextSize = M.ts - 3, TextColor3 = COL.sub, TextXAlignment = Enum.TextXAlignment.Center})
+			local line = mk("Frame", deck, {Position = UDim2.new(0, 14, 1, -12), Size = UDim2.new(1, -28, 0, 2), BackgroundColor3 = COL.off, BorderSizePixel = 0})
+			local dur = tonumber(now.length) or 0
+			mk("Frame", line, {Size = UDim2.fromScale(dur > 0 and math.clamp((tonumber(now.pos) or 0) / dur, 0, 1) or 0, 1), BackgroundColor3 = COL.tag, BorderSizePixel = 0})
+			if now.playing and animOn() and not lite() then
+				Skin.spin = TS:Create(disc, TweenInfo.new(3.2, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), {Rotation = 360})
+				Skin.spin:Play()
+			end
 			local function call(name, ...)
 				local f = m[name]
 				if f then
@@ -69548,7 +69672,7 @@ do
 				r.Activated:Connect(function() flash(r) call("play", s) end)
 			end
 			if #songs > mLimit then
-				btn(musList, "Show more (" .. (#songs - mLimit) .. " left)", function() mLimit += 40 renderers.Music() end, {Size = UDim2.new(1, 0, 0, M.row), LayoutOrder = ord()})
+				btn(musList, "Show more", function() mLimit += 40 renderers.Music() end, {Size = UDim2.new(1, 0, 0, M.row), LayoutOrder = ord()})
 			elseif #songs == 0 then
 				note(musList, "Nothing here yet.", ord())
 			end
@@ -69596,6 +69720,12 @@ do
 					confirmBtn(r, "Hop", function() task.spawn(srv.hop) end, 104)
 				end
 			end
+			for _, row in setList:GetChildren() do
+				if row:IsA("Frame") or row:IsA("TextButton") then
+					row.BackgroundTransparency = 1
+					Skin.hair(row)
+				end
+			end
 		end
 
 		-- ---------- build (lazy: only when the Reliable UI is first chosen) ----------
@@ -69605,24 +69735,35 @@ do
 				layer = mk("Frame", UIMainFrame, {Name = "ReliableUI", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 2, Visible = false})
 				canvas = mk("Frame", layer, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(M.vp.X, M.vp.Y), BackgroundTransparency = 1, BorderSizePixel = 0})
 				pcall(function() safeProbe = mk("ScreenGui", Util.TopGui.Parent, {Name = "EasyUISafeArea", ResetOnSpawn = false, ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets}) end)
-				menuBtn = btn(canvas, "\u{2630}", function() R.Show() end, {AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.fromOffset(40, 84), BackgroundColor3 = COL.panel, TextSize = 20, Visible = false})
-				mk("UIStroke", menuBtn, {Color = COL.accent, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
+				do
+					local top = btn(canvas, "", function() R.Toggle() end, {Name = "TopMenu", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 16), Size = UDim2.fromOffset(86, 28), BackgroundColor3 = COL.panel, ZIndex = 10})
+					for _, o in {top, top:FindFirstChild("Shade")} do o:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(1, 0) end
+					mk("UIStroke", top, {Color = COL.off, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
+					R.arrow = label(top, "\u{25B2}", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 22, 0.5, 0), Size = UDim2.fromOffset(14, 14), TextSize = 10, TextColor3 = COL.tag, TextXAlignment = Enum.TextXAlignment.Center, Rotation = 180, ZIndex = 11})
+					label(top, "Menu", {Position = UDim2.fromOffset(35, 0), Size = UDim2.new(1, -35, 1, 0), Font = Enum.Font.GothamBold, TextSize = 12, ZIndex = 11})
+					-- drops in from above the screen
+					top.Position = UDim2.new(0.5, 0, 0, -32)
+					task.defer(function() tw(top, MO.spring, {Position = UDim2.new(0.5, 0, 0, 16)}) end)
+				end
 				panel = mk("Frame", canvas, {Size = UDim2.fromOffset(640, 400), BackgroundColor3 = COL.bg, BackgroundTransparency = 1, BorderSizePixel = 0, Active = true, Visible = false})
 				panelCorner = corner(panel, 0)
-				side = mk("Frame", panel, {BackgroundColor3 = COL.panel, BorderSizePixel = 0}) corner(side, 10)
+				side = mk("Frame", panel, {BackgroundColor3 = COL.panel, BorderSizePixel = 0}) Skin.tex(side, "grain")
 				sideTitle = label(side, "Nooby's UH", {Position = UDim2.fromOffset(12, 6), Size = UDim2.new(1, -24, 0, 22), Font = Enum.Font.GothamBold, TextSize = 16, TextWrapped = false})
 				sideSub = label(side, "Reliable interface", {Position = UDim2.fromOffset(12, 30), Size = UDim2.new(1, -24, 0, 16), TextSize = 11, TextColor3 = COL.sub, TextWrapped = false})
 				sideList = mk("Frame", side, {BackgroundTransparency = 1, BorderSizePixel = 0})
 				mk("UIListLayout", sideList, {Padding = UDim.new(0, NAV_GAP), SortOrder = Enum.SortOrder.LayoutOrder})
 				for i, name in PAGES do
 					local sb = btn(sideList, "", function() navClick(name) end, {Size = UDim2.new(1, 0, 0, M.row), LayoutOrder = i})
-					label(sb, NAV_ICONS[name], {Name = "Icon", TextWrapped = false})
+					local ic = label(sb, "", {Name = "Icon"})
+					for _, g in NAV_ICONS[name] do
+						corner(mk("Frame", ic, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, g[1] + g[3] / 2 - 8, 0.5, g[2] + g[4] / 2 - 8), Size = UDim2.fromOffset(g[3], g[4]), Rotation = g[6] or 0, BackgroundColor3 = COL.text, BorderSizePixel = 0}), g[5])
+					end
 					label(sb, name, {Name = "Cap", Font = Enum.Font.GothamBold, TextWrapped = false})
 					sideBtns[name] = sb
 				end
 				rail = mk("Frame", side, {Name = "Rail", Size = UDim2.fromOffset(3, 20), BackgroundColor3 = COL.tag, BorderSizePixel = 0, ZIndex = 3})
 				corner(rail, 2)
-				card = mk("Frame", panel, {BackgroundColor3 = COL.bg, BorderSizePixel = 0}) corner(card, 10)
+				card = mk("Frame", panel, {BackgroundColor3 = COL.bg, BorderSizePixel = 0}) Skin.tex(card, "grain")
 				headerFrame = mk("Frame", card, {BackgroundTransparency = 1, BorderSizePixel = 0})
 				backBtn = btn(headerFrame, "< Back", function() R.Back() end, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 8, 0.5, 0), Size = UDim2.fromOffset(88, M.row - 4), Visible = false})
 				titleLbl = label(headerFrame, "Home", {Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -118, 1, 0), Font = Enum.Font.GothamBold, TextSize = 17, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd})
@@ -69630,6 +69771,9 @@ do
 				content = mk("Frame", card, {BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true})
 				for _, name in PAGES do
 					pageFrames[name] = mk("Frame", content, {Name = name, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false})
+				end
+				for name, kind in {Home = "dots", Features = "hatch", Players = "mesh", Music = "groove", Settings = "grain"} do
+					Skin.tex(pageFrames[name], kind)
 				end
 				veil = mk("Frame", content, {Name = "Veil", Size = UDim2.fromScale(1, 1), BackgroundColor3 = COL.bg, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 20, Active = false, Visible = false})
 				local function searchBox(parent, hint, onText)
@@ -69645,7 +69789,8 @@ do
 				homeList = listFrame(pageFrames.Home)
 				featList = listFrame(pageFrames.Features)
 				featList.Size = UDim2.fromScale(1, 1)
-				featHost = mk("Frame", pageFrames.Features, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = COL.panel, BorderSizePixel = 0, Visible = false, ClipsDescendants = true})
+				featHost = mk("Frame", pageFrames.Features, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = COL.bg, BorderSizePixel = 0, Visible = false, ClipsDescendants = true})
+				Skin.tex(featHost, "hatch")
 				hostHolder = mk("Frame", featHost, {BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true})
 				hostScale = mk("UIScale", hostHolder, {Scale = 1})
 				featView = mk("CanvasGroup", pageFrames.Features, {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false})
@@ -69715,10 +69860,11 @@ do
 			R.attached, R.open = false, false
 			winToken += 1
 			if panel then panel.Visible = false end
-			if menuBtn then menuBtn.Visible = false end
 			if layer then layer.Visible = false end
 			if fillConn then fillConn:Disconnect() fillConn = nil end
 			if lockConn then lockConn:Disconnect() lockConn = nil end
+			Skin.restore()
+			if Skin.spin then Skin.spin:Cancel() end
 			local o = Shell.Orig
 			WindowContent.Parent = o.parent
 			WindowContent.AnchorPoint, WindowContent.Position, WindowContent.Size = o.anchor, o.pos, o.size
@@ -69740,7 +69886,7 @@ do
 			if safeProbe then safeProbe:Destroy() safeProbe = nil end
 			if layer then pcall(function() layer:Destroy() end) end
 			layer, canvas, panel, panelCorner, side, headerFrame = nil, nil, nil, nil, nil, nil
-			content, menuBtn, titleLbl, backBtn, closeBtn, rail, veil = nil, nil, nil, nil, nil, nil, nil
+			content, titleLbl, backBtn, closeBtn, rail, veil = nil, nil, nil, nil, nil, nil, nil
 			hostHolder, hostScale, built = nil, nil, true -- built = true: build() can never recreate it
 			table.clear(sideBtns) table.clear(pageFrames) table.clear(renderers)
 			Shell.Reliable = nil
@@ -69799,8 +69945,8 @@ do
 				b.Activated:Connect(function() N.choose(mode) end)
 				N.options[mode] = {stroke = stroke, tag = tag}
 			end
-			option(4, "OPTION 1 \226\128\148 NOVOLINE UI (RECOMMENDED)", {"Strongly recommended: the best visual effects.", "Tabbed Home, Commands, Players, Music, Scripts, Settings and Plus pages with its full look, cards and animations."}, "original")
-			option(5, "OPTION 2 \226\128\148 RELIABLE UI", {"Opens the new beginner-friendly interface.", "Built for stability, performance, simplicity and easy navigation, with reduced animations and lightweight elements. Fewer visual effects than the Novoline UI."}, "reliable")
+			option(4, "Novoline UI (recommended)", {"Strongly recommended: the best visual effects.", "Tabbed Home, Commands, Players, Music, Scripts, Settings and Plus pages with its full look, cards and animations."}, "original")
+			option(5, "Easy UI", {"Opens the new beginner-friendly interface.", "Built for stability, performance, simplicity and easy navigation, with reduced animations and lightweight elements. Fewer visual effects than the Novoline UI."}, "reliable")
 			function N.fit()
 				local vp = workspace.CurrentCamera.ViewportSize
 				local w = math.clamp(vp.X - 24, 280, 480)
