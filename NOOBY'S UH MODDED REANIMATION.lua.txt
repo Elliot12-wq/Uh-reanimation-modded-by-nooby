@@ -12896,13 +12896,13 @@ pcall(AT.Tick, false)
 end)
 return AT
 end)()
--- Roblox logo above the module loading bar (Luau): 2 s motion-blurred spin, 2 s rest, repeat.
+-- Roblox logo above the module loading bar (Luau): 2 s motion-blurred spin, 0.99 s rest, repeat.
 Util.NewRobloxLogoSpinner = function(parent)
 	local CFG = {
 		Size = 46, -- logo edge, px
 		Gap = 8, -- px between logo and bar
 		Spin = 2, -- seconds spinning
-		Rest = 2, -- seconds still
+		Rest = 0.99, -- seconds still
 		Turns = 2, -- whole turns per spin
 		Crouch = 20, -- wind-up, degrees
 		Lift = 7, -- hop height, px
