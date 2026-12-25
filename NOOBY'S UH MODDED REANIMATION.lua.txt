@@ -12896,6 +12896,193 @@ pcall(AT.Tick, false)
 end)
 return AT
 end)()
+-- Roblox logo above the module loading bar (Luau): 2 s motion-blurred spin, 2 s rest, repeat.
+Util.NewRobloxLogoSpinner = function(parent)
+	local CFG = {
+		Size = 46, -- logo edge, px
+		Gap = 8, -- px between logo and bar
+		Spin = 2, -- seconds spinning
+		Rest = 2, -- seconds still
+		Turns = 2, -- whole turns per spin
+		Crouch = 20, -- wind-up, degrees
+		Lift = 7, -- hop height, px
+		Ghosts = 9, -- motion blur samples
+		Shutter = 1 / 20, -- seconds of rotation smeared into the blur
+		File = "UhhhhhhReanim/Content/Images/roblox_logo.png", -- optional own transparent PNG
+		Asset = "rbxasset://textures/loading/robloxTilt.png",
+	}
+	local BOX = 128 -- fixed holder; children are sized in Scale so motion is not stepped by whole pixels
+	local WINDUP, LAND = 0.26, 1.42 -- seconds into the spin
+	local K, W = 4.2, 12.5 -- settle spring: damping, frequency (rad/s)
+	local TAIL = 0.3 -- seconds after landing where the settle starts fading to exactly zero
+	local total = CFG.Turns * 360
+	local air = LAND - WINDUP
+	-- chosen so acceleration is continuous where the turn hands over to the settle spring
+	local over = 6 * (total + CFG.Crouch) / (air * air * (W * W + K * K) - 6)
+
+	local function clamp01(x) return math.max(0, math.min(1, x)) end
+	local function smooth(u) u = clamp01(u) return u * u * (3 - 2 * u) end
+	local function smoother(u) u = clamp01(u) return u * u * u * (u * (u * 6 - 15) + 10) end
+	local function tailFade(t) return 1 - smoother((t - TAIL) / (CFG.Spin - LAND - TAIL)) end
+
+	-- degrees at p seconds into a cycle
+	local function angleAt(p)
+		if p <= 0 then return 0 end
+		if p >= CFG.Spin then return total end
+		if p < WINDUP then
+			local s = math.sin(p / WINDUP * math.pi / 2)
+			return -CFG.Crouch * s * s
+		end
+		if p < LAND then
+			return -CFG.Crouch + (total + over + CFG.Crouch) * smooth((p - WINDUP) / air)
+		end
+		local t = p - LAND
+		local spring = math.exp(-K * t) * (math.cos(W * t) + K / W * math.sin(W * t))
+		return total + over * spring * tailFade(t)
+	end
+
+	-- width scale, height scale, upward offset in px
+	local function poseAt(p)
+		if p <= 0 or p >= CFG.Spin then return 1, 1, 0 end
+		if p < WINDUP then
+			local s = math.sin(p / WINDUP * math.pi / 2)
+			local k = 1 - 0.12 * s * s
+			return k, k, 0
+		end
+		if p < LAND then
+			local u = (p - WINDUP) / air
+			local k = 1 - 0.12 * (1 - smooth(u * 4)) + 0.14 * math.sin(math.pi * u)
+			return k, k, CFG.Lift * 4 * u * (1 - u)
+		end
+		local t = p - LAND
+		local q = 0.2 * math.exp(-9 * t) * math.sin(18 * t) * tailFade(t)
+		return 1 + q, 1 - q, -q * CFG.Size * 0.5 -- squash onto the bottom edge
+	end
+
+	local source = CFG.Asset
+	pcall(function()
+		if getcustomasset and isfile and isfile(CFG.File) then source = getcustomasset(CFG.File) end
+	end)
+
+	local holder = Util.Instance("Frame")
+	holder.AnchorPoint = Vector2.new(0.5, 0.5)
+	holder.Size = UDim2.fromOffset(BOX, BOX)
+	holder.BackgroundTransparency = 1
+	holder.BorderSizePixel = 0
+	holder.ZIndex = 30
+	holder.Visible = false
+
+	local ring = Util.Instance("Frame")
+	ring.AnchorPoint = Vector2.new(0.5, 0.5)
+	ring.Position = UDim2.fromScale(0.5, 0.5)
+	ring.BackgroundTransparency = 1
+	ring.BorderSizePixel = 0
+	ring.Visible = false
+	Util.Instance("UICorner", ring).CornerRadius = UDim.new(1, 0)
+	local stroke = Util.Instance("UIStroke", ring)
+	stroke.Color = Color3.new(1, 1, 1)
+	stroke.Thickness = 1.5
+	ring.Parent = holder
+
+	local function image(z)
+		local img = Util.Instance("ImageLabel")
+		img.AnchorPoint = Vector2.new(0.5, 0.5)
+		img.BackgroundTransparency = 1
+		img.BorderSizePixel = 0
+		img.Image = source
+		img.ImageTransparency = 1
+		img.ZIndex = z
+		img.Parent = holder
+		return img
+	end
+	local shadow = image(2)
+	shadow.ImageColor3 = Color3.new(0, 0, 0)
+	local ghosts = {}
+	for i = 1, CFG.Ghosts do ghosts[i] = image(3) end
+	local main = image(4)
+	holder.Parent = parent
+	task.spawn(function()
+		pcall(function() game:GetService("ContentProvider"):PreloadAsync({main}) end)
+	end)
+
+	local api = {presence = 0, footprint = CFG.Size + CFG.Gap}
+	local pop, popV, alpha, clock, checked = 0, 0, 0, 0, false
+
+	local function draw(img, angle, sx, sy, lift, opacity, drop)
+		img.Rotation = angle
+		img.Size = UDim2.fromScale(CFG.Size * sx / BOX, CFG.Size * sy / BOX)
+		img.Position = UDim2.fromScale(0.5, 0.5 + ((drop or 0) - lift) / BOX)
+		img.ImageTransparency = 1 - clamp01(opacity)
+	end
+
+	function api.Step(dt, want)
+		dt = math.min(dt, 1 / 20) -- a compile hitch slows the motion instead of teleporting it
+		if want and alpha == 0 then clock, pop, popV = -0.3, 0.3, 0 end
+		alpha = clamp01(alpha + (want and dt or -dt) / 0.22)
+		api.presence = smooth(alpha)
+		if alpha == 0 then
+			holder.Visible = false
+			return
+		end
+		holder.Visible = true
+
+		-- under-damped on the way in (bounce), firm on the way out
+		local goal, damp = want and 1 or 0.4, want and 17 or 30
+		for _ = 1, 3 do
+			popV = popV + (260 * (goal - pop) - damp * popV) * (dt / 3)
+			pop = pop + popV * (dt / 3)
+		end
+
+		clock = clock + dt
+		local phase = clock > 0 and clock % (CFG.Spin + CFG.Rest) or 0
+		local angle = angleAt(phase)
+		local sx, sy, lift = poseAt(phase)
+		sx, sy = sx * pop, sy * pop
+		local speed = phase > 0 and math.abs(angle - angleAt(phase - 1 / 120)) * 120 or 0 -- deg/s
+		local blur = clamp01((speed - 90) / 700)
+
+		draw(main, angle, sx, sy, lift, alpha * (1 - 0.6 * blur))
+		draw(shadow, angle, sx, sy, lift, alpha * 0.45 * (1 - blur), 2)
+		for i = 1, CFG.Ghosts do
+			local past = angleAt(phase - CFG.Shutter * i / CFG.Ghosts)
+			local weight = blur > 0.02 and 0.34 * blur * (1 - i / (CFG.Ghosts + 1)) or 0
+			draw(ghosts[i], past, sx, sy, lift, alpha * weight)
+		end
+
+		local since = phase - LAND
+		if since >= 0 and since < 0.45 then
+			local u = since / 0.45
+			local d = CFG.Size * (0.9 + (1 - (1 - u) ^ 3))
+			ring.Size = UDim2.fromScale(d / BOX, d / BOX)
+			stroke.Transparency = 1 - 0.55 * (1 - u) * alpha
+			ring.Visible = true
+		else
+			ring.Visible = false
+		end
+
+		if not checked and clock > 3 then
+			checked = true
+			if not main.IsLoaded then warn("[UhLogo] image did not load: " .. tostring(source)) end
+		end
+	end
+
+	-- keeps room for the logo above the bar: the bar slides down when it sits under the window or at the top
+	function api.Layout(bar, pos, barH, screenH)
+		if api.presence <= 0 then return end
+		local p = bar.Position
+		local top = p.Y.Scale * screenH + p.Y.Offset
+		local room = api.footprint * api.presence
+		local newTop = top
+		if pos ~= 2 and pos ~= 4 then newTop = top + room end
+		newTop = math.max(newTop, room + 4)
+		newTop = math.min(newTop, screenH - barH - 4)
+		local off = math.floor(p.Y.Offset + (newTop - top) + 0.5)
+		bar.Position = UDim2.new(p.X.Scale, p.X.Offset, p.Y.Scale, off)
+		holder.Position = UDim2.new(p.X.Scale, p.X.Offset, p.Y.Scale, off - CFG.Gap - math.floor(CFG.Size / 2))
+	end
+
+	return api
+end
 do
 local uinotif = {
 Text = "hi",
@@ -12976,10 +13163,12 @@ NotifyText.TextSize = 18
 NotifyText.TextXAlignment = Enum.TextXAlignment.Center
 NotifyText.Text = ""
 RegisterTextLabel(NotifyText)
+pcall(function() uinotif.Logo = Util.NewRobloxLogoSpinner(UIMainFrame) end)
 AddToRenderStep(function(t, dt)
 local CFG = Util.FX.Cfg
 if CFG.NotifMode >= 3 then
 UINotifyFrame.Visible = false
+if uinotif.Logo then pcall(uinotif.Logo.Step, dt, false) end
 return
 end
 if t - uinotif.LastNotif < CFG.NotifDuration or uinotif.Progress < 1 then
@@ -13007,6 +13196,15 @@ ih.x = ih.x + ih.v * sdt
 end
 if uinotif.Dir ~= nEnter then uinotif.Dir = nEnter pcall(Util.FX.MotionBlur, 1.5, 0.6) end
 if uinotif.Exp ~= (th == 1) then uinotif.Exp = th == 1 pcall(Util.FX.MotionBlur, 1.8, 0.7) end
+-- the logo belongs to a module load: from the first loading message until "Init complete" leaves
+if not nEnter then
+uinotif.Loading = false
+elseif not IsUhhhhhhFullyLoaded then
+uinotif.Loading = true
+elseif uinotif.Loading and string.sub(tostring(uinotif.Text), 1, 13) ~= "Init complete" then
+uinotif.Loading = false
+end
+if uinotif.Logo then pcall(uinotif.Logo.Step, dt, uinotif.Loading and iw.x > 0.5) end
 if ia.x > 0.012 or nEnter then
 UINotifyFrame.Visible = true
 local nh = math.max(30, CFG.NotifSize + 12)
@@ -13040,6 +13238,7 @@ UINotifyFrame.Position = UDim2.new(0.5, 0, 1, -(nh + 10) + yo)
 else
 UINotifyFrame.Position = UIMainWindow.Position + UDim2.new(0, 0, 0, UIMainWindow.Size.Y.Offset / 2 + 10 + yo)
 end
+if uinotif.Logo then pcall(uinotif.Logo.Layout, UINotifyFrame, pos, nh, UIMainFrame.AbsoluteSize.Y) end
 if uinotif.Progress >= 1 then
 Progress.BackgroundTransparency = math.min(t - uinotif.LastNotif, 0.5) * 2 * 0.3 + 0.7
 else
@@ -14177,11 +14376,11 @@ Util.Goo = Util.Goo or (function()
 		card.Visible = true
 	end
 	-- cards of one batch are revealed in order (delay 0 = first): each one is pulled out of the one before it, the first out of src (the tapped option)
-	function Goo.Reveal(card, cover, stroke, rest, delay, src)
+	function Goo.Reveal(card, cover, stroke, rest, delay, src, tint)
 		Goo.Cancel(card)
 		local cfg, matte = Util.FX.Cfg, Util.FX.Matte
 		local speed = math.max(0.2, cfg and cfg.UIAnimSpeed or 1)
-		local accent = matte and matte.Accent or card.BackgroundColor3
+		local accent = tint or (matte and matte.Accent) or card.BackgroundColor3
 		local s = {card = card, cover = cover, stroke = stroke, rest = rest, speed = speed, restore = true,
 			start = os.clock() + delay / speed + (src and src.wait or 0),
 			accent = accent, liquid = accent:Lerp(card.BackgroundColor3, 0.35),
@@ -65438,6 +65637,619 @@ end
 end)
 if not okPM then warn("[perf-monitor] failed to build: " .. tostring(errPM)) end
 end
+-- [NOVA SKIN] visual layer for the Novoline shell (matte surfaces, per-tab accent, motion). Additive: the shell still works if this fails.
+xpcall(function()
+Util.Nova = (function(env)
+local Util, FX, TweenService, RunService = env.Util, env.FX, env.TweenService, env.RunService
+local GuiService, sound = env.GuiService, env.Sound
+local N = {}
+
+local C = Color3.fromHex
+local WHITE, INK, IDLE = C("#FFFFFF"), C("#0B0B10"), C("#C6C6D2")
+local PALETTE = {
+	Home = {C("#8B7CFF"), C("#D46CFF")},
+	Commands = {C("#35D0FF"), C("#5C8CFF")},
+	Players = {C("#35F2A0"), C("#2BD3E0")},
+	Music = {C("#FF5CAD"), C("#FF8A5C")},
+	Scripts = {C("#FFC13A"), C("#FF7A45")},
+	Settings = {C("#9DB4FF"), C("#6EE7F9")},
+	Plus = {C("#FF6B7A"), C("#C86BFF")},
+}
+local Back, Quint, Quart = Enum.EasingStyle.Back, Enum.EasingStyle.Quint, Enum.EasingStyle.Quart
+local Elastic, Sine, Linear = Enum.EasingStyle.Elastic, Enum.EasingStyle.Sine, Enum.EasingStyle.Linear
+local Out, InOut = Enum.EasingDirection.Out, Enum.EasingDirection.InOut
+
+local goal = PALETTE.Home
+local cur1, cur2 = goal[1], goal[2]
+local flow, eqConn, aurora, chip
+local watchers, lips, lights, halos = {}, {}, {}, {}
+local titleBars, titleJobs, titleText, eqJobs = {}, {}, {}, {}
+
+-- ---------- settings gates ----------
+local function motion() return FX.Settings.Transitions and true or false end
+local function lowEnd()
+	return ((FX.UILite and FX.UILite()) or (FX.Lite and FX.Lite())) and true or false
+end
+local function fancy() return motion() and FX.Cfg.PremiumMotion ~= false and not lowEnd() end
+local function speed() return math.max(0.2, FX.Cfg.UIAnimSpeed or 1) end
+
+-- ---------- primitives ----------
+local function tw(o, t, props, style, dir)
+	local tween = TweenService:Create(o, TweenInfo.new(motion() and t / speed() or 0, style or Quint, dir or Out), props)
+	tween:Play()
+	return tween
+end
+local function loop(o, t, props, style, dir, reverses)
+	TweenService:Create(o, TweenInfo.new(t, style, dir, -1, reverses), props):Play()
+end
+local function make(class, parent, props)
+	local o = Util.Instance(class)
+	for k, v in pairs(props) do o[k] = v end
+	o.Parent = parent
+	return o
+end
+local function round(o, r)
+	if type(r) == "number" then r = UDim.new(0, r) end
+	return make("UICorner", o, {CornerRadius = r})
+end
+local function radiusOf(o)
+	local c = o:FindFirstChildOfClass("UICorner")
+	return c and c.CornerRadius or UDim.new(0, 0)
+end
+local function padding(o)
+	return o:FindFirstChildOfClass("UIPadding") or make("UIPadding", o, {})
+end
+local function keys(list)
+	local out = {}
+	for i, k in ipairs(list) do out[i] = NumberSequenceKeypoint.new(k[1], k[2]) end
+	return NumberSequence.new(out)
+end
+local function isPress(input)
+	local t = input.UserInputType
+	return t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch
+end
+local function isPointer(input)
+	local t = input.UserInputType
+	return t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch
+end
+local function shown(o)
+	while o and o:IsA("GuiObject") do
+		if not o.Visible then return false end
+		o = o.Parent
+	end
+	return o ~= nil
+end
+-- input point as 0..1 of gui; input.Position may or may not include the top inset, so take whichever lands inside
+local function point(gui, input)
+	local ap, as = gui.AbsolutePosition, gui.AbsoluteSize
+	if as.X < 1 or as.Y < 1 then return 0.5, 0.5 end
+	local inset = 0
+	pcall(function() inset = GuiService:GetGuiInset().Y end)
+	local screen = gui:FindFirstAncestorWhichIsA("ScreenGui")
+	local y1, y2 = input.Position.Y, input.Position.Y + inset
+	if screen and screen.IgnoreGuiInset then y1, y2 = y2, y1 end
+	local fy = (y1 - ap.Y) / as.Y
+	if fy < -0.05 or fy > 1.05 then fy = (y2 - ap.Y) / as.Y end
+	return math.clamp((input.Position.X - ap.X) / as.X, 0, 1), math.clamp(fy, 0, 1)
+end
+local function designSize(o)
+	local s, as = o.Size, o.AbsoluteSize
+	return s.X.Scale == 0 and s.X.Offset or as.X, s.Y.Scale == 0 and s.Y.Offset or as.Y
+end
+
+-- ---------- accent flow ----------
+local function watch(obj, fn)
+	local list = watchers[obj]
+	if not list then
+		list = {}
+		watchers[obj] = list
+		obj.Destroying:Connect(function() watchers[obj] = nil end)
+	end
+	list[#list + 1] = fn
+	fn(cur1, cur2)
+end
+local function gradient(obj, rotation)
+	local g = make("UIGradient", obj, {Rotation = rotation or 0})
+	watch(g, function(a, b) g.Color = ColorSequence.new(a, b) end)
+	return g
+end
+N.onAccent = watch
+function N.follow(obj, prop, second)
+	watch(obj, function(a, b) obj[prop] = second and b or a end)
+end
+function N.accent() return goal[1] end
+function N.setTab(name)
+	local pair = PALETTE[name] or PALETTE.Home
+	if pair == goal then return end
+	goal = pair
+	local from1, from2, t0 = cur1, cur2, os.clock()
+	local dur = motion() and 0.45 / speed() or 0
+	if flow then flow:Disconnect() flow = nil end
+	local function step()
+		local k = dur > 0 and math.min((os.clock() - t0) / dur, 1) or 1
+		local e = k * k * (3 - 2 * k)
+		cur1, cur2 = from1:Lerp(pair[1], e), from2:Lerp(pair[2], e)
+		for _, list in pairs(watchers) do
+			for _, fn in ipairs(list) do pcall(fn, cur1, cur2) end
+		end
+		if k >= 1 and flow then flow:Disconnect() flow = nil end
+	end
+	if dur > 0 then flow = RunService.Heartbeat:Connect(step) else step() end
+end
+
+-- ---------- matte grain: a tiny gray+alpha PNG written once (stored deflate, so no compressor is needed) ----------
+local crcTable
+local function crc32(s)
+	if not crcTable then
+		crcTable = {}
+		for n = 0, 255 do
+			local c = n
+			for _ = 1, 8 do
+				if bit32.band(c, 1) == 1 then c = bit32.bxor(0xEDB88320, bit32.rshift(c, 1)) else c = bit32.rshift(c, 1) end
+			end
+			crcTable[n] = c
+		end
+	end
+	local c = 0xFFFFFFFF
+	for i = 1, #s do
+		c = bit32.bxor(crcTable[bit32.band(bit32.bxor(c, string.byte(s, i)), 255)], bit32.rshift(c, 8))
+	end
+	return bit32.bxor(c, 0xFFFFFFFF)
+end
+local function u32(n)
+	return string.char(bit32.band(bit32.rshift(n, 24), 255), bit32.band(bit32.rshift(n, 16), 255), bit32.band(bit32.rshift(n, 8), 255), bit32.band(n, 255))
+end
+local function pngChunk(kind, data)
+	return u32(#data) .. kind .. data .. u32(crc32(kind .. data))
+end
+function N.grainPng(size)
+	local seed = 1337
+	local function random()
+		seed = (seed * 48271) % 2147483647
+		return seed
+	end
+	local rows = {}
+	for y = 1, size do
+		local row = {"\0"}
+		for _ = 1, size do
+			local gray = random() % 2 == 0 and 255 or 0
+			row[#row + 1] = string.char(gray, random() % 14)
+		end
+		rows[y] = table.concat(row)
+	end
+	local raw = table.concat(rows)
+	local len = #raw
+	assert(len <= 65535, "grain too large for one stored block")
+	local a, b = 1, 0
+	for i = 1, len do
+		a = (a + string.byte(raw, i)) % 65521
+		b = (b + a) % 65521
+	end
+	local header = string.char(120, 1, 1, len % 256, math.floor(len / 256), (65535 - len) % 256, math.floor((65535 - len) / 256))
+	return "\137PNG\r\n\26\n" .. pngChunk("IHDR", u32(size) .. u32(size) .. "\8\4\0\0\0")
+		.. pngChunk("IDAT", header .. raw .. u32(b * 65536 + a)) .. pngChunk("IEND", "")
+end
+local grainAsset
+local function grain()
+	if grainAsset ~= nil then return grainAsset end
+	grainAsset = false
+	if not (env.writefile and env.getcustomasset) then return false end
+	pcall(function()
+		local path = "UhhhhhhReanim/nova_grain_v1.png"
+		if env.isfolder and env.makefolder and not env.isfolder("UhhhhhhReanim") then env.makefolder("UhhhhhhReanim") end
+		if not (env.isfile and env.isfile(path)) then env.writefile(path, N.grainPng(96)) end
+		local id = env.getcustomasset(path)
+		if type(id) == "string" and id ~= "" then grainAsset = id end
+	end)
+	return grainAsset
+end
+
+-- ---------- press ripple ----------
+function N.ripple(b)
+	b.InputBegan:Connect(function(input)
+		if not isPress(input) or not fancy() then return end
+		local fx, fy = point(b, input)
+		local w, h = designSize(b)
+		local host = make("CanvasGroup", b, {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Interactable = false, ZIndex = b.ZIndex + 1})
+		round(host, radiusOf(b))
+		local ink = make("Frame", host, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(fx, fy), Size = UDim2.fromOffset(6, 6), BorderSizePixel = 0,
+			BackgroundColor3 = goal[1], BackgroundTransparency = 0.45, Interactable = false})
+		round(ink, UDim.new(1, 0))
+		local d = math.ceil(math.sqrt(w * w + h * h) * 2.1)
+		tw(ink, 0.55, {Size = UDim2.fromOffset(d, d), BackgroundTransparency = 1}, Quart)
+		task.delay(0.6 / speed(), function() host:Destroy() end)
+	end)
+end
+
+-- ---------- matte surface: depth shade, grain, accent top light, cursor-tracking edge light ----------
+function N.matte(card)
+	local r = radiusOf(card)
+	make("UIGradient", card, {Rotation = 90, Color = ColorSequence.new(WHITE, Color3.fromRGB(184, 184, 198))})
+	local id = not lowEnd() and grain()
+	if id then
+		local noise = make("ImageLabel", card, {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Image = id,
+			ScaleType = Enum.ScaleType.Tile, TileSize = UDim2.fromOffset(96, 96), ZIndex = 0, Interactable = false})
+		round(noise, r)
+	end
+	local lip = make("Frame", card, {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.5, 0), Size = UDim2.new(1, -24, 0, 1),
+		BorderSizePixel = 0, BackgroundColor3 = WHITE, ZIndex = 38, Interactable = false})
+	round(lip, 1)
+	local lipShade = gradient(lip, 0)
+	lipShade.Transparency = keys({{0, 1}, {0.5, 0.1}, {1, 1}})
+	lips[card] = lipShade
+	-- its own overlay and stroke, so it never fights the stroke that the card reveal animates
+	local halo = make("Frame", card, {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 38, Interactable = false})
+	round(halo, r)
+	local edge = make("UIStroke", halo, {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = WHITE, Thickness = 1.4, Transparency = 1})
+	local edgeShade = gradient(edge, 0)
+	edgeShade.Transparency = keys({{0, 1}, {0.4, 1}, {1, 0}})
+	local function aim(input)
+		local fx, fy = point(card, input)
+		local w, h = designSize(card)
+		edgeShade.Rotation = math.deg(math.atan2((fy - 0.5) * h, (fx - 0.5) * w))
+	end
+	local function light(on) tw(edge, on and 0.15 or 0.45, {Transparency = on and 0 or 1}) end
+	lights[card] = light
+	card.InputBegan:Connect(function(input)
+		if isPointer(input) and fancy() then aim(input) light(true) end
+	end)
+	card.InputChanged:Connect(function(input)
+		if isPointer(input) and fancy() then aim(input) end
+	end)
+	card.InputEnded:Connect(function(input)
+		if isPointer(input) then light(false) end
+	end)
+	card.Destroying:Connect(function() lips[card], lights[card] = nil, nil end)
+end
+function N.rest()
+	for _, light in pairs(lights) do light(false) end
+end
+
+-- ---------- list rows ----------
+function N.row(r)
+	local bar = make("Frame", r, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, -4, 0.5, 0), Size = UDim2.fromOffset(2, 0),
+		BorderSizePixel = 0, ZIndex = 2, Interactable = false})
+	round(bar, 1)
+	N.follow(bar, "BackgroundColor3")
+	local hover = false
+	local function paint()
+		local on = hover or r:GetAttribute("Sel")
+		local len = on and math.max(r.Size.Y.Offset - (hover and 5 or 8), 6) or 0
+		tw(bar, 0.3, {Size = UDim2.fromOffset(2, len)}, Back)
+		tw(padding(r), 0.3, {PaddingLeft = UDim.new(0, on and 6 or 0)}, Back)
+	end
+	r.MouseEnter:Connect(function() hover = true paint() end)
+	r.MouseLeave:Connect(function() hover = false paint() end)
+	r:GetAttributeChangedSignal("Sel"):Connect(paint)
+end
+function N.cascade(page)
+	if not motion() then return end
+	for card, shade in pairs(lips) do
+		if card:IsDescendantOf(page) then
+			shade.Offset = Vector2.new(-1, 0)
+			tw(shade, 1.1, {Offset = Vector2.new(0, 0)}, Quart)
+		end
+	end
+	for _, d in ipairs(page:GetDescendants()) do
+		if d:IsA("ScrollingFrame") then
+			local n = 0
+			for _, r in ipairs(d:GetChildren()) do
+				if n < 9 and r:IsA("GuiButton") and r.Visible then
+					n = n + 1
+					local pad = padding(r)
+					pad.PaddingLeft = UDim.new(0, 48)
+					task.delay((0.3 + n * 0.045) / speed(), function()
+						if pad.Parent then tw(pad, 0.45, {PaddingLeft = UDim.new(0, r:GetAttribute("Sel") and 6 or 0)}, Back) end
+					end)
+				end
+			end
+		end
+	end
+end
+
+-- ---------- action tiles ----------
+function N.tile(b, icon, hue)
+	make("UIGradient", b, {Rotation = 115, Color = ColorSequence.new(WHITE, Color3.fromRGB(132, 132, 150))})
+	local edge = make("UIStroke", b, {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = hue, Thickness = 1, Transparency = 0.65})
+	icon.AnchorPoint, icon.Position, icon.Size = Vector2.new(0.5, 0.5), UDim2.fromOffset(15, 11), UDim2.fromOffset(22, 14) -- wide enough for "</>"
+	icon.TextTruncate = Enum.TextTruncate.None
+	icon.TextXAlignment, icon.TextSize, icon.TextColor3 = Enum.TextXAlignment.Center, 12, hue
+	local scale = make("UIScale", icon, {})
+	local function pose(size, rot, alpha, t, style)
+		tw(scale, t, {Scale = size}, style)
+		tw(icon, t, {Rotation = rot}, style)
+		tw(edge, t, {Transparency = alpha})
+	end
+	b.MouseEnter:Connect(function() pose(1.5, -12, 0.05, 0.35, Back) end)
+	b.MouseLeave:Connect(function() pose(1, 0, 0.65, 0.3) end)
+	b.InputBegan:Connect(function(input) if isPress(input) then pose(0.65, 10, 0, 0.09) end end)
+	b.InputEnded:Connect(function(input) if isPress(input) then pose(1, 0, 0.65, 0.6, Elastic) end end)
+end
+
+-- ---------- sparks ----------
+function N.burst(origin, canvas, color)
+	if not fancy() or not shown(origin) then return end
+	local scale = canvas:FindFirstChildOfClass("UIScale")
+	local p = (origin.AbsolutePosition + origin.AbsoluteSize / 2 - canvas.AbsolutePosition) / (scale and scale.Scale or 1)
+	color = color or goal[1]
+	local parts = {}
+	local ring = make("Frame", canvas, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(p.X, p.Y), Size = UDim2.fromOffset(8, 8),
+		BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 60, Interactable = false})
+	round(ring, UDim.new(1, 0))
+	local stroke = make("UIStroke", ring, {Color = color, Thickness = 3, Transparency = 0})
+	tw(ring, 0.45, {Size = UDim2.fromOffset(42, 42)}, Quart)
+	tw(stroke, 0.45, {Thickness = 0, Transparency = 1}, Quart)
+	parts[1] = ring
+	for i = 1, 10 do
+		local angle = i / 10 * math.pi * 2 + math.random() * 0.5
+		local dist = 18 + math.random() * 12
+		local dot = make("Frame", canvas, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(p.X, p.Y), Size = UDim2.fromOffset(4, 4),
+			BackgroundColor3 = color, BorderSizePixel = 0, ZIndex = 60, Interactable = false})
+		round(dot, UDim.new(1, 0))
+		tw(dot, 0.5, {Position = UDim2.fromOffset(p.X + math.cos(angle) * dist, p.Y + math.sin(angle) * dist), Size = UDim2.fromOffset(0, 0)}, Quart)
+		parts[#parts + 1] = dot
+	end
+	task.delay(0.6 / speed(), function()
+		for _, part in ipairs(parts) do part:Destroy() end
+	end)
+end
+
+-- ---------- switch: accent fill over the stock switch (spring + drag stay as they are) ----------
+function N.switch(sw, dot, lever, canvas)
+	local fill = make("Frame", sw, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BackgroundTransparency = lever.Value and 0 or 1,
+		BorderSizePixel = 0, ZIndex = 1, Interactable = false})
+	round(fill, UDim.new(0.5, 0))
+	gradient(fill, 0)
+	dot.ZIndex = 2
+	local conn = lever.Changed:Connect(function()
+		tw(fill, 0.25, {BackgroundTransparency = lever.Value and 0 or 1})
+		if lever.Value and canvas then N.burst(sw, canvas) end
+	end)
+	sw.Destroying:Connect(function() conn:Disconnect() end)
+end
+
+-- ---------- slider: swelling knob, value bubble, detent ticks every 5% ----------
+function N.slider(track, fill, knob)
+	fill.BackgroundColor3 = WHITE
+	gradient(fill, 0)
+	local corner = knob:FindFirstChildOfClass("UICorner")
+	if corner then corner.CornerRadius = UDim.new(1, 0) end
+	local halo = make("UIStroke", knob, {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Thickness = 0, Transparency = 0.55})
+	N.follow(halo, "Color")
+	local bubble = make("TextLabel", knob, {AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, -6), Size = UDim2.fromOffset(28, 12),
+		BorderSizePixel = 0, TextColor3 = INK, TextSize = 8, FontFace = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.Bold),
+		Text = "", Visible = false, Interactable = false})
+	round(bubble, 6)
+	N.follow(bubble, "BackgroundColor3")
+	local detent, last = 0, 0
+	return function(a, phase)
+		bubble.Text = math.floor(a * 100 + 0.5) .. "%"
+		if phase == "down" then
+			detent = math.floor(a * 20)
+			bubble.Visible = true
+			tw(knob, 0.3, {Size = UDim2.fromOffset(15, 15)}, Back)
+			tw(halo, 0.3, {Thickness = 4}, Back)
+		elseif phase == "move" then
+			local step = math.floor(a * 20)
+			if step ~= detent and os.clock() - last > 0.05 then
+				detent, last = step, os.clock()
+				pcall(FX.Click, "tick")
+				pcall(FX.Haptic, 0.3, 0.02)
+			end
+		else
+			bubble.Visible = false
+			tw(knob, 0.55, {Size = UDim2.fromOffset(10, 10)}, Elastic)
+			tw(halo, 0.25, {Thickness = 0})
+		end
+	end
+end
+
+-- ---------- nav: gradient pill that stretches like liquid between tabs ----------
+function N.skinPill(pill)
+	pill.BackgroundColor3 = WHITE
+	gradient(pill, 20)
+	local halo = make("UIStroke", pill, {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Thickness = 3, Transparency = 0.72})
+	N.follow(halo, "Color")
+	halos[pill] = halo
+end
+local pillToken = 0
+function N.pill(pill, x, w)
+	if not motion() then return nil end
+	local x0, w0 = pill.Position.X.Offset, pill.Size.X.Offset
+	pillToken = pillToken + 1
+	local my = pillToken
+	local left, right = math.min(x0, x), math.max(x0 + w0, x + w)
+	local halo = halos[pill]
+	tw(pill, 0.14, {Position = UDim2.fromOffset(left, 7), Size = UDim2.fromOffset(right - left, 24)}, Quart)
+	if halo then tw(halo, 0.14, {Thickness = 7}) end
+	task.delay(0.12 / speed(), function()
+		if my ~= pillToken then return end
+		tw(pill, 0.48, {Position = UDim2.fromOffset(x, 3), Size = UDim2.fromOffset(w, 32)}, Back)
+		if halo then tw(halo, 0.48, {Thickness = 3}) end
+	end)
+	return true
+end
+function N.navItem(item, on)
+	local color = on and INK or IDLE
+	tw(item.icon, 0.3, {TextColor3 = color})
+	tw(item.label, 0.3, {TextColor3 = color})
+	item.icon.TextStrokeColor3 = goal[1]
+end
+
+-- ---------- header: accent bar + letter wave ----------
+local ESCAPE = {["<"] = "&lt;", [">"] = "&gt;", ["&"] = "&amp;", ['"'] = "&quot;", ["'"] = "&apos;"}
+function N.title(label, str)
+	local bar = titleBars[label]
+	if not bar then
+		bar = make("Frame", label.Parent, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromOffset(40, 29), Size = UDim2.fromOffset(3, 0),
+			BorderSizePixel = 0, BackgroundColor3 = WHITE, Visible = label.Visible, Interactable = false})
+		round(bar, 2)
+		gradient(bar, 90)
+		titleBars[label] = bar
+		label:GetPropertyChangedSignal("Visible"):Connect(function() bar.Visible = label.Visible end)
+	end
+	-- a data refresh re-sends the same heading; only a real change replays the animation
+	if titleText[label] == str then return true end
+	local chars = {}
+	for _, code in utf8.codes(str) do
+		local ch = utf8.char(code)
+		chars[#chars + 1] = ESCAPE[ch] or ch
+	end
+	titleText[label] = str
+	local function stop()
+		if titleJobs[label] then titleJobs[label]:Disconnect() titleJobs[label] = nil end
+	end
+	stop()
+	bar.Size = UDim2.fromOffset(3, 0)
+	tw(bar, 0.5, {Size = UDim2.fromOffset(3, 30)}, Back)
+	if not motion() then
+		label.RichText, label.Text = false, str
+		return true
+	end
+	local t0 = os.clock()
+	local function draw()
+		local head = (os.clock() - t0) * 34 * speed()
+		if head - 3 >= #chars then
+			label.RichText, label.Text = false, str
+			stop()
+			return
+		end
+		local hex, out = goal[1]:ToHex(), {}
+		for i, ch in ipairs(chars) do
+			if i <= head - 3 then out[i] = ch
+			elseif i <= head then out[i] = '<font color="#' .. hex .. '">' .. ch .. '</font>'
+			else out[i] = '<font transparency="1">' .. ch .. '</font>' end
+		end
+		label.RichText, label.Text = true, table.concat(out)
+	end
+	draw()
+	titleJobs[label] = RunService.Heartbeat:Connect(draw)
+	return true
+end
+
+-- ---------- equalizer driven by the track's loudness ----------
+local function eqStep(dt)
+	local now, loud = os.clock(), 0
+	pcall(function() loud = math.clamp(sound.PlaybackLoudness / 350, 0, 1) end)
+	for job in pairs(eqJobs) do
+		local visible, moving = shown(job.holder), false
+		if visible then
+			for i, bar in ipairs(job.bars) do
+				local target = 2
+				if job.playing and motion() then
+					local wave = math.abs(math.sin(now * (4.1 + i * 0.83) + i * 1.9))
+					target = 2 + (job.height - 2) * (0.15 + 0.85 * wave) * (0.35 + 0.65 * loud)
+				end
+				bar[2] = bar[2] + (target - bar[2]) * math.min(dt * 18, 1)
+				bar[1].Size = UDim2.fromOffset(job.width, bar[2])
+				if math.abs(bar[2] - target) > 0.2 then moving = true end
+			end
+		end
+		if not (visible and ((job.playing and motion()) or moving)) then eqJobs[job] = nil end
+	end
+	if eqConn and not next(eqJobs) then eqConn:Disconnect() eqConn = nil end
+end
+function N.equalizer(holder, count, height)
+	local gap = 1.5
+	local width = (holder.Size.X.Offset - 6 - gap * (count - 1)) / count
+	local job = {holder = holder, bars = {}, height = height, width = width, playing = false}
+	for i = 1, count do
+		local bar = make("Frame", holder, {AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 3 + (i - 1) * (width + gap), 1, -3),
+			Size = UDim2.fromOffset(width, 2), BorderSizePixel = 0, ZIndex = 3, Interactable = false})
+		round(bar, 1)
+		N.follow(bar, "BackgroundColor3", i % 2 == 0)
+		job.bars[i] = {bar, 2}
+	end
+	return function(playing)
+		job.playing = playing and true or false
+		eqJobs[job] = true
+		eqConn = eqConn or RunService.Heartbeat:Connect(eqStep)
+	end
+end
+
+-- ---------- framerate history ----------
+function N.spark(parent, x, y, w, h, count)
+	local holder = make("Frame", parent, {Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BackgroundTransparency = 1, BorderSizePixel = 0, Interactable = false})
+	round(holder, 0)
+	local values, bars = {}, {}
+	for i = 1, count do
+		bars[i] = make("Frame", holder, {AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale((i - 1) / count, 1), Size = UDim2.new(1 / count, -1, 0, 1),
+			BorderSizePixel = 0, BackgroundTransparency = 0.75 - 0.7 * (i / count), Interactable = false})
+		round(bars[i], 1)
+		N.follow(bars[i], "BackgroundColor3")
+	end
+	return function(value)
+		values[#values + 1] = value
+		if #values > count then table.remove(values, 1) end
+		local top = 60
+		for _, v in ipairs(values) do top = math.max(top, v) end
+		for i = 1, count do
+			local v = values[#values - count + i]
+			tw(bars[i], 0.3, {Size = UDim2.new(1 / count, -1, 0, v and math.max(1, math.floor(v / top * h + 0.5)) or 1)})
+		end
+	end
+end
+
+-- ---------- small touches ----------
+function N.ring(img)
+	local stroke = make("UIStroke", img, {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = WHITE, Thickness = 2})
+	local shade = gradient(stroke, 0)
+	if motion() and not lowEnd() then loop(shade, 3.2, {Rotation = 360}, Linear, Out, false) end
+end
+function N.flash(b, message)
+	if b:GetAttribute("NovaFlash") then return end
+	b:SetAttribute("NovaFlash", true)
+	local old, color = b.Text, b.TextColor3
+	b.Text, b.TextColor3 = message, goal[1]
+	task.delay(1.1, function()
+		b.Text, b.TextColor3 = old, color
+		b:SetAttribute("NovaFlash", nil)
+	end)
+end
+function N.pop(obj)
+	local scale = obj:FindFirstChildOfClass("UIScale") or make("UIScale", obj, {})
+	scale.Scale = 0.88
+	tw(scale, 0.45, {Scale = 1}, Back)
+end
+function N.chip(button)
+	chip = button
+	local stroke = make("UIStroke", button, {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Thickness = 1.4, Transparency = 0.1})
+	N.follow(stroke, "Color")
+	if motion() and not lowEnd() then loop(stroke, 1.3, {Transparency = 0.8}, Sine, InOut, true) end
+end
+function N.backdrop(layer)
+	aurora = make("Frame", layer, {AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.fromScale(1, 0.46),
+		BorderSizePixel = 0, BackgroundColor3 = WHITE, BackgroundTransparency = 1, Interactable = false})
+	round(aurora, 0)
+	local shade = make("UIGradient", aurora, {Rotation = 90, Transparency = keys({{0, 1}, {0.6, 0.88}, {1, 0.3}})})
+	watch(shade, function(a, b) shade.Color = ColorSequence.new(b, a) end)
+	if motion() and not lowEnd() then loop(aurora, 3.4, {Size = UDim2.fromScale(1, 0.36)}, Sine, InOut, true) end
+end
+function N.open(isOpen)
+	if aurora then tw(aurora, isOpen and 0.7 or 0.3, {BackgroundTransparency = isOpen and 0.5 or 1}) end
+	if chip then chip.Text = isOpen and "\u{25BC}  Close" or "\u{25B2}  Menu" end
+	if not isOpen then
+		table.clear(titleText)
+		N.rest()
+	end
+end
+function N.destroy()
+	if flow then flow:Disconnect() flow = nil end
+	if eqConn then eqConn:Disconnect() eqConn = nil end
+	for label, job in pairs(titleJobs) do
+		job:Disconnect()
+		titleJobs[label] = nil
+	end
+	table.clear(eqJobs)
+	table.clear(watchers)
+end
+
+return N
+end)({Util = Util, FX = Util.FX, TweenService = TweenService, RunService = RunService,
+	GuiService = cloneref(game:GetService("GuiService")), Sound = UISound.Music,
+	writefile = writefile, isfile = isfile, isfolder = isfolder, makefolder = makefolder, getcustomasset = getcustomasset})
+end, function(e) warn("[Nova] " .. tostring(e)) end)
+
 -- [NOVOLINE UI] replaces the previous glass / card UI. Util.Shell is the Novoline shell, bound to v739's existing features below.
 xpcall(function()
 Util.Shell = (function()
@@ -65447,8 +66259,18 @@ Util.Shell = (function()
 	S.Host = H -- [RELIABILITY] same host data the Reliable UI reads
 	local C = Color3.fromHex
 	local WHITE, SUB, MUTED, INK = C("#FFFFFF"), M.TextSecondary, M.TextMuted, C("#121214")
-	local CARD, CHIP, ON = C("#101012"), C("#1D1D21"), C("#F2F2F4")
-	local TINT = {blue = C("#0F2731"), violet = C("#221A3A"), red = C("#351316"), amber = C("#34210F"), green = C("#0E2B23"), gray = C("#202024")}
+	local CARD, CHIP, ON = C("#16161C"), C("#21212A"), C("#F2F2F4")
+	local TINT = {blue = C("#14486A"), violet = C("#3B2A78"), red = C("#6A1D2D"), amber = C("#69430F"), green = C("#105B43"), gray = C("#2A2A34")}
+	S.Hue = {blue = C("#5FDDFF"), violet = C("#B9A0FF"), red = C("#FF8A96"), amber = C("#FFC45A"), green = C("#5CF7B2"), gray = C("#BFBFCC")}
+	-- every skin call goes through here: a missing or failing effect never takes the shell down (field, not a local: 200-local limit)
+	function S.N(name, ...)
+		local fn = Util.Nova and Util.Nova[name]
+		if not fn then return nil end
+		local ok, result = pcall(fn, ...)
+		if ok then return result end
+		warn("[Nova] " .. name .. ": " .. tostring(result))
+		return nil
+	end
 	local ORDER = {"Home", "Commands", "Players", "Music", "Scripts", "Settings", "Plus"}
 	-- [FEATURE CARDS] every Feature Center category and tool is a named card on the tab it belongs to (same card style as the Home cards). Tapping a card opens the original page in the tools drawer.
 	S.Extra = (function()
@@ -65573,6 +66395,7 @@ Util.Shell = (function()
 			pcall(FX.Click, "click")
 			if fn then task.spawn(fn) end
 		end)
+		S.N("ripple", b)
 		return b
 	end
 	local function enable(b, on)
@@ -65584,7 +66407,7 @@ Util.Shell = (function()
 	end
 	local function tile(parent, x, y, w, h, title, tint, icon, fn)
 		local b = button(parent, x, y, w, h, "", TINT[tint] or TINT.gray, fn)
-		text(b, icon or "", 6, 4, w - 12, 12, 10)
+		S.N("tile", b, text(b, icon or "", 6, 4, w - 12, 12, 10), S.Hue[tint] or S.Hue.gray)
 		text(b, title, 6, h - 14, w - 12, 9, 7, WHITE, BOLD)
 		return b
 	end
@@ -65605,13 +66428,14 @@ Util.Shell = (function()
 		b.Size, b.BackgroundTransparency = UDim2.new(1, -4, 0, h), 1
 		b.MouseEnter:Connect(function() tween(b, 0.15, {BackgroundTransparency = 0.2}) end)
 		b.MouseLeave:Connect(function() tween(b, 0.25, {BackgroundTransparency = b:GetAttribute("Sel") and 0 or 1}) end)
+		S.N("row", b)
 		return b
 	end
 	local function tabs(parent, x, y, names, onPick)
 		local items, sel = {}, names[1]
 		local function paint()
 			for n, b in items do
-				tween(b, 0.22, {BackgroundColor3 = n == sel and ON or CHIP, TextColor3 = n == sel and INK or WHITE})
+				tween(b, 0.22, {BackgroundColor3 = n == sel and (S.N("accent") or ON) or CHIP, TextColor3 = n == sel and INK or WHITE})
 			end
 		end
 		for _, n in names do
@@ -65620,6 +66444,7 @@ Util.Shell = (function()
 			x += w + 3
 		end
 		paint()
+		S.N("onAccent", items[names[1]], function(accent) if items[sel] then items[sel].BackgroundColor3 = accent end end)
 	end
 	local function field(parent, x, y, w, h, hint, onText)
 		local box = frame(parent, x, y, w, h, CHIP, h // 2)
@@ -65640,34 +66465,40 @@ Util.Shell = (function()
 			if not sw:GetAttribute("FXDrag") then lever.Value = not lever.Value end
 		end)
 		pcall(FX.EnhanceSwitch, hit, sw, dot, lever)
+		S.N("switch", sw, dot, lever, S.Canvas)
 	end
 	local function slider(parent, x, y, w, onSet)
-		local hit = new("TextButton", parent, {Position = UDim2.fromOffset(x, y - 6), Size = UDim2.fromOffset(w, 14), BackgroundTransparency = 1, Text = ""})
-		local track = frame(hit, 0, 6, w, 2, C("#3A3A40"), 1)
-		local fill = frame(track, 0, 0, 0, 2, ON, 1)
-		local knob = frame(track, -3, -2, 6, 6, WHITE, 3)
-		local api, drag = {}, nil
+		local hit = new("TextButton", parent, {Position = UDim2.fromOffset(x, y - 6), Size = UDim2.fromOffset(w, 14), BackgroundTransparency = 1, Text = "", ZIndex = 5})
+		local track = frame(hit, 0, 5, w, 4, C("#2E2E39"), 2)
+		local fill = frame(track, 0, 0, 0, 4, ON, 2)
+		local knob = frame(track, 0, 2, 10, 10, WHITE, 5)
+		knob.AnchorPoint = Vector2.new(0.5, 0.5)
+		local api, drag, last, feel = {}, nil, 0, S.N("slider", track, fill, knob)
 		function api.set(a)
 			if drag then return end
 			a = math.clamp(a or 0, 0, 1)
 			tween(fill, 0.2, {Size = UDim2.fromScale(a, 1)})
-			tween(knob, 0.2, {Position = UDim2.new(a, -3, 0, -2)})
+			tween(knob, 0.2, {Position = UDim2.new(a, 0, 0, 2)})
 		end
-		local function at(i)
+		local function at(i, phase)
 			local a = math.clamp((i.Position.X - (track.AbsolutePosition.X - Util.TopGui.AbsolutePosition.X)) / math.max(1, track.AbsoluteSize.X), 0, 1)
-			fill.Size, knob.Position = UDim2.fromScale(a, 1), UDim2.new(a, -3, 0, -2)
+			last = a
+			fill.Size, knob.Position = UDim2.fromScale(a, 1), UDim2.new(a, 0, 0, 2)
+			if feel then feel(a, phase) end
 			if onSet then onSet(a) end
 		end
 		hit.InputBegan:Connect(function(i)
-			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = i at(i) end
+			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = i at(i, "down") end
 		end)
 		Util.LinkDestroyI2C(hit, UserInputService.InputChanged:Connect(function(i)
-			if drag and (i == drag or i.UserInputType == Enum.UserInputType.MouseMovement) then at(i) end
+			if drag and (i == drag or i.UserInputType == Enum.UserInputType.MouseMovement) then at(i, "move") end
 		end))
 		Util.LinkDestroyI2C(hit, UserInputService.InputEnded:Connect(function(i)
-			if drag and (i == drag or i.UserInputType == Enum.UserInputType.MouseButton1) then drag = nil end
+			if drag and (i == drag or i.UserInputType == Enum.UserInputType.MouseButton1) then
+				drag = nil
+				if feel then feel(last, "up") end
+			end
 		end))
-		pcall(FX.EnhanceKnob, track, knob)
 		return api
 	end
 
@@ -65689,10 +66520,13 @@ Util.Shell = (function()
 	fit()
 	S.CamConn = workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fit)
 
-	local title = text(canvas, "", 50, 14, 260, 18, 14, WHITE, BOLD)
+	local title = text(canvas, "", 50, 14, 260, 18, 17, WHITE, BOLD)
 	local subtitle = text(canvas, "", 50, 33, 260, 10, 7, SUB)
 	local toggle = button(canvas, 0, 0, 86, 28, "\u{25B2}  Menu", CARD, function() S.Toggle() end, 11, true)
 	toggle.AnchorPoint, toggle.Position = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 16)
+	S.Canvas = canvas
+	S.N("backdrop", layer)
+	S.N("chip", toggle)
 
 	local pages = {}
 	local function page(name)
@@ -65961,6 +66795,7 @@ Util.Shell = (function()
 		local cover = frame(c, 0, 0, w, h, CARD, 12, 1)
 		cover.ZIndex, cover.Visible = 40, false
 		table.insert(p.cards, {c, cover, stroke, stroke.Transparency})
+		S.N("matte", c)
 		S.Tilt.bind(c, false, flat)
 		return c
 	end
@@ -65970,7 +66805,7 @@ Util.Shell = (function()
 		local gooey = FX.Settings.Transitions and not (FX.UILite and FX.UILite()) -- [GOOFIX] only Low End UI Mode turns it off; governor step-downs no longer do
 		for i, e in p.cards do
 			if gooey then -- [GOO]
-				Util.Goo.Reveal(e[1], e[2], e[3], e[4], math.min(i - 1, 9) * (src and math.min(0.07, 0.36 / #p.cards) or 0.045), src)
+				Util.Goo.Reveal(e[1], e[2], e[3], e[4], math.min(i - 1, 9) * (src and math.min(0.07, 0.36 / #p.cards) or 0.045), src, S.N("accent"))
 			else
 				Util.Goo.Cancel(e[1])
 				e[2].Visible = false
@@ -66011,6 +66846,7 @@ Util.Shell = (function()
 	text(fpsCard, "Framerate", 9, 6, 90, 9, 7, SUB)
 	local fpsValue = text(fpsCard, "0", 9, 20, 90, 18, 16, WHITE, BOLD)
 	text(fpsCard, "FPS", 9, 39, 40, 8, 6, MUTED)
+	S.Spark = S.N("spark", fpsCard, 36, 39, 66, 11, 22)
 	-- FPS number: staggered pop-in on every change. Pooled digit labels live inside fpsValue (it keeps the text, position and size); each digit scales up
 	-- with a small overshoot (UIScale) and a same-colour UIStroke halo fades out as the cheap blur. The tween helper above drives it, so Transitions off = no motion.
 	S.setFps = (function()
@@ -66084,7 +66920,7 @@ Util.Shell = (function()
 		end
 	end)()
 	local prof = card(home, home.L, 49, 126, 111, 173)
-	image(prof, 9, 35, 36, 36, thumb("AvatarHeadShot", Player.UserId, 150), 18)
+	S.N("ring", image(prof, 9, 35, 36, 36, thumb("AvatarHeadShot", Player.UserId, 150), 18))
 	text(prof, Player.DisplayName, 9, 77, 94, 11, 9, WHITE, BOLD)
 	text(prof, "@" .. Player.Name, 9, 89, 94, 8, 6, SUB)
 	local stats = {}
@@ -66101,11 +66937,14 @@ Util.Shell = (function()
 	local quickHost = frame(quickCard, 6, 17, 113, 34)
 	local nowCard = card(home, home.L, 167, 126, 125, 83)
 	text(nowCard, "Now playing", 8, 6, 100, 9, 7, WHITE, BOLD)
-	text(image(nowCard, 8, 21, 26, 26), "\u{266B}", 0, 0, 26, 26, 11, WHITE, MED, MID)
+	S.Art = image(nowCard, 8, 21, 26, 26)
+	text(S.Art, "\u{266B}", 0, 0, 26, 26, 11, WHITE, MED, MID).TextTransparency = 0.65
+	S.EqHome = S.N("equalizer", S.Art, 5, 18)
 	local nowTitle = text(nowCard, "Nothing playing", 40, 24, 78, 9, 7, WHITE, BOLD)
 	local nowSub = text(nowCard, "Pick a song from your library", 40, 35, 80, 8, 6, SUB)
-	local homePlay = button(nowCard, 53, 56, 19, 19, "\u{25B6}", ON, function() if H.music and H.music.toggle then H.music.toggle() end end, 8)
+	local homePlay = button(nowCard, 53, 56, 19, 19, "\u{25B6}", ON, function() if H.music and H.music.toggle then H.music.toggle() end end, 8, true)
 	homePlay.TextColor3 = INK
+	S.N("follow", homePlay, "BackgroundColor3")
 	local actCard = card(home, home.L, 167, 216, 125, 83)
 	text(actCard, "Quick actions", 8, 6, 100, 9, 7, WHITE, BOLD)
 	for i, a in {{"Cmds", "blue", "Commands"}, {"Scripts", "violet", "Scripts"}, {"Settings", "green", "Settings"}} do
@@ -66120,6 +66959,8 @@ Util.Shell = (function()
 	local job = button(gameCard, 58, 133, 47, 16, "Job ID", CHIP, function() clip(game.JobId) end, 6)
 	enable(link, clip ~= nil)
 	enable(job, clip ~= nil)
+	link.Activated:Connect(function() if clip then S.N("flash", link, "Copied \u{2713}") end end)
+	job.Activated:Connect(function() if clip then S.N("flash", job, "Copied \u{2713}") end end)
 	task.spawn(function()
 		local ok, info = pcall(function() return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId) end)
 		if ok and info then gameName.Text = info.Name end
@@ -66206,6 +67047,7 @@ Util.Shell = (function()
 			star = button(r, 132, 5, 13, 13, "\u{2605}", CHIP, function()
 				SaveData.ShellFavorites[c.name] = not SaveData.ShellFavorites[c.name] or nil
 				star.TextColor3 = SaveData.ShellFavorites[c.name] and C("#FBBF24") or MUTED
+				if SaveData.ShellFavorites[c.name] then S.N("burst", star, canvas, C("#FBBF24")) end
 				applyFilter()
 			end, 8, true)
 			star.BackgroundTransparency, star.TextColor3 = 1, SaveData.ShellFavorites[c.name] and C("#FBBF24") or MUTED
@@ -66344,7 +67186,9 @@ Util.Shell = (function()
 	end
 	local player = card(music, music.L, 49, 127, 251, 173)
 	player:SetAttribute("TiltDead", Rect.new(136, 40, 248, 56)) -- seek bar: no tilt while scrubbing
-	text(image(player, 9, 8, 98, 98), "\u{266B}", 0, 0, 98, 98, 24, SUB, MED, MID)
+	S.Art = image(player, 9, 8, 98, 98)
+	text(S.Art, "\u{266B}", 0, 0, 98, 98, 24, SUB, MED, MID).TextTransparency = 0.5
+	S.EqMusic = S.N("equalizer", S.Art, 13, 46)
 	local mTitle = text(player, "No songs yet", 143, 17, 100, 11, 9, WHITE, BOLD)
 	local mSub = text(player, "Add songs from your library", 143, 31, 102, 8, 6, SUB)
 	local seek = slider(player, 143, 47, 98, function(a) call("seek", a) end)
@@ -66521,6 +67365,8 @@ Util.Shell = (function()
 	local nav = frame(canvas, 0, 0, 200, 38, C("#0D0D0F"), 19, 0.03)
 	nav.AnchorPoint, nav.Position = Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 1, 30)
 	local indicator = frame(nav, 4, 3, 88, 32, CHIP, 16)
+	S.N("matte", nav)
+	S.N("skinPill", indicator)
 	S.IconOff = {Home = "\u{2302}", Commands = "\u{25A6}", Players = "\u{263A}", Music = "\u{266A}", Scripts = "</>", Settings = "\u{2699}", Plus = "\u{2727}"}
 	S.IconOn = {Home = "\u{2617}", Commands = "\u{25A9}", Players = "\u{263B}", Music = "\u{266B}", Scripts = "\u{27E8}/\u{27E9}", Settings = "\u{26ED}", Plus = "\u{2726}"}
 	S.Extra.addIcons(S.IconOff, S.IconOn)
@@ -66624,7 +67470,8 @@ Util.Shell = (function()
 				if was == nil then S.SwapIcon(n, on, true) elseif was ~= on then S.SwapIcon(n, on) end
 				tween(items[n].button, 0.4, {Position = UDim2.fromOffset(x, 3), Size = UDim2.fromOffset(w, 32)}, Enum.EasingStyle.Back)
 				tween(items[n].label, on and 0.3 or 0.1, {TextTransparency = on and 0 or 1})
-				if on then tween(indicator, 0.42, {Position = UDim2.fromOffset(x, 3), Size = UDim2.fromOffset(w, 32)}, Enum.EasingStyle.Back) end
+				if on and not S.N("pill", indicator, x, w) then tween(indicator, 0.42, {Position = UDim2.fromOffset(x, 3), Size = UDim2.fromOffset(w, 32)}, Enum.EasingStyle.Back) end
+				S.N("navItem", items[n], on)
 			end
 			x += w + 3
 		end
@@ -66718,6 +67565,7 @@ Util.Shell = (function()
 		local page_ = S.current
 		if page_ == "Home" then
 			S.setFps(tostring(fps))
+			if S.Spark then S.Spark(fps) end
 			serverValues.Players.Text = #Players:GetPlayers() .. "/" .. Players.MaxPlayers
 			local ok, ping = pcall(function() return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue() end)
 			serverValues.Ping.Text = ok and (math.floor(ping) .. "ms") or "\u{2013}"
@@ -66732,6 +67580,8 @@ Util.Shell = (function()
 			if controls.toggle then controls.toggle.Text = homePlay.Text end
 			mPos.Text, mLen.Text = time(now.pos), time(now.length)
 			seek.set((now.length or 0) > 0 and now.pos / now.length or 0)
+			if S.EqHome then S.EqHome(now.playing) end
+			if S.EqMusic then S.EqMusic(now.playing) end
 			volume.set(now.volume)
 			volText.Text = math.floor((now.volume or 0) * 100) .. "%"
 		end
@@ -66758,7 +67608,8 @@ Util.Shell = (function()
 			Plus = {"Plus", "Extra commands"},
 		}
 		local hd = heads[name] or S.Extra.heads[name] or {name, ""}
-		title.Text, subtitle.Text = hd[1], hd[2]
+		subtitle.Text = hd[2]
+		if not S.N("title", title, hd[1]) then title.Text = hd[1] end
 		title.Position, subtitle.Position = UDim2.fromOffset(36, 14), UDim2.fromOffset(36, 33)
 		title.TextTransparency, subtitle.TextTransparency = 1, 1
 		tween(title, 0.4, {Position = UDim2.fromOffset(50, 14), TextTransparency = 0})
@@ -66817,10 +67668,13 @@ Util.Shell = (function()
 			end
 			pcall(FX.DimWorld, true)
 			pcall(FX.Click, "open")
+			S.N("open", true)
 		elseif S.current then
 			leave(pages[S.current])
 		end
 		S.current = name
+		S.N("setTab", name)
+		S.N("rest")
 		if not (switching and TabBlur.Pulse()) then pcall(FX.UIBlur, 8, 0.12, 0.3) end
 		header(name)
 		layoutNav()
@@ -66834,12 +67688,14 @@ Util.Shell = (function()
 		elseif name == "Music" then renderSongs()
 		elseif name == "Plus" then renderUsers() end
 		pcall(tick)
+		S.N("cascade", pages[name].frame)
 	end
 	function S.Close()
 		if not S.open then return end
 		S.open = false
 		pcall(FX.Click, "close")
 		pcall(FX.DimWorld, false)
+		S.N("open", false)
 		S.TabFx.drop()
 		leave(pages[S.current])
 		tween(dim, 0.35, {BackgroundTransparency = 1})
@@ -66979,6 +67835,7 @@ Util.Shell = (function()
 		if S.Deleted then return true end
 		if S.attached or S.Mode ~= "reliable" then return false end -- never while this shell still hosts the original window content
 		S.Deleted, S.open = true, false
+		S.N("destroy")
 		for _, k in {"CamConn", "PlayerAddedConn", "PlayerRemConn", "FpsConn"} do
 			local conn = S[k]
 			if conn then pcall(function() conn:Disconnect() end) S[k] = nil end
@@ -67080,6 +67937,7 @@ do
 		local dr = K.frame(canvas, 0, 0, 486, 244, CARD, 14, 0.02)
 		dr.AnchorPoint, dr.Position, dr.Visible, dr.Active = Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 0.5, 26), false, true
 		K.new("UIStroke", dr, {Color = Util.FX.Matte.Border, Transparency = 0.45, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
+		Shell.N("matte", dr)
 		local head = K.text(dr, "Tools", 14, 7, 380, 18, 13, WHITE, BOLD)
 		local sub = K.text(dr, "", 14, 25, 420, 12, 9, SUBC)
 		local rail = K.list(dr, 6, 42, 106, 196)
@@ -67139,6 +67997,7 @@ do
 			dr.Position = UDim2.new(0.5, 0, 0.5, 26)
 			K.tween(scrim, 0.3, {BackgroundTransparency = 0.45})
 			K.tween(dr, 0.4, {Position = UDim2.new(0.5, 0, 0.5, -6)}, Enum.EasingStyle.Back)
+			Shell.N("pop", dr)
 			if want and rows[want] then first = want end
 			if first then pick(first) end
 		end
