@@ -12240,14 +12240,15 @@ end
 local dateL, memL = label(0), label(11)
 memL.TextTransparency = 0.2
 TopBarText.TextTruncate = Enum.TextTruncate.AtEnd
-local TITLE_W = UDim2.new(1, -(66 + INFO_W), 1, 0)
 local function layout()
-local pill = UIMainWindow.Size.X.Offset < 250
-info.Visible = not pill
-TopBarText.Size = pill and UDim2.new(1, -35, 1, 0) or TITLE_W
+	local pill = UIMainWindow.Size.X.Offset < 250
+	info.Visible = not pill
+	local reserve = UIMainWindow:GetAttribute("UhLegacyUI") and 44 or 66 -- 44 = original title width
+	TopBarText.Size = pill and UDim2.new(1, -35, 1, 0) or UDim2.new(1, -(reserve + INFO_W), 1, 0)
 end
 layout()
 UIMainWindow:GetPropertyChangedSignal("Size"):Connect(layout)
+UIMainWindow:GetAttributeChangedSignal("UhLegacyUI"):Connect(layout)
 local lastDay, n, lastTc, lastAc = -1, 0, nil, nil
 local function update()
 local t = DateTime.now():ToLocalTime()
@@ -12337,8 +12338,9 @@ Util.PillUI = (function()
 		end
 
 		-- header: floating capsule with logo + presence badge (title text, clock and minimize button keep working as before)
+		local seps, barR0 = {}, barCor and barCor.CornerRadius
 		for _, c in TopBarFrame:GetChildren() do
-			if c:IsA("Frame") and c.Size == UDim2.new(1, -24, 0, 1) then c.Visible = false end
+			if c:IsA("Frame") and c.Size == UDim2.new(1, -24, 0, 1) then c.Visible = false table.insert(seps, c) end
 		end
 		TopBarFrame.Position = UDim2.fromOffset(HDR_X, HDR_Y)
 		TopBarFrame.Size = UDim2.new(1, -HDR_X * 2, 0, HDR_H)
@@ -12406,6 +12408,7 @@ Util.PillUI = (function()
 		function M.skin(closed)
 			if closed == M.closed then return end
 			M.closed = closed
+			if M.legacy then return end -- Original UI keeps the plain title bar when minimized
 			M.recolor()
 			if closed then
 				TopBarText.Visible, TopBarClose.Visible, hChip.Visible = false, false, false
@@ -12471,13 +12474,53 @@ Util.PillUI = (function()
 			if not t or not t.own or not MainWindowClosed then return end
 			if t.moved then
 				M.save()
-			elseif not MainWindowTweening then
+			elseif not M.legacy and not MainWindowTweening then
 				task.defer(Util.ToggleMainWindow)
 			end
 		end
 		function M.cancel()
 			M.t = nil
 			M.press(false)
+		end
+		-- [ORIGINAL UI] one-way for the session: flat legacy title bar plus small polish. Page buttons keep their existing handlers, motion and sounds.
+		function M.toLegacy()
+			if M.legacy then return end
+			M.legacy = true
+			pulse_set(false)
+			root.Visible, hChip.Visible = false, false
+			for _, c in seps do c.Visible = true end
+			TopBarFrame.Position = UDim2.new(0, 0, 0, 0)
+			TopBarFrame.Size = UDim2.new(1, 0, 0, 30)
+			if barCor then barCor.CornerRadius = barR0 end
+			if winCor then winCor.CornerRadius = winR0 end
+			TopBarText.Position = UDim2.new(0, 8, 0.5, 0)
+			TopBarText.Visible, TopBarClose.Visible = true, true
+			UIMainWindow.Visible = true
+			UIMainWindow:SetAttribute("UhLegacyUI", true)
+
+			-- minimize button: hover / press / release tint (click sound comes from the shared window hook)
+			TopBarClose.BackgroundColor3 = Color3.new(1, 1, 1)
+			if not TopBarClose:FindFirstChildOfClass("UICorner") then make("UICorner", TopBarClose, {CornerRadius = UDim.new(0, 6)}) end
+			local function tint(a) tw(TopBarClose, 0.12, {BackgroundTransparency = a}) end
+			TopBarClose.MouseEnter:Connect(function() tint(0.92) end)
+			TopBarClose.MouseLeave:Connect(function() tint(1) end)
+			TopBarClose.MouseButton1Down:Connect(function() tint(0.84) end)
+			TopBarClose.MouseButton1Up:Connect(function() tint(0.92) end)
+
+			-- even breathing room at the top and bottom of list pages
+			local function space(pg)
+				if pg:IsA("ScrollingFrame") and pg:FindFirstChildOfClass("UIListLayout") and not pg:FindFirstChildOfClass("UIPadding") then
+					make("UIPadding", pg, {PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 6)})
+				end
+			end
+			for _, pg in WindowContent:GetChildren() do space(pg) end
+			WindowContent.ChildAdded:Connect(function(pg) task.delay(0.1, space, pg) end)
+
+			-- soft pop-in
+			if not MainWindowClosed and UIMainWindow.Size == UDim2.fromOffset(360, 285) then
+				UIMainWindow.Size = UDim2.fromOffset(344, 272)
+				tw(UIMainWindow, 0.3, {Size = UDim2.fromOffset(360, 285)})
+			end
 		end
 		return M
 	end)
@@ -67833,7 +67876,7 @@ Util.Shell = (function()
 	-- Host data (S.Host, S.Bind data, S.Orig, S.Original) stays in both cases: the Reliable UI reads it.
 	function S.Delete()
 		if S.Deleted then return true end
-		if S.attached or S.Mode ~= "reliable" then return false end -- never while this shell still hosts the original window content
+		if S.attached or (S.Mode ~= "reliable" and S.Mode ~= "legacy") then return false end -- never while this shell still hosts the original window content
 		S.Deleted, S.open = true, false
 		S.N("destroy")
 		for _, k in {"CamConn", "PlayerAddedConn", "PlayerRemConn", "FpsConn"} do
@@ -67865,6 +67908,19 @@ Util.Shell = (function()
 				if want and not S.attached then pcall(attach) elseif not want and S.attached then pcall(detach) end
 				local rel = S.Reliable
 				if S.attached and rel and not rel.deleted then pcall(rel.Delete) end -- [UI EXCLUSIVE]
+			elseif mode == "legacy" then
+				-- Original UI: the script's own window, nothing re-hosted; both overlay interfaces are dropped
+				if S.attached then pcall(detach) end
+				if not S.Deleted then pcall(S.Delete) end
+				local rel = S.Reliable
+				if rel and not rel.deleted then
+					if rel.attached then pcall(rel.detach) end
+					pcall(rel.Delete)
+				end
+				if want and not S.LegacyDone and Util.PillUI.toLegacy then
+					S.LegacyDone = true
+					pcall(Util.PillUI.toLegacy)
+				end
 			elseif mode == "classic" then
 				-- both interfaces are gone or failed: the classic window is already restored, nothing to drive
 			elseif S.Pending then
@@ -68322,7 +68378,7 @@ do
 			bg = C3("#0B0B0C"), panel = C3("#070708"), item = C3("#151516"), text = C3("#ECEAE6"),
 			sub = C3("#7E7C78"), accent = C3("#2E2C29"), tag = C3("#D9CFBB"), on = C3("#8FAE8B"), off = C3("#29292B"),
 		}
-		local NOTICE_TEXT = "Choose how you want to use Nooby's UH Reanimation. The interface you do not pick is removed for this session. You can choose again the next time you execute the script."
+		local NOTICE_TEXT = "Choose how you want to use Nooby's UH Reanimation. The interfaces you do not pick are removed for this session. You can choose again the next time you execute the script."
 		local MODE_INFO = "Makes the lightweight Reliable interface your default. Keep OFF for the best visuals (Novoline UI)."
 		local clip = setclipboard or toclipboard
 		local function say(t) pcall(Util.UINotify, t) end
@@ -69876,7 +69932,7 @@ do
 		-- [UI EXCLUSIVE] the Original UI was picked and is running: the Reliable UI is deleted (GUI destroyed, listeners disconnected, built state dropped).
 		function R.Delete()
 			if R.deleted then return true end
-			if R.attached or Shell.Mode ~= "original" then return false end -- never while it still hosts the original window content
+			if R.attached or (Shell.Mode ~= "original" and Shell.Mode ~= "legacy") then return false end -- never while it still hosts the original window content
 			R.deleted, R.failed, R.open = true, true, false
 			if fillConn then fillConn:Disconnect() fillConn = nil end
 			if lockConn then lockConn:Disconnect() lockConn = nil end
@@ -69895,7 +69951,7 @@ do
 
 		-- ---------- interface switching ----------
 		function Iface.Switch(mode)
-			mode = mode == "reliable" and "reliable" or "original"
+			mode = (mode == "reliable" or mode == "legacy") and mode or "original"
 			Shell.Deciding = false
 			if mode == "reliable" and R.failed and not R.deleted then
 				say("Reliable UI is unavailable. Keeping the Novoline UI.")
@@ -69912,7 +69968,10 @@ do
 			if mode == "reliable" then
 				if Shell.attached then pcall(Shell.Original.detach) end
 				if Shell.Original.wanted() and not R.attached then R.attach() end
-			else
+				elseif mode == "legacy" then
+					if Shell.attached then pcall(Shell.Original.detach) end
+					if R.attached then pcall(R.detach) end
+				else
 				if R.attached then pcall(R.detach) end
 				if Shell.Original.wanted() and not Shell.attached then pcall(Shell.Original.attach) end
 			end
@@ -69947,13 +70006,14 @@ do
 			end
 			option(4, "Novoline UI (recommended)", {"Strongly recommended: the best visual effects.", "Tabbed Home, Commands, Players, Music, Scripts, Settings and Plus pages with its full look, cards and animations."}, "original")
 			option(5, "Easy UI", {"Opens the new beginner-friendly interface.", "Built for stability, performance, simplicity and easy navigation, with reduced animations and lightweight elements. Fewer visual effects than the Novoline UI."}, "reliable")
+			option(6, "Original UI", {"The classic legacy interface many people have been asking for. It's finally back!"}, "legacy")
 			function N.fit()
 				local vp = workspace.CurrentCamera.ViewportSize
 				local w = math.clamp(vp.X - 24, 280, 480)
 				N.card.Size = UDim2.fromOffset(w, math.clamp(N.list.AbsoluteContentSize.Y + 32, 120, math.max(120, vp.Y - 24)))
 			end
 			function N.refresh()
-				local pref = Iface.Enabled() and "reliable" or "original"
+				local pref = Iface.Enabled() and "reliable" or (SaveData.LegacyUI == true and "legacy") or "original"
 				for mode, o in N.options do
 					o.stroke.Enabled = mode == pref
 					local parts = {}
@@ -69966,6 +70026,7 @@ do
 				N.fit()
 			end
 			function N.choose(mode)
+				SaveData.LegacyUI = mode == "legacy"
 				Iface.SetEnabled(mode == "reliable") -- saves the preference (Reliability Mode ON = Reliable UI preferred)
 				N.root.Visible = false
 				Iface.Switch(mode)
@@ -70799,7 +70860,13 @@ Util.Tutorial = Tut
 pcall(function()
 	local fcCont = T.fcBtn and T.fcBtn.Parent
 	local b = UI.CreateButton(MainPage, "Tutorial &gt;", 20)
-	b.Activated:Connect(Tut.Menu)
+	b.Activated:Connect(function(...)
+		if Shell.Mode == "legacy" then
+			pcall(Util.Notify, "The guided tour points at Novoline UI controls, so it is not available in the Original UI.")
+			return
+		end
+		Tut.Menu(...)
+	end)
 	local d = UI.CreateText(MainPage, "<font color=\"#AAAAAA\">A guided tour of the whole script, with arrows on the real buttons. Includes how to reanimate.</font>", 10, Enum.TextXAlignment.Center)
 	if fcCont then
 		local base = fcCont.LayoutOrder
@@ -70829,6 +70896,7 @@ end)
 task.spawn(function()
 	while not ts().intro do
 		task.wait(1)
+		if Shell.Mode == "legacy" then break end
 		local intro = false
 		pcall(function() intro = (CracktroFrame.Visible or (Util.FX and Util.FX.IntroActive)) and true or false end)
 		local guiUp = Shell.attached or (UIMainWindow and UIMainWindow.Visible)
