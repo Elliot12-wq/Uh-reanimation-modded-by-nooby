@@ -11783,6 +11783,7 @@ Util.IntroRunning = true
 Util.IntroMusicReady = true
 Util.IntroTheme = false
 Util.FX.IntroActive = true
+Util.PlayStartupSound()
 local okAll, errAll = pcall(Util.FX.Intro, UIMainFrame, UISound.Music, nil, {Preview = preview})
 if not okAll then
 warn("[Uhhhhhh] intro failed (UI is unaffected): " .. tostring(errAll))
@@ -11803,10 +11804,7 @@ UISound.Startup.Volume = 1
 UISound.Notify = Util.Instance("Sound", UIMainFrame)
 UISound.Notify.Looped = false
 UISound.Notify.Volume = 1
-Util.StartupPlayed = false
 Util.PlayStartupSound = function()
-if Util.StartupPlayed then return end
-Util.StartupPlayed = true
 if SaveData.MuteUIMusic or SaveData.MuteUISound then return end
 pcall(function()
 task.wait()
@@ -11838,7 +11836,6 @@ s.TimePosition = 0
 s:Play()
 end)
 end
-task.spawn(Util.PlayStartupSound)
 task.defer(function()
 pcall(function()
 local id = Util.FX.AudioId("notify")
@@ -11846,6 +11843,7 @@ if id and UISound.Notify.SoundId ~= id then UISound.Notify.SoundId = id end
 end)
 end)
 if SaveData.SkipIntro then
+task.spawn(Util.PlayStartupSound)
 task.spawn(MusicPlayer.PlayDefault)
 if SaveData.MuteUIMusic then
 UISound.Music.Volume = 0
@@ -26671,6 +26669,8 @@ Util.Fling.Names = {
 "Kill Fling",
 "Under void fling",
 "Sky fling",
+"Combo Fling",
+"Smash Fling",
 }
 Util.Fling.Descriptions = {
 "default fling: spins into the target at crazy velocity and sends them flying",
@@ -26686,6 +26686,8 @@ Util.Fling.Descriptions = {
 "kill fling: fuses your HumanoidRootPart onto the target's HumanoidRootPart (zero offset) and clips every other limb onto that target's matching named part, then floods your whole assembly for exactly 3 seconds with 1e38 (Util.Fling.KillFlingPower) linear and angular velocity — dominant constant downward Y, light 10% X/Z, full spin, all alternating at 480 Hz — so the kill vector isn't diluted by sideways thrash and the target is driven straight under the map and killed instead of sent flying",
 "under void fling: attaches your HumanoidRootPart to the target's HumanoidRootPart (zero offset, re-fetched every frame) and floods every limb with the same proven magnitude Kill Fling uses, purely downward with no spin, plus a small alternating X/Z component that breaks solver equilibrium — smashes the target straight down through the floor and under the void with no lateral launch and no risk of bouncing back upward",
 "sky fling: attaches your HumanoidRootPart to the target's HumanoidRootPart (zero offset, re-fetched every frame) and floods every limb with the same proven magnitude Kill Fling uses, purely upward with no spin and no lateral component at all — launches the target straight up, overwhelming gravity entirely and sending them flying far above the map with zero sideways drift",
+"combo fling: four-stage trajectory fling. 1) lifts the target straight up a bounded height (ComboLiftHeight) and stops pushing the moment their own upward speed is high enough; 2) pushes them level, forward (away from your camera), without adding any height, until their speed gives ~ComboForwardDistance studs of travel; 3) predicts where they will come down from their live velocity + workspace.Gravity (ground raycast, re-solved every frame) and parks on that spot; 4) as they touch down, locks under them and sky-flings them straight up. Every stage ends on measured velocity with a hard time cap",
+"smash fling: three-stage trajectory fling that keeps them in the air. 1) a weak launch (SmashLiftHeight) that stops pushing the moment their own upward speed is high enough; 2) releases them and, every frame, predicts their peak and landing from live position + velocity + workspace.Gravity (ground raycast, re-solved continuously), parking your assembly just above the peak and out of their way; 3) at the top of the arc, while they are still airborne, locks onto the top of them and drives them straight down (SmashDownPower, no spin, no sideways push) until they smash into the floor, then ends. Every stage has a time cap and it ends cleanly if there is no ground to hit",
 }
 Util.Fling.InstantDuration = 0.55 -- exact Instant Fling window in seconds; Step enforces it for mode 8 and ignores any caller-supplied Duration
 Util.Fling.InstantPower = 1e36 -- magnitude per axis (linear + angular); finite float32, clamped to 3e38 by InstantMagnitude
@@ -26700,6 +26702,35 @@ Util.Fling.KillFlingPower = 1e38 -- Kill Fling (mode 11) only: per-axis magnitud
 Util.Fling.KillPower = 1e36 -- Under Void / Sky magnitude; float32-finite, same hard cap as Overflow Fling. If it ever goes inert, lower it (float32 max is ~3.4e38)
 Util.Fling.UnderVoidFlingDuration = 1.5
 Util.Fling.SkyFlingDuration = 1.5
+Util.Fling.ComboLiftHeight = 25 -- Combo Fling stage 1: how many studs above the launch point they should peak (lower = less high). Stage 1 stops on their measured upward speed, not a timer
+Util.Fling.ComboLiftPower = 150 -- Combo Fling stage 1: MAX upward push speed of our assembly (studs/s), no spin. The speed actually used is the wanted speed * ComboPushMargin, capped by this. Raise only if the target is not moving at all
+Util.Fling.ComboLiftMaxTime = 0.3 -- Combo Fling stage 1: hard cap in seconds if the speed target is never reached
+Util.Fling.ComboForwardDistance = 45 -- Combo Fling stage 2: horizontal studs they should travel over the remaining flight (speed is derived from their measured flight time)
+Util.Fling.ComboForwardPower = 150 -- Combo Fling stage 2: MAX level push speed (studs/s); the push has zero vertical component. Used speed = wanted speed * ComboPushMargin, capped by this
+Util.Fling.ComboPushMargin = 1.0 -- push speed as a multiple of the speed we want them to end up with (1.0 = exactly that: can undershoot but never runs away; raise to 1.1-1.2 only if the lift/forward barely moves them)
+Util.Fling.ComboForwardMaxTime = 0.3 -- Combo Fling stage 2: hard cap in seconds
+Util.Fling.ComboForwardBias = 2 -- Combo Fling stage 2: studs behind them (opposite the push) that our parts sit, so the contact normal points the way we push
+Util.Fling.ComboForwardDir = nil -- Combo Fling stage 2: set to a world-space Vector3 to force the forward direction; nil = away from your camera
+Util.Fling.ComboStopFraction = 0.85 -- stages 1/2 stop pushing at this fraction of the wanted speed (replicated velocity lags a few frames, so stopping slightly early avoids overshoot)
+Util.Fling.ComboLead = 0.05 -- seconds of target velocity added to our push position (compensates replication lag)
+Util.Fling.ComboRootHeight = 3 -- studs from the ground to a standing HumanoidRootPart (used for the landing prediction)
+Util.Fling.ComboSkyLead = 0.15 -- Combo Fling stage 3 -> 4: start the sky launch when they are this many seconds from touchdown...
+Util.Fling.ComboSkyHeight = 8 -- ...or this many studs above the predicted ground, whichever comes first (only while falling)
+Util.Fling.ComboLandMaxTime = 4 -- Combo Fling stage 3: if no touchdown is ever detected (void, no ground), sky-fling from their live position after this many seconds
+Util.Fling.ComboSkyDuration = 1.5 -- Combo Fling stage 4 max window in seconds (also ends early at SkyDoneHeight above where it began)
+Util.Fling.ComboDuration = 8 -- Combo Fling total hard timeout covering all four stages; seconds
+Util.Fling.ComboDebug = false -- true: print every stage change with the measured velocity / height / predicted landing (use it to tune the numbers above)
+Util.Fling.SmashDuration = 8 -- Smash Fling total hard timeout covering all three stages; seconds
+Util.Fling.SmashLiftHeight = 22 -- Smash Fling stage 1: how many studs above the launch point they should peak. Low on purpose: they should hang in the air, not reach the sky. Stage 1 stops on their measured upward speed, not a timer
+Util.Fling.SmashLiftPower = 110 -- Smash Fling stage 1: MAX upward push speed of our assembly (studs/s), no spin. Used speed = wanted speed * ComboPushMargin, capped by this. Lower = weaker launch
+Util.Fling.SmashLiftMaxTime = 0.2 -- Smash Fling stage 1: hard cap in seconds if the speed target is never reached (the launch push never lasts longer than this)
+Util.Fling.SmashStrikeVy = 10 -- Smash Fling stage 2 -> 3: the strike starts as soon as their upward speed has dropped to this (studs/s), i.e. at the top of the arc while they are still in the air
+Util.Fling.SmashHover = 10 -- Smash Fling stage 2: studs our parked assembly stays above their predicted peak, so it never touches them before the strike
+Util.Fling.SmashTrackMaxTime = 4 -- Smash Fling stage 2: if no strike condition is ever met, strike from their live position after this many seconds
+Util.Fling.SmashDownPower = 700 -- Smash Fling stage 3: downward push speed of our assembly (studs/s), no spin, ~no horizontal component. Uncalibrated: raise for a harder smash, lower if they clip through the floor
+Util.Fling.SmashImpactMargin = 1.5 -- Smash Fling stage 3: counts as touched down when their root is within this many studs of the predicted root-height ground
+Util.Fling.SmashImpactHold = 0.6 -- Smash Fling stage 3: keep pressing this many seconds after touchdown, then end
+Util.Fling.SmashImpactMaxTime = 3 -- Smash Fling stage 3: hard cap in seconds for the whole smash (also what ends it when there is no ground to hit)
 Util.Fling.DirectionalLateral = 0.002 -- Sky/Under Void: lateral velocity as a fraction of the vertical one (alternating sign, ~0.1 degrees off-axis); only there to keep the solver out of a degenerate contact
 Util.Fling.DirectionalBias = 2 -- Sky/Under Void: studs our parts sit below (Sky) / above (Under Void) the target in WORLD Y so the contact normal itself points the intended way
 Util.Fling.SkyDoneHeight = 400 -- Sky Fling ends early once the target is this many studs above where it started
@@ -27045,6 +27076,209 @@ tostring(ft.Mode), tostring(useglue), gp and (gp.Parent and gp.Parent.Name .. ".
 end)
 end)
 end
+-- ===== Combo Fling (mode 14) =====================================================================================
+-- Four stages, decided ONCE per frame here (Step calls this), so flingcf and ApplyRoot always agree on the stage.
+-- Every stage ends on MEASURED target velocity (feedback) with a hard time cap, never on a bare timer, so the result
+-- no longer depends on how hard one particular collision happened to hit.
+--   1 LIFT    push straight up until the target's own upward speed reaches the speed that gives ComboLiftHeight studs
+--   2 FORWARD push horizontally (strictly level, no upward component) until the target's forward speed gives about
+--             ComboForwardDistance studs of travel over the flight that is left
+--   3 LAND    release them, predict where they come down from live velocity + workspace.Gravity (ground raycast,
+--             re-solved every frame so replication lag / air steering get corrected), and park on that spot
+--   4 SKY     the moment they are about to touch down: lock under them and sky-fling (same push as Sky Fling)
+Util.Fling.ComboFlat = function(v)
+	local f = Vector3.new(v.X, 0, v.Z)
+	if f.Magnitude > 1e-3 then return f.Unit end
+	return nil
+end
+-- Ballistic landing solve: returns (root-height landing point, seconds until it) for a body at p0 moving at v0.
+-- y(t) = p0.Y + vy*t - g/2*t^2 is solved for the ground height under the landing X/Z; X/Z depend on t and the ground
+-- height depends on X/Z, so it is iterated a few times (converges in 2-3 passes on anything but a cliff edge).
+Util.Fling.ComboPredict = function(ft, p0, v0)
+	local F = Util.Fling
+	local g = workspace.Gravity
+	if g ~= g or g <= 0 then g = 196.2 end
+	local rp = ft.ComboRay
+	if not rp then
+		rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.RespectCanCollide = true
+		local ex = {}
+		for _, pl in game:GetService("Players"):GetPlayers() do
+			if pl.Character then ex[#ex + 1] = pl.Character end
+		end
+		local rig = Reanimate.Character
+		if typeof(rig) == "Instance" then ex[#ex + 1] = rig end
+		rp.FilterDescendantsInstances = ex
+		ft.ComboRay = rp
+	end
+	local above = tonumber(F.ComboRootHeight) or 3
+	local gy = ft.ComboGroundY or (p0.Y - above)
+	local x, z, tl = p0.X, p0.Z, 0
+	for _ = 1, 3 do
+		local disc = v0.Y * v0.Y + 2 * g * (p0.Y - (gy + above))
+		if disc < 0 then disc = 0 end
+		tl = (v0.Y + math.sqrt(disc)) / g
+		if tl ~= tl or tl < 0 then tl = 0 end
+		if tl > 8 then tl = 8 end
+		x, z = p0.X + v0.X * tl, p0.Z + v0.Z * tl
+		local hit = workspace:Raycast(Vector3.new(x, math.max(p0.Y, gy + above) + 5, z), Vector3.new(0, -4000, 0), rp)
+		gy = hit and hit.Position.Y or FallenPartsDestroyHeight
+	end
+	ft.ComboGroundY = gy
+	return Vector3.new(x, gy + above, z), tl
+end
+Util.Fling.ComboUpdate = function(ft, part, t)
+	local F = Util.Fling
+	local pos, vel = part.Position, part.AssemblyLinearVelocity
+	if vel.Magnitude < 1e4 then ft.ComboVel = vel else vel = ft.ComboVel or Vector3.zero end -- NaN / garbage guard
+	local g = workspace.Gravity
+	if g ~= g or g <= 0 then g = 196.2 end
+	local stopFrac = tonumber(F.ComboStopFraction) or 0.85
+
+	if not ft.ComboStage then
+		ft.ComboStage, ft.ComboStageT = 1, t
+		local H = tonumber(F.ComboLiftHeight) or 25
+		if H ~= H or H < 5 then H = 5 end
+		ft.ComboLiftVy = math.sqrt(2 * g * H) -- upward speed that peaks H studs above the launch point
+		-- the push speed itself is capped near the wanted speed: a contact cannot send them much faster than the part hitting them,
+		-- so a late (replication-lagged) stop can no longer overshoot by a factor of 2-3
+		ft.ComboLiftPush = math.clamp(ft.ComboLiftVy * (tonumber(F.ComboPushMargin) or 1.0), 20, tonumber(F.ComboLiftPower) or 150)
+		-- forward = away from the camera (what you see as "forward" when looking at them); ComboForwardDir (a world Vector3) overrides
+		local dir = typeof(F.ComboForwardDir) == "Vector3" and F.ComboFlat(F.ComboForwardDir) or nil
+		if not dir then
+			local cam = workspace.CurrentCamera
+			if cam then dir = F.ComboFlat(pos - cam.CFrame.Position) or F.ComboFlat(cam.CFrame.LookVector) end
+		end
+		ft.ComboDir = dir or F.ComboFlat(part.CFrame.LookVector) or Vector3.new(0, 0, -1)
+	end
+
+	local st = ft.ComboStage
+	local el = t - ft.ComboStageT
+	local function go(n, why)
+		if F.ComboDebug then
+			print(string.format("[Combo] stage %d -> %d (%s) vel=(%.1f, %.1f, %.1f) heightAboveStart=%.1f", st, n, why, vel.X, vel.Y, vel.Z, pos.Y - (ft.StartPos and ft.StartPos.Y or pos.Y)))
+		end
+		ft.ComboStage, ft.ComboStageT = n, t
+		st = n
+	end
+
+	local function beginForward()
+		-- the forward speed that covers ComboForwardDistance during the flight they actually have left (measured, so a lift that
+		-- overshot or undershot still ends up the same distance away)
+		local flight = math.clamp(2 * math.max(vel.Y, 0) / g, 0.5, 3)
+		ft.ComboFwdNeed = math.min((tonumber(F.ComboForwardDistance) or 45) / flight, 90)
+		ft.ComboFwdPush = math.clamp(ft.ComboFwdNeed * (tonumber(F.ComboPushMargin) or 1.0), 20, tonumber(F.ComboForwardPower) or 150)
+	end
+
+	if st == 1 then
+		if vel.Y >= ft.ComboLiftVy * stopFrac then
+			beginForward()
+			go(2, "lift speed reached")
+		elseif el >= (tonumber(F.ComboLiftMaxTime) or 0.3) then
+			beginForward()
+			go(2, "lift time cap")
+		end
+	elseif st == 2 then
+		if vel:Dot(ft.ComboDir) >= ft.ComboFwdNeed * stopFrac then
+			go(3, "forward speed reached")
+		elseif el >= (tonumber(F.ComboForwardMaxTime) or 0.3) then
+			go(3, "forward time cap")
+		end
+	end
+
+	if st == 3 then
+		local land, tl = F.ComboPredict(ft, pos, vel)
+		ft.ComboLanding, ft.ComboTimeToLand = land, tl
+		local low = pos.Y - land.Y <= (tonumber(F.ComboSkyHeight) or 8)
+		if (vel.Y <= 1 and (tl <= (tonumber(F.ComboSkyLead) or 0.15) or low)) or el >= (tonumber(F.ComboLandMaxTime) or 4) then
+			ft.ComboSkyBaseY = pos.Y
+			ft.ComboSkyT0 = t
+			go(4, string.format("landing predicted at (%.0f, %.0f, %.0f), %.2fs out", land.X, land.Y, land.Z, tl))
+		end
+	elseif st == 4 then
+		if t - ft.ComboSkyT0 > (tonumber(F.ComboSkyDuration) or 1.5) then
+			ft.Time = 0 -- Step dequeues on its next call
+		end
+	end
+
+	if st == 3 and ft.ComboLanding then return CFrame.new(ft.ComboLanding) end
+	return part.CFrame
+end
+-- ===== Smash Fling (mode 15) =====================================================================================
+-- One continuous fling, three stages, decided ONCE per frame here (Step calls this), so flingcf and ApplyRoot always agree.
+--   1 LIFT    push straight up (same push as Combo stage 1) until their own upward speed gives SmashLiftHeight studs of peak
+--   2 TRACK   release them; every frame re-predict their peak and landing from live position + velocity + workspace.Gravity (Util.Fling.ComboPredict,
+--             ground raycast). The intercept point is the top of their arc; our assembly parks SmashHover above it so it never touches them before the strike
+--   3 STRIKE  the moment their upward speed drops to SmashStrikeVy (top of the arc, still in the air): lock just above their live part and drive straight down
+--             (SmashDownPower, no spin, no horizontal push) until their root touches the predicted ground, keep pressing SmashImpactHold, then end
+Util.Fling.SmashUpdate = function(ft, part, t)
+	local F = Util.Fling
+	local pos, vel = part.Position, part.AssemblyLinearVelocity
+	if vel.Magnitude < 1e4 then ft.SmashVel = vel else vel = ft.SmashVel or Vector3.zero end -- NaN / garbage guard
+	local g = workspace.Gravity
+	if g ~= g or g <= 0 then g = 196.2 end
+	local above = tonumber(F.ComboRootHeight) or 3
+
+	if not ft.SmashStage then
+		ft.SmashStage, ft.SmashStageT = 1, t
+		ft.ComboGroundY = pos.Y - above -- first guess for ComboPredict: they start standing on the ground
+		local H = tonumber(F.SmashLiftHeight) or 60
+		if H ~= H or H < 10 then H = 10 end
+		ft.SmashLiftVy = math.sqrt(2 * g * H)
+		ft.SmashLiftPush = math.clamp(ft.SmashLiftVy * (tonumber(F.ComboPushMargin) or 1.0), 20, math.max(tonumber(F.SmashLiftPower) or 220, 20))
+		local dp = tonumber(F.SmashDownPower)
+		if not dp or dp ~= dp then dp = 400 end
+		ft.SmashPush = math.clamp(dp, 20, 2000)
+	end
+
+	local st = ft.SmashStage
+	local el = t - ft.SmashStageT
+	local function go(n, why)
+		if F.ComboDebug then
+			print(string.format("[Smash] stage %d -> %d (%s) vel=(%.1f, %.1f, %.1f) heightAboveStart=%.1f", st, n, why, vel.X, vel.Y, vel.Z, pos.Y - (ft.StartPos and ft.StartPos.Y or pos.Y)))
+		end
+		ft.SmashStage, ft.SmashStageT = n, t
+		st = n
+	end
+
+	if st == 1 then
+		if vel.Y >= ft.SmashLiftVy * (tonumber(F.ComboStopFraction) or 0.85) then
+			go(2, "lift speed reached")
+		elseif el >= (tonumber(F.SmashLiftMaxTime) or 0.4) then
+			go(2, "lift time cap")
+		end
+		el = t - ft.SmashStageT
+	end
+
+	if st >= 2 then
+		local land, tl = F.ComboPredict(ft, pos, vel) -- root-height landing point under their live trajectory, re-solved every frame
+		ft.SmashLanding = land
+		local noGround = land.Y - above <= FallenPartsDestroyHeight + 1 -- the raycast found nothing: the "landing" is the void
+		if st == 2 then
+			local vy = vel.Y
+			local ta = vy > 0 and vy / g or 0 -- seconds until their peak
+			local apexY = pos.Y + (vy > 0 and vy * vy / (2 * g) or 0)
+			local ix, iz = pos.X + vel.X * ta, pos.Z + vel.Z * ta
+			ft.SmashIntercept = Vector3.new(ix, apexY, iz) -- interception point: where they hang at the top of the arc
+			ft.SmashPark = Vector3.new(ix, apexY + (tonumber(F.SmashHover) or 10), iz)
+			if vy <= (tonumber(F.SmashStrikeVy) or 10) then
+				go(3, string.format("at the peak, %.0f studs above the predicted ground, landing %.2fs out%s", pos.Y - land.Y, tl, noGround and ", no ground predicted" or ""))
+			elseif el >= (tonumber(F.SmashTrackMaxTime) or 4) then
+				go(3, "track time cap")
+			end
+		else
+			local hitY = land.Y + (tonumber(F.SmashImpactMargin) or 1.5)
+			if pos.Y <= hitY then ft.SmashHitT = ft.SmashHitT or t end
+			if (ft.SmashHitT and t - ft.SmashHitT >= (tonumber(F.SmashImpactHold) or 0.15)) or el >= (tonumber(F.SmashImpactMaxTime) or 1.5) then
+				ft.Time = 0 -- Step dequeues on its next call
+			end
+		end
+	end
+
+	if st == 2 and ft.SmashPark then return CFrame.new(ft.SmashPark) end
+	return part.CFrame
+end
 Util.Fling.Step = function(queue, t, defaultduration)
 local ft = queue[1]
 if not ft then Util.Fling.DetachAll() return nil, CFrame.identity, false end
@@ -27080,6 +27314,8 @@ if ft.Mode == 10 then dur = Util.Fling.PRootDuration end
 if ft.Mode == 11 then dur = Util.Fling.KillDuration end
 if ft.Mode == 12 then dur = Util.Fling.UnderVoidFlingDuration end
 if ft.Mode == 13 then dur = Util.Fling.SkyFlingDuration end
+if ft.Mode == 14 then dur = Util.Fling.ComboDuration end
+if ft.Mode == 15 then dur = Util.Fling.SmashDuration end
 if ft.Mode == 8 then
 local idur = tonumber(Util.Fling.InstantDuration)
 if not idur or idur ~= idur or idur <= 0 or idur > 60 then idur = 0.55 end
@@ -27134,9 +27370,17 @@ if ft.Mode == 13 and not Util.Fling.TargetAlive(ft.Target) then
 Util.Fling.Pop(queue)
 return nil, CFrame.identity, true
 end
-if (ft.Mode == 12 or ft.Mode == 13) and ft.StartPos and t - ft.Start > 0.15 then
+if ft.Mode == 14 and not Util.Fling.TargetAlive(ft.Target) then
+Util.Fling.Pop(queue)
+return nil, CFrame.identity, true
+end
+if ft.Mode == 15 and (not Util.Fling.TargetAlive(ft.Target) or (ft.StartPos and ft.StartPos.Y - p.Y > Util.Fling.VoidDoneDepth)) then
+Util.Fling.Pop(queue)
+return nil, CFrame.identity, true
+end
+if (ft.Mode == 12 or ft.Mode == 13 or ft.Mode == 14) and ft.StartPos and t - ft.Start > 0.15 then
 local dy = p.Y - ft.StartPos.Y
-if (ft.Mode == 13 and dy > Util.Fling.SkyDoneHeight) or (ft.Mode == 12 and -dy > Util.Fling.VoidDoneDepth) then
+if (ft.Mode == 13 and dy > Util.Fling.SkyDoneHeight) or ((ft.Mode == 12 or ft.Mode == 14) and -dy > Util.Fling.VoidDoneDepth) or (ft.Mode == 14 and ft.ComboStage == 4 and p.Y - (ft.ComboSkyBaseY or ft.StartPos.Y) > Util.Fling.SkyDoneHeight) then
 Util.Fling.Pop(queue)
 return nil, CFrame.identity, true
 end
@@ -27150,7 +27394,7 @@ return nil, CFrame.identity, true
 end
 end
 local flingcf, flinged
-if isinstance and (ft.Mode == 2 or ft.Mode == 3 or ft.Mode == 4 or ft.Mode == 5 or ft.Mode == 6 or ft.Mode == 8 or ft.Mode == 9 or ft.Mode == 10 or ft.Mode == 11 or ft.Mode == 12 or ft.Mode == 13) then
+if isinstance and (ft.Mode == 2 or ft.Mode == 3 or ft.Mode == 4 or ft.Mode == 5 or ft.Mode == 6 or ft.Mode == 8 or ft.Mode == 9 or ft.Mode == 10 or ft.Mode == 11 or ft.Mode == 12 or ft.Mode == 13 or ft.Mode == 14 or ft.Mode == 15) then
 if ft.Mode == 2 then
 local wv = part.AssemblyLinearVelocity
 if wv.Magnitude > 60 then wv = wv.Unit * 60 end
@@ -27222,6 +27466,10 @@ elseif ft.Mode == 13 then
 flingcf = part.CFrame -- zero-offset lock: same as Kill/Void Fling; ApplyRoot re-fetches live CFrame every call
 elseif ft.Mode == 3 then
 flingcf = part.CFrame -- zero-offset fallback only; ApplyRoot re-fetches the target's live CFrame every call
+elseif ft.Mode == 14 then
+flingcf = Util.Fling.ComboUpdate(ft, part, t) -- stage machine (lift / forward / land / sky); live CFrame except while parked on the predicted landing
+elseif ft.Mode == 15 then
+flingcf = Util.Fling.SmashUpdate(ft, part, t) -- stage machine (lift / track / strike); live CFrame except while parked at the intercept point
 else
 flingcf = part.CFrame
 end
@@ -27418,6 +27666,32 @@ end
 end
 end
 end
+-- Combo Fling shared push: pins our whole assembly at liveCF + shift (limbs clipped onto their matching parts, same shift), writes the
+-- given linear velocity and zero spin. Used by the LIFT (shift below them) and FORWARD (shift behind them) stages.
+Util.Fling.ApplyPush = function(RootPart, ft, liveCF, shift, lin)
+	RootPart.CFrame = liveCF + shift
+	RootPart.Velocity = lin
+	RootPart.RotVelocity = Vector3.zero
+	pcall(function()
+		RootPart.AssemblyLinearVelocity = lin
+		RootPart.AssemblyAngularVelocity = Vector3.zero
+	end)
+	local ourChar = RootPart.Parent
+	if ourChar then
+		for _, bp in ourChar:GetChildren() do
+			if bp:IsA("BasePart") and bp ~= RootPart then
+				local bpcf = Util.Fling.GetClipCFrame(ft.Target, bp.Name, liveCF) + shift
+				pcall(function()
+					bp.CFrame = bpcf
+					bp.Velocity = lin
+					bp.RotVelocity = Vector3.zero
+					bp.AssemblyLinearVelocity = lin
+					bp.AssemblyAngularVelocity = Vector3.zero
+				end)
+			end
+		end
+	end
+end
 Util.Fling.ApplyRoot = function(RootPart, ft, flingcf)
 local welded = Util.Fling.Welded(RootPart, ft)
 local mode = ft.Mode or 1
@@ -27584,6 +27858,103 @@ elseif mode == 12 then
 Util.Fling.ApplyDirectional(RootPart, ft, flingcf, -1) -- Under Void: DOWN
 elseif mode == 13 then
 Util.Fling.ApplyDirectional(RootPart, ft, flingcf, 1) -- Sky: UP
+elseif mode == 14 then
+-- Combo Fling: the stage (1 LIFT, 2 FORWARD, 3 LAND, 4 SKY) is decided in Util.Fling.ComboUpdate (called from Step); this only applies it.
+local F = Util.Fling
+local st = ft.ComboStage or 1
+local livePart = typeof(ft.Target) == "Instance" and F.GetPart(ft.Target) or nil
+local liveCF = (livePart and livePart.Parent) and livePart.CFrame or flingcf
+local lv = livePart and livePart.AssemblyLinearVelocity or Vector3.zero
+if not (lv.Magnitude < 1e4) then lv = Vector3.zero end
+local kf = (math.floor(t * 480) % 2 == 0) and 1 or -1
+local kg = (math.floor(t * 480 * 1.618034) % 2 == 0) and 1 or -1
+local lead = lv * (tonumber(F.ComboLead) or 0.05)
+if st == 1 then
+	-- LIFT: bounded upward push from just below them; stops as soon as their own upward speed is high enough
+	local pw = ft.ComboLiftPush or math.clamp(tonumber(F.ComboLiftPower) or 150, 1, 2000)
+	local lat = pw * F.DirectionalLateral
+	F.ApplyPush(RootPart, ft, liveCF, Vector3.new(lead.X, -(F.DirectionalBias + 0.5 * kf), lead.Z), Vector3.new(lat * kf, pw, -lat * kg))
+elseif st == 2 then
+	-- FORWARD: bounded LEVEL push from directly behind them (same height, no vertical component at all, so nothing here can add height)
+	local pw = ft.ComboFwdPush or math.clamp(tonumber(F.ComboForwardPower) or 150, 1, 2000)
+	local dir = ft.ComboDir or Vector3.new(0, 0, -1)
+	local side = Vector3.new(-dir.Z, 0, dir.X)
+	local lat = pw * F.DirectionalLateral
+	F.ApplyPush(RootPart, ft, liveCF, -dir * (tonumber(F.ComboForwardBias) or 2) + lead, dir * pw + side * (lat * kf))
+elseif st == 3 then
+	-- LAND: out of contact, parked on the predicted touchdown point (re-predicted every frame), zero velocity
+	local land = ft.ComboLanding
+	if land then
+		local pcf = CFrame.new(land)
+		RootPart.CFrame = pcf
+		RootPart.Velocity, RootPart.RotVelocity = Vector3.zero, Vector3.zero
+		pcall(function()
+			RootPart.AssemblyLinearVelocity, RootPart.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
+		end)
+		local ourCharL = RootPart.Parent
+		if ourCharL then
+			for _, bp in ourCharL:GetChildren() do
+				if bp:IsA("BasePart") and bp ~= RootPart then
+					pcall(function()
+						bp.CFrame = pcf
+						bp.Velocity, bp.RotVelocity = Vector3.zero, Vector3.zero
+						bp.AssemblyLinearVelocity, bp.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
+					end)
+				end
+			end
+		end
+	end
+else
+	-- SKY: they are about to land on us; lock under them and launch straight up (identical to Sky Fling)
+	F.ApplyDirectional(RootPart, ft, flingcf, 1)
+end
+elseif mode == 15 then
+-- Smash Fling: the stage (1 LIFT, 2 TRACK, 3 STRIKE) is decided in Util.Fling.SmashUpdate (called from Step); this only applies it.
+local F = Util.Fling
+local st = ft.SmashStage or 1
+local livePart = typeof(ft.Target) == "Instance" and F.GetPart(ft.Target) or nil
+local liveCF = (livePart and livePart.Parent) and livePart.CFrame or flingcf
+local lcp = liveCF.Position
+if lcp.X ~= lcp.X or lcp.Y ~= lcp.Y or lcp.Z ~= lcp.Z or lcp.Magnitude > 1e6 then liveCF = ft.SmashCF or flingcf else ft.SmashCF = liveCF end
+local lv = livePart and livePart.AssemblyLinearVelocity or Vector3.zero
+if not (lv.Magnitude < 1e4) then lv = Vector3.zero end
+local kf = (math.floor(t * 480) % 2 == 0) and 1 or -1
+local kg = (math.floor(t * 480 * 1.618034) % 2 == 0) and 1 or -1
+local lead = lv * (tonumber(F.ComboLead) or 0.05)
+if st == 1 then
+	-- LIFT: bounded upward push from just below them; stops as soon as their own upward speed is high enough
+	local pw = ft.SmashLiftPush or math.clamp(tonumber(F.SmashLiftPower) or 220, 1, 2000)
+	local lat = pw * F.DirectionalLateral
+	F.ApplyPush(RootPart, ft, liveCF, Vector3.new(lead.X, -(F.DirectionalBias + 0.5 * kf), lead.Z), Vector3.new(lat * kf, pw, -lat * kg))
+elseif st == 2 then
+	-- TRACK: out of contact, parked above the predicted intercept point (re-predicted every frame), zero velocity
+	local park = ft.SmashPark
+	if park then
+		local pcf = CFrame.new(park)
+		RootPart.CFrame = pcf
+		RootPart.Velocity, RootPart.RotVelocity = Vector3.zero, Vector3.zero
+		pcall(function()
+			RootPart.AssemblyLinearVelocity, RootPart.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
+		end)
+		local ourCharS = RootPart.Parent
+		if ourCharS then
+			for _, bp in ourCharS:GetChildren() do
+				if bp:IsA("BasePart") and bp ~= RootPart then
+					pcall(function()
+						bp.CFrame = pcf
+						bp.Velocity, bp.RotVelocity = Vector3.zero, Vector3.zero
+						bp.AssemblyLinearVelocity, bp.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
+					end)
+				end
+			end
+		end
+	end
+else
+	-- STRIKE: pinned just above their live part (limbs clipped onto their matching parts), driven straight down; no spin, only the tiny solver-breaking lateral
+	local pw = ft.SmashPush or math.clamp(tonumber(F.SmashDownPower) or 400, 1, 2000)
+	local lat = pw * F.DirectionalLateral
+	F.ApplyPush(RootPart, ft, liveCF, Vector3.new(lead.X, F.DirectionalBias + 0.5 * kf, lead.Z), Vector3.new(lat * kf, -pw, -lat * kg))
+end
 elseif mode == 1 then
 -- Default Fling, strengthened: pinned onto the target's live part (velocity-led, so moving targets stay in contact), laid flat and spun, with a small aperiodic sweep so some collidable surface always overlaps theirs. Magnitude is a finite 9e8 (clamped, NaN-safe) with per-axis sign alternation at incommensurate 480 Hz phases -- the same recipe Overflow/Instant use -- instead of the old flat 16384 that lost to the solver. Limbs clip onto the victim's matching parts (Kill Fling v2 reasoning) for more contact area.
 local tp = typeof(ft.Target) == "Instance" and Util.Fling.GetPart(ft.Target) or nil
