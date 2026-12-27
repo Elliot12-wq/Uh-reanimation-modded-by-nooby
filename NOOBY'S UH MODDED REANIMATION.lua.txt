@@ -9576,6 +9576,12 @@ i.Name = Util.RandomString()
 i.Parent = p
 return i
 end
+-- row instance -> what it is, so an interface can draw its own control for it
+Util.Widgets = {}
+Util.Widget = function(node, d)
+Util.Widgets[node] = d
+node.Destroying:Once(function() Util.Widgets[node] = nil end)
+end
 Util.LinkDestroyI2C = function(a, b)
 a.Destroying:Once(function()
 b:Disconnect()
@@ -13776,6 +13782,7 @@ end)
 Text.Destroying:Once(function()
 Util.TextCancel(update)
 end)
+Util.Widget(Container, {kind = "text", label = Text})
 return Text
 end
 function UI.CreateSeparator(parent)
@@ -13784,6 +13791,7 @@ Container.AnchorPoint = Vector2.new(0.5, 0)
 Container.Size = UDim2.new(1, 0, 0, 7)
 Container.BackgroundTransparency = 1
 Container.LayoutOrder = #parent:GetChildren()
+Util.Widget(Container, {kind = "sep"})
 local Sep = Util.Instance("Frame", Container)
 Sep.AnchorPoint = Vector2.new(0.5, 0.5)
 Sep.Position = UDim2.new(0.5, 0, 0.5, 0)
@@ -13862,6 +13870,7 @@ Util.NavBtns[text] = Button
 Button.Activated:Connect(function() Util.NavLast = text end)
 end
 end)
+Util.Widget(Container, {kind = "button", button = Button, label = ButtonText})
 return Button, ButtonText
 end
 function UI.CreateSwitch(parent, text, value, fullRow)
@@ -13940,6 +13949,7 @@ end))
 Util.Instance("UICorner", SwitchDot).CornerRadius = UDim.new(0, 2)
 local Lever = Util.Instance("BoolValue")
 Lever.Value = value
+Util.Widget(Container, {kind = "switch", lever = Lever, label = ButtonText})
 local function updatesw()
 SwitchDot.Visible = Lever.Value
 end
@@ -14053,6 +14063,7 @@ end)
 BoxText.Destroying:Once(function()
 Util.TextCancel(update)
 end)
+Util.Widget(Container, {kind = "textbox", box = BoxText})
 return BoxText
 end
 function UI.CreateSlider(parent, text, value, min, max, step)
@@ -14177,6 +14188,7 @@ end
 end
 end
 Select.Value = value
+Util.Widget(Container, {kind = "slider", select = Select, label = Text, min = min, max = max, step = step})
 Select.Changed:Connect(update)
 update()
 BoxText.FocusLost:Connect(function()
@@ -14739,6 +14751,7 @@ end
 end
 end, Droplist)
 Util.LinkDestroyI2I(Dropdown, Select)
+Util.Widget(Container, {kind = "dropdown", select = Select, label = Text, options = array})
 return Select, Text
 end
 function UI.CreateCanvas(parent)
@@ -15356,6 +15369,7 @@ v.Visible = txt == "" or not not v.Name:lower():find(txt, 1, true)
 end
 end
 end)
+Util.Widget(Frame, {kind = "listpage", list = ListBox, box = SearchBoxText})
 return Frame
 end
 function UI.CreateItemListItem(parent)
@@ -15398,6 +15412,7 @@ UIList.VerticalAlignment = Enum.VerticalAlignment.Top
 UIList.Padding = UDim.new(0, 0)
 UIList.SortOrder = Enum.SortOrder.LayoutOrder
 Util.LinkDestroyI2I(ListBox, Container)
+Util.Widget(Container, {kind = "item", button = ListBox})
 return ListBox
 end
 Util.FX.Bind({
@@ -22319,6 +22334,180 @@ tween.Completed:Connect(function()
 CracktroFrame.Interactable = true
 end)
 end)
+-- [STREAMING FIX] StreamingEnabled_Fix.lua behind one shared lever for every interface. Not saved: each launch starts OFF.
+Util.StreamingFix = (function()
+pcall(function() -- a copy left by an earlier run must not outlive a switch that reads OFF
+	if getgenv and getgenv().__StreamingFixStop then getgenv().__StreamingFixStop() end
+end)
+local function start()
+	-- StreamingEnabled counter
+	-- Pre-loads the map ahead of you so you don't get stuck for a second when parts stream in/out.
+	-- Run it once. Run it again to restart it.
+	--
+	-- What it does:
+	--   1. Asks the engine to stream the map around where you WILL be (position + velocity), not just where you are.
+	--      This is what removes the one-second stuck/rubber-band when dashing, boosting or running fast.
+	--   2. Detects "stuck" (you are pushing a direction but not moving) and re-streams around you + ahead + below.
+	--   3. Tries to set ReplicationFocus to your root part so the server keeps streaming around it.
+	-- Note: a client can't turn StreamingEnabled off, so this works around it.
+
+	local Players = game:GetService("Players")
+	local RunService = game:GetService("RunService")
+
+	local lp = Players.LocalPlayer
+	if not lp then return end
+
+	-- stop any previous copy
+	pcall(function()
+		if getgenv and getgenv().__StreamingFixStop then getgenv().__StreamingFixStop() end
+	end)
+
+	if not workspace.StreamingEnabled then
+		warn("[StreamingFix] StreamingEnabled is off in this game, nothing to fix.")
+		return
+	end
+
+	local CHECK_FAST = 0.15       -- seconds between requests while moving fast
+	local CHECK_SLOW = 1.0        -- seconds between requests while standing/walking
+	local FAST_SPEED = 25         -- studs/s counted as "fast"
+	local LOOKAHEAD = 0.7         -- seconds of velocity to stream ahead
+	local MAX_AHEAD = 160         -- studs, clamp
+	local STUCK_TIME = 0.5        -- seconds of pushing without moving = stuck
+
+	local running = true
+	local lastReq = 0
+	local lastPos, lastPosT = nil, 0
+	local stuckSince = nil
+
+	local function request(pos)
+		task.spawn(function()
+			pcall(function()
+				lp:RequestStreamAroundAsync(pos, 0.4)
+			end)
+		end)
+	end
+
+	local function getRoot()
+		local char = lp.Character
+		if not char then return nil, nil end
+		return char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart, char:FindFirstChildOfClass("Humanoid")
+	end
+
+	local previousFocus, appliedFocus
+	local function setFocus(root)
+		if not root then return end
+		pcall(function()
+			local current = lp.ReplicationFocus
+			-- a value this controller did not write belongs to another system and is what OFF hands back
+			if appliedFocus == nil or (current ~= appliedFocus and current ~= nil) then
+				previousFocus = current
+			end
+			lp.ReplicationFocus = root
+			appliedFocus = root
+		end)
+	end
+
+	local lastRoot
+	local conn = RunService.Heartbeat:Connect(function()
+		if not running then return end
+		local root, hum = getRoot()
+		if not root then return end
+		if root ~= lastRoot then
+			lastRoot = root
+			setFocus(root)
+			lastPos, lastPosT, stuckSince = nil, 0, nil
+		end
+
+		local now = os.clock()
+		local pos = root.Position
+		local vel = root.AssemblyLinearVelocity
+		local flat = Vector3.new(vel.X, 0, vel.Z).Magnitude
+
+		-- real speed from position (works for CFrame dashes, where velocity is 0)
+		local realVel = Vector3.zero
+		if lastPos and now - lastPosT > 0 then
+			realVel = (pos - lastPos) / (now - lastPosT)
+		end
+
+		local speed = math.max(vel.Magnitude, realVel.Magnitude)
+		local interval = speed > FAST_SPEED and CHECK_FAST or CHECK_SLOW
+
+		if now - lastReq >= interval then
+			lastReq = now
+			local v = vel.Magnitude > realVel.Magnitude and vel or realVel
+			local ahead = v * LOOKAHEAD
+			if ahead.Magnitude > MAX_AHEAD then ahead = ahead.Unit * MAX_AHEAD end
+			request(pos + ahead)
+			if speed > FAST_SPEED then
+				request(pos) -- keep the ground under you loaded as well
+			end
+			lastPos, lastPosT = pos, now
+		end
+
+		-- stuck detection: pushing a direction, barely moving
+		if hum and hum.MoveDirection.Magnitude > 0.1 and hum.Health > 0 and not hum.Sit then
+			if flat < 1 and realVel.Magnitude < 1 then
+				stuckSince = stuckSince or now
+				if now - stuckSince >= STUCK_TIME then
+					stuckSince = now + 0.5 -- don't spam
+					local look = hum.MoveDirection.Unit
+					request(pos)
+					request(pos + look * 30)
+					request(pos - Vector3.new(0, 6, 0))
+					setFocus(root)
+				end
+			else
+				stuckSince = nil
+			end
+		else
+			stuckSince = nil
+		end
+	end)
+
+	local function stop()
+		running = false
+		conn:Disconnect()
+		pcall(function()
+			if appliedFocus and lp.ReplicationFocus == appliedFocus then
+				if previousFocus and not previousFocus:IsDescendantOf(game) then previousFocus = nil end
+				lp.ReplicationFocus = previousFocus
+			end
+		end)
+		pcall(function()
+			if getgenv and getgenv().__StreamingFixStop == stop then getgenv().__StreamingFixStop = nil end
+		end)
+	end
+
+	pcall(function()
+		if getgenv then getgenv().__StreamingFixStop = stop end
+	end)
+
+	print("[StreamingFix] running: streaming ahead of you and recovering from stuck spots.")
+	return stop
+end
+local Fix, stopFix = {}, nil
+function Fix.set(on)
+	if on then
+		if stopFix then return end
+		local ok, result = pcall(start)
+		if ok and result then
+			stopFix = result
+			return
+		end
+		if not ok then warn("[StreamingFix] " .. tostring(result)) end
+		Fix.Lever.Value = false
+		pcall(Util.UINotify, ok and "StreamingEnabled is off in this game, nothing to fix." or "Streaming fix failed to start.", nil, true)
+	elseif stopFix then
+		local stop = stopFix
+		stopFix = nil
+		stop()
+	end
+end
+return Fix
+end)()
+Util.StreamingFix.Lever = UI.CreateSwitch(MainPage, "Turn off streaming-enabled", false)
+Util.StreamingFix.Lever.Changed:Connect(Util.StreamingFix.set)
+UI.CreateSeparator(MainPage)
 do
 if not SaveData.TipSeen then
 pcall(function()
@@ -22637,6 +22826,7 @@ local cur = Util.ParseHex(hex or "")
 local h, s, v = 0, 0, 1
 if cur then h, s, v = cur:ToHSV() end
 Value.Value = cur and ("#" .. cur:ToHex():upper()) or (allowTheme and "" or "#FFFFFF")
+Util.Widget(Container, {kind = "color", value = Value, label = Title, theme = allowTheme})
 local SV = Util.Instance("TextButton", Container)
 SV.Position = UDim2.new(0, margin, 0, 28)
 SV.Size = UDim2.new(0.56, -margin, 0, 110)
@@ -56534,6 +56724,8 @@ local shell = Util.Shell
 local rel = shell and shell.Reliable
 if shell and shell.Cover then pcall(shell.Cover, on) end
 if rel and rel.Cover then pcall(rel.Cover, on) end
+local mad = shell and shell.Madium
+if mad and mad.Cover then pcall(mad.Cover, on) end
 UIMainFrame.ZIndex = on and 2147483646 or 2147483647
 if on then -- classic window (no replacement interface attached)
 if UIMainWindow.Visible then Util.HostHidWindow = true UIMainWindow.Visible = false end
@@ -67025,6 +67217,11 @@ Util.Shell = (function()
 	local clock = button(home.R, 284, 17, 75, 20, "", CARD)
 	local exec = button(home.R, 214, 17, 64, 20, (identifyexecutor and identifyexecutor()) or "Client", CARD)
 	clock.Interactable, exec.Interactable = false, false
+	;(function() -- own scope: the surrounding function is at Luau's 200-local limit
+		local pill = frame(home.R, 72, 14, 138, 26, CARD, 10)
+		text(pill, "Turn off streaming-enabled", 8, 2, 94, 22, 8).TextWrapped = true
+		switch(pill, 106, 6, Util.StreamingFix.Lever)
+	end)()
 
 	-- ---------- commands ----------
 	local cmds = page("Commands")
@@ -67876,7 +68073,7 @@ Util.Shell = (function()
 	-- Host data (S.Host, S.Bind data, S.Orig, S.Original) stays in both cases: the Reliable UI reads it.
 	function S.Delete()
 		if S.Deleted then return true end
-		if S.attached or (S.Mode ~= "reliable" and S.Mode ~= "legacy") then return false end -- never while this shell still hosts the original window content
+		if S.attached or (S.Mode ~= "reliable" and S.Mode ~= "legacy" and S.Mode ~= "madium") then return false end -- never while this shell still hosts the original window content
 		S.Deleted, S.open = true, false
 		S.N("destroy")
 		for _, k in {"CamConn", "PlayerAddedConn", "PlayerRemConn", "FpsConn"} do
@@ -67898,7 +68095,22 @@ Util.Shell = (function()
 	task.spawn(function()
 		while UIMainFrame.Parent do
 			local want, mode = wanted(), S.Mode
-			if mode == "reliable" then
+			local mad = S.Madium
+			-- [UI EXCLUSIVE] Madium is deleted once another picked interface is running
+			if mad and ((mode == "reliable" and S.Reliable and S.Reliable.attached) or (mode == "original" and S.attached) or mode == "legacy") then
+				if mad.attached then pcall(mad.detach) end
+				pcall(mad.Delete)
+			end
+			if mode == "madium" then
+				if mad then
+					if want and not mad.attached then pcall(mad.attach) elseif not want and mad.attached then pcall(mad.detach) end
+					if mad.attached then
+						if not S.Deleted then pcall(S.Delete) end
+						local rel = S.Reliable
+						if rel and not rel.deleted then pcall(rel.Delete) end
+					end
+				end
+			elseif mode == "reliable" then
 				local rel = S.Reliable
 				if rel then
 					if want and not rel.attached then pcall(rel.attach) elseif not want and rel.attached then pcall(rel.detach) end
@@ -69137,6 +69349,14 @@ do
 			local H = Shell.Host
 			local n = 0
 			local function ord() n += 1 return n end
+			local streamLever = Util.StreamingFix.Lever
+			do
+				local f = itemFrame(homeList, M.row + 4, ord())
+				twoLine(f, "Turn off streaming-enabled", nil, M.cw)
+				local sw = pressable(rightBtn(f, "OFF", function() streamLever.Value = not streamLever.Value end))
+				paintSwitch(sw, streamLever.Value == true)
+				Util.LinkDestroyI2C(sw, streamLever.Changed:Connect(function() paintSwitch(sw, streamLever.Value == true) end))
+			end
 			local cmds = H.commands or {}
 			local cats, seen = {"All", "Switches"}, {All = true, Switches = true}
 			for _, c in cmds do
@@ -69173,7 +69393,7 @@ do
 			local shown, total = 0, 0
 			for _, c in cmds do
 				local okCat = homeFilter == "All" or (homeFilter == "Switches" and c.lever ~= nil) or c.cat == homeFilter
-				if okCat and (c.lever or c.run) then
+				if okCat and (c.lever or c.run) and c.lever ~= streamLever then
 					local hay = (tostring(c.name) .. " " .. tostring(c.desc or "")):lower()
 					if q == "" or hay:find(q, 1, true) then
 						total += 1
@@ -69932,7 +70152,7 @@ do
 		-- [UI EXCLUSIVE] the Original UI was picked and is running: the Reliable UI is deleted (GUI destroyed, listeners disconnected, built state dropped).
 		function R.Delete()
 			if R.deleted then return true end
-			if R.attached or (Shell.Mode ~= "original" and Shell.Mode ~= "legacy") then return false end -- never while it still hosts the original window content
+			if R.attached or (Shell.Mode ~= "original" and Shell.Mode ~= "legacy" and Shell.Mode ~= "madium") then return false end -- never while it still hosts the original window content
 			R.deleted, R.failed, R.open = true, true, false
 			if fillConn then fillConn:Disconnect() fillConn = nil end
 			if lockConn then lockConn:Disconnect() lockConn = nil end
@@ -69951,21 +70171,31 @@ do
 
 		-- ---------- interface switching ----------
 		function Iface.Switch(mode)
-			mode = (mode == "reliable" or mode == "legacy") and mode or "original"
+			mode = (mode == "reliable" or mode == "legacy" or mode == "madium") and mode or "original"
 			Shell.Deciding = false
+			local MD = Shell.Madium
+			if mode == "madium" and not Shell.MadiumDeleted and (not MD or MD.failed) then
+				say("Madium-based UI is unavailable. Keeping the Novoline UI.")
+				mode = "original"
+			end
 			if mode == "reliable" and R.failed and not R.deleted then
 				say("Reliable UI is unavailable. Keeping the Novoline UI.")
 				mode = "original"
 			end
 			-- [UI EXCLUSIVE] the interface that was not picked has been deleted: the choice is only stored, it applies the next time the script is executed
-			if (mode == "reliable" and R.deleted) or (mode == "original" and Shell.Deleted) then
+			if (mode == "reliable" and R.deleted) or (mode == "original" and Shell.Deleted) or (mode == "madium" and Shell.MadiumDeleted) then
 				if Shell.Mode ~= mode then say("That interface was removed after your pick. Your choice is saved and applies the next time you execute the script.") end
 				return
 			end
 			if Shell.Mode == mode then return end
 			Shell.Mode = mode
 			pcall(Iface.InjectPerf)
-			if mode == "reliable" then
+			if mode ~= "madium" and MD and MD.attached then pcall(MD.detach) end
+			if mode == "madium" then
+				if Shell.attached then pcall(Shell.Original.detach) end
+				if R.attached then pcall(R.detach) end
+				if Shell.Original.wanted() and not MD.attached then MD.attach() end
+			elseif mode == "reliable" then
 				if Shell.attached then pcall(Shell.Original.detach) end
 				if Shell.Original.wanted() and not R.attached then R.attach() end
 				elseif mode == "legacy" then
@@ -70007,26 +70237,128 @@ do
 			option(4, "Novoline UI (recommended)", {"Strongly recommended: the best visual effects.", "Tabbed Home, Commands, Players, Music, Scripts, Settings and Plus pages with its full look, cards and animations."}, "original")
 			option(5, "Easy UI", {"Opens the new beginner-friendly interface.", "Built for stability, performance, simplicity and easy navigation, with reduced animations and lightweight elements. Fewer visual effects than the Novoline UI."}, "reliable")
 			option(6, "Original UI", {"The classic legacy interface many people have been asking for. It's finally back!"}, "legacy")
+			option(7, "Madium-based UI (NEW)", {"A premium settings layout: icon rail, searchable categories and organized cards.", "Magnetic Cascade animations, designed for desktop screens."}, "madium")
 			function N.fit()
 				local vp = workspace.CurrentCamera.ViewportSize
 				local w = math.clamp(vp.X - 24, 280, 480)
 				N.card.Size = UDim2.fromOffset(w, math.clamp(N.list.AbsoluteContentSize.Y + 32, 120, math.max(120, vp.Y - 24)))
 			end
 			function N.refresh()
-				local pref = Iface.Enabled() and "reliable" or (SaveData.LegacyUI == true and "legacy") or "original"
+				local pref = Iface.Enabled() and "reliable" or (SaveData.LegacyUI == true and "legacy") or (SaveData.MadiumUI == true and "madium") or "original"
 				for mode, o in N.options do
 					o.stroke.Enabled = mode == pref
 					local parts = {}
 					if mode == "original" then parts[#parts + 1] = "Recommended: best visual effects" end
 					if mode == pref then parts[#parts + 1] = "Your default choice" end
 					if Shell.Mode == mode then parts[#parts + 1] = "Currently open" end
-					if (mode == "reliable" and R.deleted) or (mode == "original" and Shell.Deleted) then parts[#parts + 1] = "Removed this session, applies next execution" end
+					if (mode == "reliable" and R.deleted) or (mode == "original" and Shell.Deleted) or (mode == "madium" and Shell.MadiumDeleted) then parts[#parts + 1] = "Removed this session, applies next execution" end
 					o.tag.Text, o.tag.Visible = table.concat(parts, "  |  "), #parts > 0
 				end
 				N.fit()
 			end
-			function N.choose(mode)
+			-- phone warning for the Madium-based UI: shown over the chooser, before anything is saved or switched
+			function N.phone() -- same rule the script's device detection already uses
+				local ok, p = pcall(function() return UIS:GetPlatform() end)
+				p = ok and tostring(p) or ""
+				if p:find("IOS") or p:find("Android") then return true end
+				if p:find("Windows") or p:find("OSX") or p:find("Linux") or p:find("SteamOS") or p:find("UWP") then return false end
+				return UIS.TouchEnabled and not (UIS.KeyboardEnabled or UIS.MouseEnabled)
+			end
+			function N.unwarn()
+				if N.warning then N.warning:Destroy() N.warning = nil end
+			end
+			function N.warn() -- premium PC-only notice, layered over the chooser
+				if N.warning then return end
+				local W, H, AMBER = 380, 332, C3("#F2B84B")
+				local screen = UIMainFrame.Parent
+				local function fit() -- scale and centre in UIMainFrame's pre-scale units
+					local us = UIMainFrame:FindFirstChildOfClass("UIScale")
+					local vp = screen.AbsoluteSize / (us and us.Scale > 0 and us.Scale or 1)
+					return math.clamp(math.min((vp.X - 24) / W, (vp.Y - 24) / H), 0.3, 1), UDim2.fromOffset(vp.X / 2, vp.Y / 2)
+				end
+				local function stroke(o, color, transparency, thickness)
+					return mk("UIStroke", o, {Color = color, Transparency = transparency, Thickness = thickness or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
+				end
+
+				local shade = mk("TextButton", N.root, {Name = "MadiumWarning", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(), BackgroundTransparency = 1,
+					BorderSizePixel = 0, AutoButtonColor = false, Text = "", ZIndex = 51, Active = true})
+				corner(shade, 0)
+				N.warning = shade
+				local k, centre = fit()
+				local holder = mk("Frame", shade, {AnchorPoint = Vector2.new(0.5, 0.5), Position = centre + UDim2.fromOffset(0, 24), Size = UDim2.fromOffset(W, H), BackgroundTransparency = 1, BorderSizePixel = 0})
+				local scale = mk("UIScale", holder, {Scale = k * 0.82})
+				for _, g in {{3, 0.86}, {8, 0.92}, {15, 0.96}} do -- soft outer glow
+					local glow = mk("Frame", holder, {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0})
+					corner(glow, 20)
+					stroke(glow, AMBER, g[2], g[1])
+				end
+				local box = mk("Frame", holder, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = C3("#101012"), BackgroundTransparency = 0.07, BorderSizePixel = 0, ZIndex = 2, Active = true})
+				corner(box, 20)
+				stroke(box, Color3.new(1, 1, 1), 0.84)
+				pcall(Util.FX.GlassSurface, box, {Kind = "float"})
+
+				local line = mk("Frame", box, {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.5, 0), Size = UDim2.new(0.6, 0, 0, 2), BackgroundColor3 = AMBER, BorderSizePixel = 0, ZIndex = 3})
+				corner(line, 1)
+				mk("UIGradient", line, {Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(1, 1)})})
+
+				local ring = mk("Frame", box, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0, 48), Size = UDim2.fromOffset(56, 56), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 3})
+				corner(ring, 999)
+				local ringStroke = stroke(ring, AMBER, 0.6)
+				local badge = label(box, "!", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0, 48), Size = UDim2.fromOffset(56, 56), BackgroundColor3 = AMBER, BackgroundTransparency = 0.84,
+					TextColor3 = AMBER, Font = Enum.Font.GothamBlack, TextSize = 30, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4})
+				corner(badge, 999)
+				stroke(badge, AMBER, 0.25, 1.5)
+
+				label(box, "PC-only interface", {Position = UDim2.fromOffset(20, 86), Size = UDim2.new(1, -40, 0, 26), Font = Enum.Font.GothamBold, TextSize = 21, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 3})
+				label(box, "Madium-based UI (NEW)", {Position = UDim2.fromOffset(20, 113), Size = UDim2.new(1, -40, 0, 16), TextSize = 12, TextColor3 = COL.tag, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 3})
+				local note = mk("Frame", box, {Position = UDim2.fromOffset(20, 140), Size = UDim2.new(1, -40, 0, 118), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.955, BorderSizePixel = 0, ZIndex = 3})
+				corner(note, 12)
+				stroke(note, AMBER, 0.82)
+				pad(note, 14, 8, 14, 8)
+				label(note, "The Madium-based UI is designed exclusively for PC users. It is not recommended for mobile devices. If you're using a mobile device, please choose another interface option for the best experience.",
+					{Size = UDim2.fromScale(1, 1), TextSize = 14, LineHeight = 1.1, TextColor3 = C3("#C9C7C2"), TextXAlignment = Enum.TextXAlignment.Center})
+
+				local function choice(str, side, bg, fg, edge, fn) -- side: 0 = left, 1 = right
+					local b = mk("TextButton", box, {AnchorPoint = Vector2.new(side, 1), Position = UDim2.new(side, side == 1 and -20 or 20, 1, -18), Size = UDim2.new(0.5, -25, 0, 46),
+						BackgroundColor3 = bg, BorderSizePixel = 0, AutoButtonColor = false, Text = str, TextColor3 = fg, Font = Enum.Font.GothamBold, TextSize = 13, TextWrapped = true, ZIndex = 3})
+					corner(b, 12)
+					stroke(b, edge, 0.7)
+					pressable(b, 12)
+					b.Activated:Connect(function() pcall(Util.FX.Click, "click") fn() end)
+				end
+				choice("Go Back", 0, COL.item, COL.text, Color3.new(1, 1, 1), N.unwarn)
+				choice("I Understand, Enter", 1, COL.tag, C3("#0D0D0E"), AMBER, function()
+					N.unwarn()
+					N.choose("madium", true)
+				end)
+
+				tw(shade, T_MED, {BackgroundTransparency = 0.5})
+				tw(scale, MO.spring, {Scale = k})
+				tw(holder, MO.spring, {Position = centre})
+				local pulse, pulseStroke
+				if animOn() and not lite() then
+					local info = TweenInfo.new(1.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, -1)
+					pulse = TS:Create(ring, info, {Size = UDim2.fromOffset(78, 78)})
+					pulseStroke = TS:Create(ringStroke, info, {Transparency = 1})
+					pulse:Play()
+					pulseStroke:Play()
+				end
+				pcall(Util.FX.GlassSweep, box, 0.9, 1)
+				local conn = screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() -- rotation / resize
+					scale.Scale, holder.Position = fit()
+				end)
+				shade.Destroying:Once(function()
+					conn:Disconnect()
+					if pulse then pulse:Cancel() pulseStroke:Cancel() end
+				end)
+			end
+			function N.choose(mode, confirmed)
+				if mode == "madium" and Shell.Mode ~= "madium" and not confirmed and N.phone() then
+					N.warn()
+					return
+				end
 				SaveData.LegacyUI = mode == "legacy"
+				SaveData.MadiumUI = mode == "madium"
 				Iface.SetEnabled(mode == "reliable") -- saves the preference (Reliability Mode ON = Reliable UI preferred)
 				N.root.Visible = false
 				Iface.Switch(mode)
@@ -70038,6 +70370,7 @@ do
 		function Iface.OpenNotice()
 			local N = buildNotice()
 			Shell.Deciding = true
+			N.unwarn()
 			N.refresh()
 			N.root.Visible = true
 			pcall(Iface.InjectPerf)
@@ -70064,6 +70397,2470 @@ do
 	if not okI then
 		warn("[ReliableUI] " .. tostring(errI))
 		if Util.Shell then Util.Shell.Mode = "original" end -- never leave the player without an interface
+	end
+end
+
+-- [MADIUM-BASED UI] settings-style interface (internal mode id "madium"). Presentation only: controls drive the ORIGINAL lever / select / button / textbox
+-- from Util.Search.Entries and the bound host data (Util.Shell.Host). Fling / kill actions get no Madium control. Motion language: "Magnetic Cascade".
+do
+	local okM, errM = pcall(function()
+		local Shell = Util.Shell
+		assert(Shell and Shell.Orig and Shell.Original and Shell.Host and Util.Search, "shell hooks missing")
+		local UIS, RunService, TS, Plrs = game:GetService("UserInputService"), game:GetService("RunService"), game:GetService("TweenService"), game:GetService("Players")
+		local H6 = Color3.fromHex
+		local C = {win = H6("#0B0B0C"), side = H6("#0D0D0E"), card = H6("#111113"), hover = H6("#161618"), line = H6("#1D1D20"), edge = H6("#2C2C30"),
+			sel = H6("#1B1B1E"), text = H6("#F4F4F5"), sub = H6("#73737A"), dim = H6("#8E8E95"), off = H6("#2E2E32"), ink = H6("#0D0D0E")}
+		local MD = {attached = false, open = false, cat = "home", query = "", limit = 40, sideOpen = true, mainW = 700, stack = {}}
+		Shell.Madium = MD
+		local CATS = {
+			{"home", "Home", "Reanimation hub", "home"},
+			{"general", "General", "Core controls and server actions.", "sliders"},
+			{"reanim", "Reanimation", "Reanimation, hitboxes, movement and character options.", "person"},
+			{"moves", "Movesets & Dances", "Pick movesets and dances.", "play"},
+			{"players", "Players", "Everyone in this server.", "users"},
+			{"music", "Music", "Playback, library and sound options.", "music"},
+			{"tp", "Teleport & Servers", "Teleports, server hop, rejoin and auto execute.", "pin"},
+			{"perf", "Performance", "Anti lag, cache, blur and transitions.", "gauge"},
+			{"visual", "Appearance", "Intro, colors, notifications and customization.", "palette"},
+			{"keys", "Keybinds", "Dance keybinds.", "keys"},
+			{"modules", "Modules", "Module loading and reloading.", "box"},
+			{"market", "Marketplace", "Browse and manage downloaded content.", "down"},
+			{"sec", "Security", "Malware scan and cleanup.", "shield"},
+			{"info", "Help & Logs", "Credits, changelogs and logs.", "help"},
+			{"tools", "Tools", "Animation studio, limb blocks and other tool pages.", "grid"},
+			{"ui", "Interface", "Interface choice, sounds and intro.", "gear"},
+		}
+		local RAIL = {{"home", "code"}, {"tools", "grid"}, {"market", "down"}, {"players", "users"}, {"ui", "gear"}}
+		local RAILOF = {tools = "tools", market = "market", players = "players", ui = "ui"}
+		local KEYS = {"main", "reanim", "moves", "tp", "perf", "visual", "music", "modules", "market", "sec", "info", "bugreport", "fling"}
+
+		local function say(t) pcall(Util.UINotify, t) end
+		local function warnf(tag, e) warn("[MadiumUI] " .. tostring(tag) .. ": " .. tostring(e)) end
+		local function click() pcall(Util.FX.Click, "click") end -- the Novoline click (same asset, honours SaveData.MuteUISound)
+		local function motion() local s = Util.FX and Util.FX.Settings return not s or s.Transitions ~= false end
+		local function isPress(i) return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch end
+		local function plain(t)
+			t = tostring(t == nil and "" or t):gsub("<[^<>]*>", ""):gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&amp;", "&"):gsub("%s+", " ")
+			return (t:gsub("^ ", ""):gsub(" $", ""))
+		end
+		local function num(v)
+			local s = string.format("%.2f", tonumber(v) or 0):gsub("%.?0+$", "")
+			return s
+		end
+		local function hostile(n)
+			local s = n:lower()
+			return not s:find("anti", 1, true) and (s:find("fling", 1, true) ~= nil or s:find("%f[%a]kill") ~= nil)
+		end
+
+		-- ---------- Glass Mode: a reversible material pass over Madium's own surfaces, built on FX.Glass* ----------
+		local Glass = {on = SaveData.MadiumGlass == true, items = {}}
+		Glass.white, Glass.ink = Color3.new(1, 1, 1), H6("#0C0E16")
+		-- role = {colour, transparency, FX.GlassSurface tier}
+		Glass.look = {
+			window = {Glass.ink, 0.2, "window"}, clear = {Glass.white, 1}, row = {Glass.white, 1}, line = {Glass.white, 0.85},
+			side = {Glass.white, 0.965, "panel"}, sideFloat = {Glass.ink, 0.05, "panel"}, card = {Glass.white, 0.915, "card"},
+			sel = {Glass.white, 0.86, "card"}, button = {Glass.white, 0.87, "button"}, input = {Glass.white, 0.91, "input"},
+			popup = {Glass.ink, 0.14, "float"},
+		}
+		function Glass.speed()
+			return Glass.on and math.clamp(tonumber(Util.FX.Cfg.UIAnimSpeed) or 1, 0.5, 2) or 1
+		end
+
+		-- ---------- Magnetic Cascade: one shared spring stepper, connected only while something moves ----------
+		local springs, beat = {}, nil
+		local function stepSprings(dt)
+			dt = math.min(dt, 1 / 30) * Glass.speed() / 3
+			local keys = {}
+			for k in springs do keys[#keys + 1] = k end
+			for _, k in keys do
+				local s = springs[k]
+				if s then
+					for _ = 1, 3 do
+						s.v += (s.k * (s.t - s.x) - s.c * s.v) * dt
+						s.x += s.v * dt
+					end
+					if math.abs(s.t - s.x) < 0.001 and math.abs(s.v) < 0.02 then s.x, s.v = s.t, 0 springs[k] = nil end
+					if not pcall(s.f, s.x, s.v) then springs[k] = nil end
+				end
+			end
+			if not next(springs) and beat then beat:Disconnect() beat = nil end
+		end
+		local function spring(key, from, to, k, z, f)
+			if not motion() then springs[key] = nil f(to, 0) return end
+			local s = springs[key]
+			if not s then s = {x = from, v = 0} springs[key] = s end
+			s.t, s.k, s.c, s.f = to, k, 2 * z * math.sqrt(k), f
+			if not beat then beat = RunService.Heartbeat:Connect(stepSprings) end
+		end
+		local function tw(o, t, props)
+			if not motion() then for k, v in props do o[k] = v end return end
+			TS:Create(o, TweenInfo.new(t / Glass.speed(), Enum.EasingStyle.Quint, Enum.EasingDirection.Out), props):Play()
+		end
+
+		-- hides / restores the FX layers instead of rebuilding them, so repeated switching never stacks duplicates
+		function Glass.layers(o, rec, kind)
+			local reg = Util.FX.GlassLayers
+			if not reg then return end
+			if kind then
+				local s = rec.stash
+				if s then
+					rec.stash, reg[o] = nil, s.rec
+					for x, was in s.state do x[was[1]] = was[2] end
+				else
+					pcall(Util.FX.GlassSurface, o, {Kind = kind})
+				end
+			elseif reg[o] then
+				local s = {rec = reg[o], state = {}}
+				for _, x in s.rec.layers do
+					local prop = (x:IsA("UIStroke") or x:IsA("UIGradient")) and "Enabled" or "Visible"
+					s.state[x] = {prop, x[prop]}
+					x[prop] = false
+				end
+				rec.stash, reg[o] = s, nil
+			end
+		end
+		function Glass.paint(o, rec, anim)
+			local on = Glass.on
+			local function put(props, smooth)
+				if smooth then tw(o, 0.36, props) else for k, v in props do o[k] = v end end
+			end
+			if rec.stroke then
+				put({Color = on and Glass.white or rec.c, Transparency = on and 0.58 or rec.t}, anim) Glass.lit(o, rec)
+				return
+			end
+			local look, clear = Glass.look[rec.role], rec.t >= 1
+			local alpha = rec.t
+			if on then alpha = clear and 1 or look[2] end
+			put({BackgroundColor3 = on and look[1] or rec.c, BackgroundTransparency = alpha}, anim and not clear)
+			if on and not clear and look[3] then
+				Glass.layers(o, rec, look[3])
+				if not rec.grad and (o:IsA("Frame") or (o:IsA("TextButton") and o.Text == "")) then
+					rec.grad = Util.Instance("UIGradient", o)
+					rec.grad.Rotation = look[1] == Glass.ink and 90 or 104
+					rec.grad.Transparency = look[1] == Glass.ink and NumberSequence.new(0, 0.12) or Glass.sheen
+				end
+			elseif not on then
+				Glass.layers(o, rec)
+			end
+			if rec.role == "line" and on and not rec.grad then -- separators dissolve at both ends
+				rec.grad = Util.Instance("UIGradient", o)
+				rec.grad.Rotation = (o.Size.X.Scale == 0 and o.Size.X.Offset <= 1) and 90 or 0
+				rec.grad.Transparency = Glass.fade
+			end
+			if rec.grad then rec.grad.Enabled = on end
+		end
+		function Glass.adopt(o, role)
+			if role == "none" then return end
+			local rec
+			if o:IsA("UIStroke") then
+				if o.Color ~= C.line and o.Color ~= C.edge then return end
+				rec = {stroke = true, c = o.Color, t = o.Transparency}
+			else
+				local c, cls = o.BackgroundColor3, o.ClassName
+				if not role then
+					if c == C.line then role = "line"
+					elseif c == C.sel then role = cls == "TextButton" and "button" or "sel"
+					elseif c == C.card then role = cls == "TextBox" and "input" or "card"
+					elseif c == C.side then role = cls == "ScrollingFrame" and "popup" or cls == "TextBox" and "input" or cls == "TextButton" and "clear" or "side"
+					elseif c == C.win then role = "clear"
+					else return end
+				end
+				rec = {role = role, c = c, t = o.BackgroundTransparency}
+			end
+			Glass.items[o] = rec
+			o.Destroying:Once(function() Glass.items[o] = nil end)
+			if Glass.on then pcall(Glass.paint, o, rec) end
+		end
+
+		-- ---------- primitives ----------
+		-- every surface gets its own UICorner so the global rounding hook leaves it alone
+		local function mk(class, parent, props, radius)
+			local role = props and props.Glass
+			if role then props.Glass = nil end
+			local o = Util.Instance(class, parent)
+			if o:IsA("GuiObject") then o.BorderSizePixel = 0 end
+			if class == "TextLabel" then o.BackgroundTransparency = 1 end
+			if class == "TextButton" then o.AutoButtonColor, o.Text = false, "" end
+			for k, v in props or {} do o[k] = v end
+			if class == "Frame" or class == "TextButton" or class == "TextBox" or class == "ImageLabel" or class == "ScrollingFrame" then
+				Util.Instance("UICorner", o).CornerRadius = UDim.new(0, radius or 0)
+			end
+			if class == "Frame" or class == "TextBox" or class == "ScrollingFrame" or class == "UIStroke" then Glass.adopt(o, role) end
+			return o
+		end
+		local function text(parent, str, size, color, props, bold)
+			local t = mk("TextLabel", parent, {Text = str, TextSize = size, TextColor3 = color, Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd})
+			for k, v in props or {} do t[k] = v end
+			return t
+		end
+		local function stroke(o, color) return mk("UIStroke", o, {Color = color or C.line, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}) end
+		local function clear(o)
+			for _, c in o:GetChildren() do
+				if c:IsA("GuiObject") then c:Destroy() end
+			end
+		end
+		local function press(b)
+			local sc, over = mk("UIScale", b), false
+			local function to(v, k, z) spring(sc, sc.Scale, v, k, z, function(x) sc.Scale = x end) end
+			local function rest() return (over and b.BackgroundTransparency < 1 and b.AbsoluteSize.X < 200) and 1.035 or 1 end
+			local function lum(state) if Glass.on then pcall(Util.FX.GlassLum, b, state) end end -- press light + pointer-following glint
+			b.InputBegan:Connect(function(i) if isPress(i) then to(0.93, 900, 1) lum(2) end end)
+			b.InputEnded:Connect(function(i) if isPress(i) then to(rest(), 420, 0.42) lum(i.UserInputType == Enum.UserInputType.Touch and 0 or 1) end end)
+			b.MouseEnter:Connect(function() over = UIS:GetLastInputType() == Enum.UserInputType.MouseMovement to(rest(), 460, 0.55) lum(1) end)
+			b.MouseLeave:Connect(function() over = false to(1, 420, 0.6) lum(0) end)
+		end
+		local function button(parent, str, props, fn, radius)
+			local b = mk("TextButton", parent, {BackgroundColor3 = C.sel, Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = C.text}, radius or 8)
+			b.Text = str
+			local role = props.Glass
+			props.Glass = nil
+			for k, v in props do b[k] = v end
+			Glass.adopt(b, role)
+			press(b)
+			b.Activated:Connect(function() click() Glass.ping(b) if fn then task.spawn(fn) end end)
+			return b
+		end
+		-- icons drawn from frames in a 16x16 box: {x, y, w, h, radius, rotation, hollow}
+		local ICONS = {
+			code = {{4, 6, 6, 2, 1, -45}, {4, 10, 6, 2, 1, 45}, {12, 6, 6, 2, 1, 45}, {12, 10, 6, 2, 1, -45}},
+			grid = {{4, 4, 6, 6, 2}, {4, 12, 6, 6, 2}, {12, 12, 6, 6, 2}, {12, 4, 7, 2, 1}, {12, 4, 2, 7, 1}},
+			down = {{8, 6, 2, 10, 1}, {6, 9, 6, 2, 1, 45}, {10, 9, 6, 2, 1, -45}, {8, 15, 12, 2, 1}},
+			users = {{6, 5, 5, 5, 9}, {6, 12, 10, 5, 3}, {13, 6, 3, 3, 9}, {14, 12, 3, 4, 2}},
+			gear = {{8, 8, 8, 8, 9, 0, true}, {8, 2, 2, 3, 1}, {8, 14, 2, 3, 1}, {2, 8, 3, 2, 1}, {14, 8, 3, 2, 1}, {4, 4, 3, 2, 1, 45}, {12, 12, 3, 2, 1, 45}, {12, 4, 3, 2, 1, -45}, {4, 12, 3, 2, 1, -45}},
+			sliders = {{8, 5, 14, 2, 1}, {8, 11, 14, 2, 1}, {11, 5, 4, 6, 2}, {5, 11, 4, 6, 2}},
+			person = {{8, 3, 4, 4, 9}, {8, 9, 2, 6, 1}, {5, 8, 5, 2, 1, -30}, {11, 8, 5, 2, 1, 30}, {6, 13, 2, 5, 1, 30}, {10, 13, 2, 5, 1, -30}},
+			play = {{8, 8, 13, 13, 9, 0, true}, {8, 8, 5, 5, 9}},
+			music = {{10, 7, 2, 11, 1}, {7, 13, 6, 4, 9}, {12, 3, 5, 2, 1, 25}},
+			pin = {{8, 6, 8, 8, 9, 0, true}, {8, 13, 2, 5, 1}},
+			gauge = {{8, 8, 13, 13, 9, 0, true}, {10, 6, 6, 2, 1, -45}},
+			palette = {{8, 8, 13, 13, 9, 0, true}, {5, 7, 2, 2, 9}, {8, 5, 2, 2, 9}, {11, 7, 2, 2, 9}},
+			keys = {{8, 8, 14, 10, 2, 0, true}, {5, 6, 2, 2, 1}, {8, 6, 2, 2, 1}, {11, 6, 2, 2, 1}, {8, 10, 7, 2, 1}},
+			box = {{8, 8, 12, 12, 2, 0, true}, {8, 6, 12, 2, 0}},
+			shield = {{8, 7, 11, 10, 3, 0, true}, {8, 13, 4, 4, 1, 45}},
+			help = {{8, 8, 13, 13, 9, 0, true}, {8, 11, 2, 2, 9}, {8, 6, 2, 4, 1}},
+			home = {{8, 10, 10, 8, 2, 0, true}, {5, 5, 8, 2, 1, -40}, {11, 5, 8, 2, 1, 40}},
+			chevR = {{8, 6, 6, 2, 1, 45}, {8, 10, 6, 2, 1, -45}},
+			chevD = {{6, 8, 6, 2, 1, 45}, {10, 8, 6, 2, 1, -45}},
+			search = {{7, 7, 9, 9, 9, 0, true}, {12, 12, 5, 2, 1, 45}},
+			menu = {{8, 4, 13, 2, 1}, {8, 8, 13, 2, 1}, {8, 12, 13, 2, 1}},
+			min = {{8, 8, 11, 1, 0}},
+			max = {{8, 8, 10, 10, 1, 0, true}},
+			x = {{8, 8, 14, 1, 0, 45}, {8, 8, 14, 1, 0, -45}},
+		}
+		local function icon(parent, name, color)
+			local box = mk("Frame", parent, {BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(16, 16)})
+			local parts = {}
+			for _, s in ICONS[name] do
+				local f = mk("Frame", box, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(s[1], s[2]), Size = UDim2.fromOffset(s[3], s[4]), Rotation = s[6] or 0, BackgroundColor3 = color, BackgroundTransparency = s[7] and 1 or 0}, s[5])
+				if s[7] then
+					local st = stroke(f, color)
+					st.Thickness = 1.5
+					parts[#parts + 1] = {st, "Color"}
+				else
+					parts[#parts + 1] = {f, "BackgroundColor3"}
+				end
+			end
+			return box, function(c) for _, p in parts do p[1][p[2]] = c end end
+		end
+
+		-- ---------- state ----------
+		local layer, canvas, window, winScale, launcher, rail, side, sideList, pill, railMark, main, list, host, hostHolder, hostScale, titleLbl, subLbl, backBtn, scrim, search, probe
+		local built, drag, token, hostToken, searchToken = false, nil, 0, 0, 0
+		local navs, railBtns, tickers, subs, conns, buildConns, pages = {}, {}, {}, {}, {}, {}, {}
+		local view = {n = 0, count = 0, rows = 0, group = nil, narrow = false}
+		local M = {w = 900, h = 560, railW = 48, sideW = 212, docked = true, scale = 1, vp = Vector2.new(1280, 720), ox = 0, oy = 0, maxed = false}
+		local render, showHost
+
+		-- Home dashboard, tab strip and grouped sidebar share this table
+		local Dash = {
+			tabs = {"home"}, recent = {}, folded = {}, heads = {}, names = setmetatable({}, {__mode = "k"}), top = 103,
+			groups = {
+				{"Control", {"general", "reanim", "moves", "players", "music"}},
+				{"System", {"tp", "perf", "visual", "keys", "modules"}},
+				{"More", {"market", "sec", "info", "tools", "ui"}},
+			},
+		}
+		function Dash.info(id)
+			for _, c in CATS do if c[1] == id then return c end end
+			return CATS[1]
+		end
+		function Dash.remember(name, cat, find)
+			for i = #Dash.recent, 1, -1 do
+				if Dash.recent[i].name == name and Dash.recent[i].cat == cat then table.remove(Dash.recent, i) end
+			end
+			table.insert(Dash.recent, 1, {name = name, cat = cat, find = find, at = os.clock()})
+			Dash.recent[7] = nil
+		end
+		function Dash.ago(at)
+			local s = math.floor(os.clock() - at)
+			if s < 60 then return "now" end
+			if s < 3600 then return math.floor(s / 60) .. "m ago" end
+			return math.floor(s / 3600) .. "h ago"
+		end
+
+		-- ---------- rows and cards ----------
+		local function section(title)
+			view.group = nil
+			view.n += 1
+			local head = text(list, string.upper(title), 11, C.sub, {Size = UDim2.new(1, 0, 0, 28), LayoutOrder = view.n, TextYAlignment = Enum.TextYAlignment.Center}, true)
+			if view.cascade and motion() then head.TextTransparency = 1 Glass.anim(head, 0.4, {TextTransparency = 0}, nil, nil, math.min(view.n, 14) * 0.025) end
+		end
+		local function note(str)
+			view.group = nil
+			view.n += 1
+			local f = mk("Frame", list, {Size = UDim2.new(1, 0, 0, 56), LayoutOrder = view.n, BackgroundColor3 = C.card}, 12)
+			stroke(f)
+			local box = icon(f, "help", C.sub)
+			box.Position = UDim2.new(0, 24, 0.5, 0)
+			text(f, str, 13, C.sub, {Position = UDim2.fromOffset(44, 0), Size = UDim2.new(1, -92, 1, 0), TextWrapped = true})
+			if str:find("oading") then Glass.dots(f) end
+		end
+		local function group()
+			if not view.group then
+				view.n += 1
+				local g = mk("Frame", list, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = C.card, LayoutOrder = view.n}, 12)
+				stroke(g)
+				mk("UIListLayout", g, {SortOrder = Enum.SortOrder.LayoutOrder})
+				view.group, view.rows = g, 0
+			end
+			return view.group
+		end
+		local function flash(body)
+			if Glass.on then
+				body.BackgroundTransparency = 0.86
+				tw(body, 0.5, {BackgroundTransparency = 1})
+			else
+				body.BackgroundColor3 = C.sel
+				tw(body, 0.4, {BackgroundColor3 = C.card})
+			end
+			local used = Dash.names[body]
+			if used and (MD.query ~= "" or MD.cat ~= "players") then Dash.remember(used, MD.cat, MD.query ~= "") end
+		end
+		local function row(name, desc, cw, extra)
+			local g = group()
+			view.rows += 1
+			view.count += 1
+			if desc == "" then desc = nil end
+			local long = desc ~= nil and #desc > 48
+			local h = long and 78 or desc and 64 or 52
+			cw = cw or 52
+			local holder = mk("Frame", g, {Size = UDim2.new(1, 0, 0, h + (extra or 0)), BackgroundTransparency = 1, LayoutOrder = view.rows})
+			local body = mk("Frame", holder, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.card, Glass = "row"}, 12)
+			Dash.names[body] = name
+			if view.rows > 1 then mk("Frame", holder, {Position = UDim2.fromOffset(16, 0), Size = UDim2.new(1, -32, 0, 1), BackgroundColor3 = C.line, ZIndex = 2}) end
+			local nl = text(body, name, 14, C.text, {Position = UDim2.fromOffset(16, desc and 13 or 17), Size = UDim2.new(1, -(cw + 44), 0, 18)}, true)
+			local dl
+			if desc then
+				dl = text(body, desc, 12, C.sub, {Position = UDim2.fromOffset(16, 35), Size = UDim2.new(1, -(cw + 44), 0, long and 32 or 16), TextWrapped = long, TextYAlignment = Enum.TextYAlignment.Top})
+			end
+			local lv = 0
+			local function lift(v)
+				spring(holder, lv, v, 500, 0.7, function(x)
+					lv = x
+					body.Position = UDim2.fromOffset(0, -2 * x)
+					if Glass.on then
+						body.BackgroundTransparency = 1 - 0.07 * math.clamp(x, 0, 1)
+					else
+						body.BackgroundColor3 = C.card:Lerp(C.hover, math.clamp(x, 0, 1))
+					end
+				end)
+			end
+			body.MouseEnter:Connect(function() if UIS:GetLastInputType() == Enum.UserInputType.MouseMovement then lift(1) end end)
+			body.MouseLeave:Connect(function() if lv ~= 0 or springs[holder] then lift(0) end end)
+			Glass.light(body, 12)
+			if view.cascade and view.count <= 14 and motion() then -- cascade entrance
+				local veil = mk("Frame", holder, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.card, ZIndex = 8, Glass = "none"}, 12)
+				if Glass.on then veil.BackgroundColor3, veil.BackgroundTransparency = Glass.ink, 0.25 end
+				local rise = Glass.on and 24 or 16
+				body.Position = UDim2.fromOffset(0, rise)
+				task.delay(view.count * 0.028, function()
+					if not holder.Parent then return end
+					spring(body, rise, 0, 320, 0.6, function(y) body.Position = UDim2.fromOffset(0, y) end)
+					tw(veil, 0.22, {BackgroundTransparency = 1})
+					task.delay(0.24, veil.Destroy, veil)
+					if Glass.on then Glass.ping(body, true) end
+				end)
+			end
+			return holder, body, nl, h, dl
+		end
+		local function buttonRow(name, desc, label, fn, confirm)
+			local _, body, nl, _, dl = row(name, desc, 86)
+			local armed, b = 0, nil
+			b = button(body, label, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, 0), Size = UDim2.fromOffset(84, 32)}, function()
+				if confirm and os.clock() - armed > 3 then
+					armed = os.clock()
+					b.Text = "Confirm?"
+					task.delay(3, function() if b.Parent then b.Text = label end end)
+					return
+				end
+				armed, b.Text = 0, label
+				flash(body)
+				fn()
+			end)
+			stroke(b, C.edge)
+			return nl, dl, b
+		end
+		local function toggle(body, get, set, signal)
+			local hit = mk("TextButton", body, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(52, 42), BackgroundTransparency = 1})
+			local track = mk("Frame", hit, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(36, 20), BackgroundColor3 = C.off}, 999)
+			local knob = mk("Frame", track, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 10, 0.5, 0), Size = UDim2.fromOffset(14, 14), BackgroundColor3 = C.dim}, 999)
+			local x, glass, was = 10, nil, nil
+			if Glass.on then
+				local ok, v = pcall(get)
+				local made, fn = pcall(Util.FX.GlassSwitch, hit, track, knob, ok and v == true)
+				if made then glass = fn end
+			end
+			local function paint(instant)
+				local ok, v = pcall(get)
+				local on = ok and v == true
+				local goal = on and 26 or 10
+				if not instant and on ~= was then Glass.halo(hit, on) end
+				was = on
+				knob.BackgroundColor3 = on and C.ink or C.dim
+				if instant then
+					x, track.BackgroundColor3, knob.Position = goal, on and C.text or C.off, UDim2.new(0, goal, 0.5, 0)
+					if Glass.on then track.BackgroundTransparency = on and 0.1 or 0.35 end
+					if glass then glass(on and 1 or 0) end
+					return
+				end
+				tw(track, 0.2, {BackgroundColor3 = on and C.text or C.off, BackgroundTransparency = Glass.on and (on and 0.1 or 0.35) or 0})
+				spring(knob, x, goal, 480, 0.5, function(p, vel)
+					x = p
+					knob.Position = UDim2.new(0, p, 0.5, 0)
+					local s = math.min(math.abs(vel) / 36, 7)
+					knob.Size = UDim2.fromOffset(14 + s, 14 - s * 0.3)
+					if glass then glass(math.clamp((p - 10) / 16, 0, 1)) end
+				end)
+			end
+			paint(true)
+			press(hit)
+			hit.Activated:Connect(function()
+				click()
+				flash(body)
+				task.spawn(function()
+					local ok, v = pcall(get)
+					local ok2, e = pcall(set, not (ok and v == true))
+					if not ok2 then warnf("toggle", e) end
+					if hit.Parent then paint() end
+				end)
+			end)
+			if signal then Util.LinkDestroyI2C(hit, signal:Connect(function() paint() end)) end
+		end
+		local function slider(name, desc, get, set, lo, hi, step, signal, fmt)
+			local narrow = view.narrow
+			local _, body, _, h = row(name, desc, narrow and 8 or 214, narrow and 40 or 0)
+			local hit = mk("TextButton", body, {BackgroundTransparency = 1, AnchorPoint = Vector2.new(narrow and 0 or 1, 0.5),
+				Position = narrow and UDim2.fromOffset(9, h + 14) or UDim2.new(1, -86, 0, h / 2), Size = narrow and UDim2.new(1, -96, 0, 36) or UDim2.fromOffset(140, 36)})
+			local track = mk("Frame", hit, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 7, 0.5, 0), Size = UDim2.new(1, -14, 0, 4), BackgroundColor3 = C.off}, 999)
+			hit.ZIndex = 3
+			local fill = mk("Frame", track, {Size = UDim2.fromScale(0, 1), BackgroundColor3 = C.text}, 999)
+			local knob = mk("Frame", track, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(14, 14), BackgroundColor3 = C.text}, 999)
+			local val = mk("TextBox", body, {BackgroundTransparency = 1, Text = "", TextSize = 13, TextColor3 = C.sub, Font = Enum.Font.Gotham, ClearTextOnFocus = false, TextEditable = fmt == nil, AnchorPoint = Vector2.new(1, 0.5), Position = narrow and UDim2.new(1, -16, 0, h + 14) or UDim2.new(1, -16, 0, h / 2), Size = UDim2.fromOffset(64, 20), TextXAlignment = Enum.TextXAlignment.Right})
+			local held, cur = false, 0
+			local bead
+			if Glass.on then
+				local made, fn = pcall(Util.FX.GlassKnob, knob)
+				if made and type(fn) == "function" then bead = fn end
+			end
+			local function draw(a)
+				knob.Position, fill.Size = UDim2.fromScale(a, 0.5), UDim2.fromScale(math.clamp(a, 0, 1), 1)
+			end
+			local function paint(instant)
+				local ok, v = pcall(get)
+				v = ok and tonumber(v) or lo
+				if not val:IsFocused() then val.Text = fmt and fmt(v) or num(v) end
+				local a = math.clamp((v - lo) / math.max(hi - lo, 1e-6), 0, 1)
+				if instant or held then
+					springs[knob], cur = nil, a
+					draw(a)
+				else
+					spring(knob, cur, a, 420, 0.6, function(p) cur = p draw(p) end)
+				end
+			end
+			paint(true)
+			val.FocusLost:Connect(function()
+				local n = not fmt and tonumber(val.Text)
+				if n then pcall(set, n) flash(body) end
+				paint()
+			end)
+			hit.InputBegan:Connect(function(i)
+				if not isPress(i) then return end
+				click()
+				flash(body)
+				held, list.ScrollingEnabled = true, false
+				tw(knob, 0.12, {Size = UDim2.fromOffset(18, 18)})
+				Glass.grip(knob, true)
+				if bead then bead(2) end
+				local function move(pos)
+					local v = lo + math.clamp((pos.X - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1) * (hi - lo)
+					if step and step > 0 then v = lo + math.floor((v - lo) / step + 0.5) * step else v = math.floor(v * 100 + 0.5) / 100 end
+					pcall(set, math.clamp(v, lo, hi))
+					paint(true)
+					Glass.bubble(track, cur, val.Text)
+				end
+				drag = {input = i, move = move, stop = function()
+					held, list.ScrollingEnabled = false, true
+					tw(knob, 0.2, {Size = UDim2.fromOffset(14, 14)})
+					Glass.grip(knob, false)
+					Glass.bubble(track, cur)
+					if bead then bead(0) end
+				end}
+				move(i.Position)
+			end)
+			if signal then Util.LinkDestroyI2C(hit, signal:Connect(function() paint() end)) end
+			return function() if not held then paint() end end
+		end
+		local function dropdown(name, desc, options, get, set, signal)
+			local narrow = view.narrow
+			local holder, body, _, h = row(name, desc, narrow and 8 or 164, narrow and 42 or 0)
+			local top = h + (narrow and 42 or 0)
+			local head, box, open, cur, cap, chev
+			cur, open = 0, false
+			local function paint()
+				local ok, i = pcall(get)
+				cap.Text = plain(ok and options[i] or "-")
+			end
+			local function apply(x)
+				x = math.max(x, 0)
+				cur = x
+				box.Size, box.Visible = UDim2.new(1, -24, 0, x), x > 1
+				holder.Size = UDim2.new(1, 0, 0, top + x + math.min(x, 10))
+			end
+			local function setOpen(v)
+				open = v
+				Glass.anim(chev, 0.38, {Rotation = v and 180 or 0}, Enum.EasingStyle.Back)
+				if v then
+					clear(box)
+					local ok, sel = pcall(get)
+					for i, o in options do
+						local item = button(box, plain(tostring(o)), {Size = UDim2.new(1, 0, 0, 32), LayoutOrder = i, BackgroundColor3 = (ok and sel == i) and C.sel or C.side}, function()
+							setOpen(false)
+							flash(body)
+							local ok2, e = pcall(set, i)
+							if not ok2 then warnf(name, e) end
+							paint()
+						end, 6)
+						item.TextTransparency = 1
+						Glass.anim(item, 0.25, {TextTransparency = 0}, nil, nil, math.min(i, 8) * 0.03)
+					end
+				end
+				spring(box, cur, v and math.min(#options * 32, 192) or 0, 360, v and 0.55 or 0.95, apply)
+			end
+			head = button(body, "", {AnchorPoint = Vector2.new(narrow and 0 or 1, 0.5), Position = narrow and UDim2.fromOffset(16, h + 14) or UDim2.new(1, -16, 0, h / 2),
+				Size = narrow and UDim2.new(1, -32, 0, 32) or UDim2.fromOffset(160, 32), TextTruncate = Enum.TextTruncate.AtEnd}, function() setOpen(not open) end)
+			stroke(head, C.edge)
+			cap = text(head, "", 13, C.text, {Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -38, 1, 0), Font = Enum.Font.GothamMedium})
+			chev = icon(head, "chevD", C.dim)
+			chev.Position = UDim2.new(1, -16, 0.5, 0)
+			box = mk("ScrollingFrame", body, {Position = UDim2.fromOffset(12, top), Size = UDim2.new(1, -24, 0, 0), BackgroundColor3 = C.side, Visible = false, ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y}, 8)
+			stroke(box, C.edge)
+			mk("UIListLayout", box, {SortOrder = Enum.SortOrder.LayoutOrder})
+			paint()
+			if signal then Util.LinkDestroyI2C(head, signal:Connect(paint)) end
+		end
+		local function input(name, desc, value, submit, placeholder)
+			local narrow = view.narrow
+			local _, body, _, h = row(name, desc, narrow and 8 or 164, narrow and 42 or 0)
+			local tb = mk("TextBox", body, {AnchorPoint = Vector2.new(narrow and 0 or 1, 0.5), Position = narrow and UDim2.fromOffset(16, h + 14) or UDim2.new(1, -16, 0, h / 2),
+				Size = narrow and UDim2.new(1, -32, 0, 32) or UDim2.fromOffset(160, 32), BackgroundColor3 = C.side, Text = value, PlaceholderText = placeholder or "", PlaceholderColor3 = C.sub,
+				TextColor3 = C.text, Font = Enum.Font.Gotham, TextSize = 13, ClearTextOnFocus = false, ClipsDescendants = true}, 8)
+			local st = stroke(tb, C.edge)
+			tb.Focused:Connect(function() click() Glass.focus(tb, st, true, C.edge) end)
+			tb.FocusLost:Connect(function()
+				Glass.focus(tb, st, false, C.edge)
+				task.spawn(submit, tb.Text)
+			end)
+			return tb
+		end
+		local function grid(items, cols)
+			view.group = nil
+			view.n += 1
+			local f = mk("Frame", list, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = view.n})
+			mk("UIGridLayout", f, {CellSize = UDim2.new(1 / cols, -math.ceil(8 * (cols - 1) / cols), 0, 38), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder})
+			for i, it in items do
+				local b = button(f, it[1], {LayoutOrder = i, BackgroundColor3 = it[3] and C.text or C.card, TextColor3 = it[3] and C.ink or C.text, TextTruncate = Enum.TextTruncate.AtEnd}, it[2], 10)
+				if view.cascade and i <= 12 then Glass.pop(b, i) end
+				stroke(b)
+			end
+		end
+		local function more(total)
+			if total <= MD.limit then return end
+			view.group = nil
+			view.n += 1
+			stroke(button(list, "Show more", {Size = UDim2.new(1, 0, 0, 38), LayoutOrder = view.n, BackgroundColor3 = C.card}, function() MD.limit += 40 render() end, 10))
+		end
+
+		-- ---------- the original control registry ----------
+		local canFire = type(firesignal) == "function" or type(getconnections) == "function"
+		local function fire(sig, ...)
+			local a, ok = table.pack(...), false
+			if type(firesignal) == "function" then ok = pcall(firesignal, sig, table.unpack(a, 1, a.n)) end
+			if not ok and type(getconnections) == "function" then
+				local got, cs = pcall(getconnections, sig)
+				if got and type(cs) == "table" then
+					for _, c in cs do
+						if pcall(function() c:Fire(table.unpack(a, 1, a.n)) end) then ok = true end
+					end
+				end
+			end
+			return ok
+		end
+		local function pageOf(key)
+			if key == "main" then return Util.MainPageRef end
+			local FC = Util.FC
+			return FC and FC.Page and FC.Page(key) or nil
+		end
+		local function rowOf(obj, page)
+			local o = obj
+			while o and o.Parent and o.Parent ~= page do o = o.Parent end
+			if o and o.Parent == page then return o end
+		end
+		local function live(e) return e.Obj and e.Obj.Parent and e.Obj:IsDescendantOf(WindowContent) end
+		local function kindOf(e)
+			local ok, name = pcall(e.GetName)
+			if not ok or type(name) ~= "string" then return end
+			name = plain(name)
+			local low = name:lower()
+			if name == "" or name:sub(1, 1) == "<" or low:find("hurry back", 1, true) or low:find("back to cool scene", 1, true) or low:find("feature center", 1, true) or low:find("^tutorial") or hostile(name) then return end
+			if e.Kind == "switch" and e.Lever then return "switch", name end
+			if e.Kind == "dropdown" and e.Select and type(e.Options) == "table" then return "dropdown", name end
+			if e.Kind == "input" and e.Sub == "slider" and e.Select then return "slider", name end
+			if e.Kind == "button" and e.Button then
+				if name:sub(-1) == ">" then return "open", (name:gsub("%s*>$", "")) end
+				return "button", name
+			end
+			if e.Kind == "input" and e.Sub == "textbox" and e.Box then return "textbox", name end
+		end
+		local function scan(key)
+			local page, out = pageOf(key), {}
+			if not page then return out end
+			for idx, e in Util.Search.Entries do
+				if e.Kind ~= "item" and e.Obj and e.Obj.Parent then
+					local r = rowOf(e.Obj, page)
+					if r and r.Visible then
+						local kind, name = kindOf(e)
+						if kind then out[#out + 1] = {e = e, kind = kind, name = name, key = key, page = page, row = r, idx = idx} end
+					end
+				end
+			end
+			table.sort(out, function(a, b)
+				if a.row.LayoutOrder ~= b.row.LayoutOrder then return a.row.LayoutOrder < b.row.LayoutOrder end
+				return a.idx < b.idx
+			end)
+			return out
+		end
+		-- the explanation text placed right under a control on the original page becomes its description
+		local function descOf(it)
+			if not (it.page and it.row) then return end
+			local best
+			for _, k in it.page:GetChildren() do
+				if k:IsA("GuiObject") and k.Visible and k.LayoutOrder > it.row.LayoutOrder and (not best or k.LayoutOrder < best.LayoutOrder) then best = k end
+			end
+			if not best or best:FindFirstChildWhichIsA("GuiButton", true) or best:FindFirstChildWhichIsA("TextBox", true) then return end
+			local t = best:IsA("TextLabel") and best or best:FindFirstChildWhichIsA("TextLabel", true)
+			if t and #plain(t.Text) > 24 then return t end
+		end
+		local function entryRow(it, crumb)
+			local e, name, kind = it.e, it.name, it.kind
+			local src = not crumb and descOf(it) or nil
+			local desc = crumb or (src and plain(src.Text)) or nil
+			if kind == "switch" then
+				local _, body = row(name, desc, 52)
+				toggle(body, function() return e.Lever.Value end, function(v) e.Lever.Value = v end, e.Lever.Changed)
+			elseif kind == "slider" then
+				slider(name, desc, function() return e.Select.Value end, function(v) e.Select.Value = v end, e.Min or 1, e.Max or 10, e.Step, e.Select.Changed)
+			elseif kind == "dropdown" then
+				dropdown(name, desc, e.Options, function() return e.Select.Value end, function(i) e.Select.Value = i end, e.Select.Changed)
+			elseif kind == "textbox" then
+				if canFire then
+					input(name, desc, e.Box.Text, function(t)
+						e.Box.Text = t
+						if not fire(e.Box.FocusLost, true) then say("Your executor can't submit this field.") end
+					end)
+				else
+					buttonRow(name, desc, "Open", function() showHost(name, it.key) end)
+				end
+			else
+				local opens = kind == "open"
+				local nl = buttonRow(name, desc, (opens or not canFire) and "Open" or "Run", function()
+					if not canFire then showHost(name, it.key)
+					elseif opens then showHost(name, it.key, function() fire(e.Button.Activated) end)
+					elseif not fire(e.Button.Activated) then say("Your executor can't press this button.") end
+				end)
+				if e.Obj:IsA("TextLabel") or e.Obj:IsA("TextButton") then -- captions such as Start / Stop follow the original
+					Util.LinkDestroyI2C(nl, e.Obj:GetPropertyChangedSignal("Text"):Connect(function() nl.Text = (plain(e.Obj.Text):gsub("%s*>$", "")) end))
+				end
+			end
+		end
+		-- ---------- native mirror: original pages are read and drawn with Madium's own controls ----------
+		local Mirror = {}
+		function Mirror.skip(name)
+			local low = name:lower()
+			return name == "" or name == "<" or low == "back" or low:find("^< back") ~= nil or low:find("hurry back", 1, true) ~= nil
+				or low:find("back to cool scene", 1, true) ~= nil or low:find("feature center", 1, true) ~= nil or low:find("^tutorial") ~= nil or hostile(name)
+		end
+		function Mirror.kids(root)
+			local out, at = {}, {}
+			for i, c in root:GetChildren() do
+				if c:IsA("GuiObject") and c.Visible then
+					out[#out + 1] = c
+					at[c] = i
+				end
+			end
+			table.sort(out, function(x, y)
+				if x.LayoutOrder ~= y.LayoutOrder then return x.LayoutOrder < y.LayoutOrder end
+				return at[x] < at[y]
+			end)
+			return out
+		end
+		function Mirror.follow(own, source, apply)
+			Util.LinkDestroyI2C(own, source:GetPropertyChangedSignal("Text"):Connect(apply))
+		end
+		function Mirror.header(label)
+			local head = label.Text:match("^%s*<b>(.-)</b>%s*$")
+			return head and plain(head)
+		end
+		function Mirror.paragraph(label)
+			view.group = nil
+			view.n += 1
+			view.count += 1
+			local t = mk("TextLabel", list, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = view.n, RichText = true, TextWrapped = true,
+				Text = label.Text, TextSize = 13, TextColor3 = C.dim, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left})
+			Mirror.follow(t, label, function() t.Text = label.Text end)
+		end
+		function Mirror.texts(node)
+			local out = {}
+			local function add(o)
+				if o:IsA("TextLabel") or o:IsA("TextButton") then
+					local s = plain(o.Text)
+					if s ~= "" then out[#out + 1] = s end
+				end
+			end
+			add(node)
+			for _, c in node:GetDescendants() do
+				if c:IsA("TextLabel") and c.Visible then add(c) end
+			end
+			return out
+		end
+		function Mirror.textbox(d, title)
+			local box = d.box
+			if not title or title == "" then title = plain(box.PlaceholderText) end
+			if title == "" then title = "Text" end
+			if Mirror.skip(title) then return end
+			local tb = input(title, nil, box.Text, function(t)
+				box.Text = t
+				if not fire(box.FocusLost, true) then say("Your executor can't submit this field.") end
+			end, plain(box.PlaceholderText))
+			Mirror.follow(tb, box, function() if not tb:IsFocused() then tb.Text = box.Text end end)
+		end
+
+		-- colour control: chip that unfolds into hue / tone / light bars, swatches and a hex field
+		function Mirror.color(d)
+			local value = d.value
+			local name = plain(d.label.Text)
+			local holder, body, _, h = row(name ~= "" and name or "Colour", nil, 116)
+			local hue, sat, bri = 0, 0, 1
+			local open, cur, held = false, 0, false
+			local bars, draw, commit, setOpen = {}, nil, nil, nil
+			local chip = button(body, "", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, h / 2 - 15), Size = UDim2.fromOffset(108, 30), BackgroundColor3 = C.side},
+				function() setOpen(not open) end, 999)
+			stroke(chip, C.edge)
+			local dot = mk("Frame", chip, {Position = UDim2.fromOffset(6, 6), Size = UDim2.fromOffset(18, 18)}, 999)
+			local code = text(chip, "", 12, C.text, {Position = UDim2.fromOffset(31, 0), Size = UDim2.new(1, -36, 1, 0), Font = Enum.Font.Code})
+			local panel = mk("Frame", body, {Position = UDim2.fromOffset(16, h), Size = UDim2.new(1, -32, 0, 0), BackgroundTransparency = 1, ClipsDescendants = true, Visible = false})
+			local function bar(order, title, get, set)
+				local y = (order - 1) * 30
+				text(panel, title, 11, C.sub, {Position = UDim2.fromOffset(0, y), Size = UDim2.fromOffset(40, 26)})
+				local hit = mk("TextButton", panel, {BackgroundTransparency = 1, Position = UDim2.fromOffset(44, y), Size = UDim2.new(1, -44, 0, 26)})
+				local track = mk("Frame", hit, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 9, 0.5, 0), Size = UDim2.new(1, -18, 0, 10), BackgroundColor3 = Color3.new(1, 1, 1)}, 999)
+				local grad = mk("UIGradient", track)
+				local knob = mk("Frame", track, {AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(14, 14), BackgroundTransparency = 1}, 999)
+				stroke(knob, Color3.new(1, 1, 1)).Thickness = 2.5
+				hit.InputBegan:Connect(function(i)
+					if not isPress(i) then return end
+					click()
+					held, list.ScrollingEnabled = true, false
+					Glass.anim(knob, 0.25, {Size = UDim2.fromOffset(19, 19)}, Enum.EasingStyle.Back)
+					local function move(pos)
+						set(math.clamp((pos.X - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1))
+						commit()
+					end
+					drag = {input = i, move = move, stop = function()
+						held, list.ScrollingEnabled = false, true
+						Glass.anim(knob, 0.2, {Size = UDim2.fromOffset(14, 14)})
+						flash(body)
+					end}
+					move(i.Position)
+				end)
+				bars[order] = {knob = knob, grad = grad, get = get}
+			end
+			bar(1, "Hue", function() return hue end, function(v) hue = v end)
+			bar(2, "Tone", function() return sat end, function(v) sat = v end)
+			bar(3, "Light", function() return bri end, function(v) bri = v end)
+			local swatches = mk("Frame", panel, {Position = UDim2.fromOffset(0, 94), Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1})
+			mk("UIListLayout", swatches, {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder})
+			for i, hex in {"#FF3B30", "#FF9500", "#FFD60A", "#34C759", "#00C7BE", "#32ADE6", "#0A84FF", "#BF5AF2", "#FF2D92", "#FFFFFF"} do
+				button(swatches, "", {Size = UDim2.fromOffset(20, 20), LayoutOrder = i, BackgroundColor3 = Color3.fromHex(hex)}, function()
+					hue, sat, bri = Color3.fromHex(hex):ToHSV()
+					commit()
+					flash(body)
+				end, 999)
+			end
+			local field = mk("TextBox", panel, {Position = UDim2.fromOffset(0, 124), Size = UDim2.fromOffset(110, 28), BackgroundColor3 = C.side, Text = "", PlaceholderText = "#RRGGBB",
+				PlaceholderColor3 = C.sub, TextColor3 = C.text, Font = Enum.Font.Code, TextSize = 12, ClearTextOnFocus = false}, 8)
+			stroke(field, C.edge)
+			if d.theme then
+				stroke(button(panel, "Use theme", {Position = UDim2.fromOffset(118, 124), Size = UDim2.fromOffset(92, 28)}, function()
+					value.Value = ""
+					draw()
+					flash(body)
+				end), C.edge)
+			end
+			draw = function()
+				local theme = value.Value == ""
+				dot.BackgroundColor3 = theme and (Util.Color and Util.Color.Cur or C.dim) or Color3.fromHSV(hue, sat, bri)
+				code.Text = theme and "theme" or value.Value
+				local keys = {}
+				for i = 0, 6 do keys[i + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6, 1, 1)) end
+				bars[1].grad.Color = ColorSequence.new(keys)
+				bars[2].grad.Color = ColorSequence.new(Color3.fromHSV(hue, 0, bri), Color3.fromHSV(hue, 1, bri))
+				bars[3].grad.Color = ColorSequence.new(Color3.new(0, 0, 0), Color3.fromHSV(hue, sat, 1))
+				for _, entry in bars do entry.knob.Position = UDim2.fromScale(entry.get(), 0.5) end
+				if not field:IsFocused() then field.Text = theme and "" or value.Value end
+			end
+			local function read()
+				if value.Value ~= "" then
+					local ok, c = pcall(Color3.fromHex, value.Value)
+					if ok then hue, sat, bri = c:ToHSV() end
+				end
+				draw()
+			end
+			commit = function()
+				value.Value = "#" .. Color3.fromHSV(hue, sat, bri):ToHex():upper()
+				draw()
+			end
+			setOpen = function(v)
+				open = v
+				if v then panel.Visible = true read() end
+				spring(panel, cur, v and 1 or 0, 360, v and 0.65 or 0.95, function(x)
+					cur = x
+					local height = 160 * math.max(x, 0)
+					panel.Size = UDim2.new(1, -32, 0, height)
+					panel.Visible = height > 2
+					holder.Size = UDim2.new(1, 0, 0, h + height)
+				end)
+			end
+			field.FocusLost:Connect(function()
+				local ok, c = pcall(Color3.fromHex, field.Text)
+				if ok and field.Text ~= "" then
+					hue, sat, bri = c:ToHSV()
+					commit()
+					flash(body)
+				else
+					draw()
+				end
+			end)
+			Util.LinkDestroyI2C(chip, value.Changed:Connect(function() if not held then read() end end))
+			read()
+		end
+
+		-- switch / slider / dropdown / button; returns how many following rows it used as its description
+		function Mirror.control(d, nodes, i)
+			local label = d.label
+			local name = plain(label.Text)
+			local src
+			local nxt = nodes[i + 1] and Util.Widgets[nodes[i + 1]]
+			if nxt and nxt.kind == "text" and not Mirror.header(nxt.label) then
+				local s = plain(nxt.label.Text)
+				if #s > 24 and #s <= 110 then src = nxt.label end
+			end
+			local used = src and 1 or 0
+			local desc = src and plain(src.Text) or nil
+			if Mirror.skip(name) or (view.skip and view.skip[(name:gsub("%s*>$", ""))]) then return used end
+			local dl
+			if d.kind == "switch" then
+				local _, body, nl, _, sub = row(name, desc, 52)
+				dl = sub
+				toggle(body, function() return d.lever.Value end, function(v) d.lever.Value = v end, d.lever.Changed)
+				Mirror.follow(nl, label, function() nl.Text = plain(label.Text) end)
+			elseif d.kind == "slider" then
+				slider(name, desc, function() return d.select.Value end, function(v) d.select.Value = v end, d.min, d.max, d.step, d.select.Changed)
+			elseif d.kind == "dropdown" then
+				dropdown(name, desc, d.options, function() return d.select.Value end, function(v) d.select.Value = v end, d.select.Changed)
+			else
+				local shown = (name:gsub("%s*>$", ""))
+				local nl, sub = buttonRow(shown, desc, name:sub(-1) == ">" and "Open" or "Run", function() Mirror.press(d.button, shown) end)
+				dl = sub
+				Mirror.follow(nl, label, function() nl.Text = (plain(label.Text):gsub("%s*>$", "")) end)
+			end
+			if src and dl then Mirror.follow(dl, src, function() dl.Text = plain(src.Text) end) end
+			return used
+		end
+		function Mirror.item(d)
+			local btn = d.button
+			local texts, extra = {}, {}
+			for _, c in Mirror.kids(btn) do
+				local w = Util.Widgets[c]
+				if w and w.kind == "text" then
+					local s = plain(w.label.Text)
+					if s ~= "" then texts[#texts + 1] = s end
+				else
+					extra[#extra + 1] = c
+				end
+			end
+			if #texts == 0 then texts = Mirror.texts(btn) end
+			local name = ((texts[1] or "Item"):gsub("%s*>$", ""))
+			if Mirror.skip(name) then return end
+			view.group = nil
+			buttonRow(name, table.concat(texts, "  ", 2), "Select", function() Mirror.press(btn, name) end)
+			view.inItem = true
+			Mirror.nodes(extra, 1)
+			view.inItem = false
+			view.group = nil
+		end
+		-- anything a feature built by hand
+		function Mirror.loose(node, depth)
+			if node:IsA("GuiButton") then
+				local texts = Mirror.texts(node)
+				local name = texts[1] or (node:IsA("ImageButton") and node.Image ~= "" and "Image option" or nil)
+				if not name or Mirror.skip(name) then return end
+				local shown = (name:gsub("%s*>$", ""))
+				buttonRow(shown, texts[2], name:sub(-1) == ">" and "Open" or "Run", function() Mirror.press(node, shown) end)
+				return
+			end
+			if node:IsA("TextBox") then Mirror.textbox({box = node}) return end
+			if node:IsA("TextLabel") then
+				if plain(node.Text) ~= "" then Mirror.paragraph(node) end
+				return
+			end
+			if view.inItem and node:IsA("ImageLabel") and node.Image ~= "" and node.AbsoluteSize.Y >= 40 and node.AbsoluteSize.X <= 200 then
+				view.group = nil
+				view.n += 1
+				mk("ImageLabel", list, {Size = UDim2.fromOffset(96, 96), BackgroundColor3 = C.card, Image = node.Image, ScaleType = Enum.ScaleType.Fit, LayoutOrder = view.n}, 10)
+			end
+			if depth < 6 then Mirror.nodes(Mirror.kids(node), depth + 1) end
+		end
+		function Mirror.nodes(nodes, depth)
+			local i = 0
+			while i < #nodes do
+				i += 1
+				if view.count >= MD.limit then view.overflow = true return end
+				local node = nodes[i]
+				local d = Util.Widgets[node]
+				local ok, e = pcall(function()
+					if not d then
+						Mirror.loose(node, depth)
+					elseif d.kind == "sep" then
+						view.group = nil
+					elseif d.kind == "text" then
+						local head = Mirror.header(d.label)
+						if head then
+							if head ~= "" then section(head) end
+							return
+						end
+						local s = plain(d.label.Text)
+						local nxt = nodes[i + 1] and Util.Widgets[nodes[i + 1]]
+						if nxt and nxt.kind == "textbox" and s ~= "" and #s <= 45 then
+							Mirror.textbox(nxt, s)
+							i += 1
+						elseif s ~= "" then
+							Mirror.paragraph(d.label)
+						end
+					elseif d.kind == "textbox" then
+						Mirror.textbox(d)
+					elseif d.kind == "color" then
+						Mirror.color(d)
+					elseif d.kind == "item" then
+						Mirror.item(d)
+					else
+						i += Mirror.control(d, nodes, i)
+					end
+				end)
+				if not ok then warnf("mirror", e) end
+			end
+		end
+		function Mirror.signature(root)
+			local n = 0
+			local function count(o, depth)
+				for _, c in o:GetChildren() do
+					if c:IsA("GuiObject") and c.Visible then
+						n += 1
+						if depth < 4 then count(c, depth + 1) end
+					end
+				end
+			end
+			count(root, 1)
+			return n
+		end
+		function Mirror.page(page, skip)
+			view.skip = skip
+			local d = Util.Widgets[page]
+			if d and d.kind == "listpage" then
+				input("Search this list", nil, d.box.Text, function(t) if t ~= d.box.Text then d.box.Text = t end end, "Type, then press enter")
+				view.group = nil
+				for _, c in Mirror.kids(page) do
+					if c == d.list then
+						Mirror.nodes(Mirror.kids(c), 0)
+					elseif not d.box:IsDescendantOf(c) then
+						Mirror.nodes({c}, 0)
+					end
+				end
+			else
+				Mirror.nodes(Mirror.kids(page), 0)
+			end
+			view.skip = nil
+			if view.overflow then more(MD.limit + 1) end
+			local seen = Mirror.signature(page)
+			tickers[#tickers + 1] = function() -- rows added, removed or hidden by the feature show up here
+				if drag or UIS:GetFocusedTextBox() then return end
+				local now = Mirror.signature(page)
+				if now ~= seen then
+					seen = now
+					render()
+				end
+			end
+		end
+		local function entries(found)
+			local last
+			for i, it in found do
+				if i > MD.limit then break end
+				local s = plain(it.e.Section)
+				if s ~= last then last = s section(s ~= "" and s or "Options") end
+				local ok, e = pcall(entryRow, it)
+				if not ok then warnf(it.name, e) end
+			end
+			more(#found)
+		end
+		local function generic(key, skip)
+			if MD.synced ~= key then -- let the original navigate too (some features load on first visit)
+				MD.synced = key
+				local FC = Util.FC
+				if key ~= "main" and FC and FC.Goto then task.spawn(pcall, FC.Goto, key) end
+			end
+			local page = pageOf(key)
+			if page then
+				Mirror.page(page, skip)
+			else
+				note("Still loading.")
+				tickers[#tickers + 1] = function() if pageOf(key) then render() end end
+			end
+		end
+
+		-- ---------- movesets and dances ----------
+		local function packs(kind, q)
+			local order, by = {}, {}
+			for _, e in Util.Search.Entries do
+				if e.Group == kind and e.Use and live(e) then
+					local ok, raw = pcall(e.GetName)
+					local name = ok and (plain(raw):gsub("%s*>$", "")) or ""
+					if name ~= "" and (not q or name:lower():find(q, 1, true)) then
+						if not by[name] then order[#order + 1] = name end
+						by[name] = e
+					end
+				end
+			end
+			return order, by
+		end
+		local function packRow(kind, name, e)
+			local ok, d = pcall(function() return e.GetDesc and e.GetDesc() end)
+			local _, body = row(name, ok and d and plain(d) or nil, 116)
+			local verb = kind == "dance" and "Play" or "Use"
+			local b, paint
+			b = button(body, verb, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -56, 0.5, 0), Size = UDim2.fromOffset(72, 32)}, function()
+				flash(body)
+				pcall(e.Use)
+				paint()
+			end)
+			paint = function()
+				local ok2, s = pcall(function() return e.State and e.State() end)
+				local on = ok2 and s ~= nil and s ~= false
+				b.Text = on and (kind == "dance" and "Stop" or "Active") or verb
+				b.BackgroundColor3, b.TextColor3 = on and C.text or C.sel, on and C.ink or C.text
+			end
+			paint()
+			tickers[#tickers + 1] = paint
+			local g = button(body, "", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, 0), Size = UDim2.fromOffset(32, 32), BackgroundColor3 = C.card}, function()
+				showHost(name, "main", function()
+					if kind == "dance" and e.Open then e.Open() else fire(e.Obj.Activated) end
+				end)
+			end)
+			icon(g, "gear", C.dim)
+			stroke(g, C.edge)
+		end
+		function pages.moves()
+			for _, k in {{"moveset", "Movesets"}, {"dance", "Dances"}} do
+				local order, by = packs(k[1])
+				section(k[2])
+				for i, name in order do
+					if i > MD.limit then break end
+					packRow(k[1], name, by[name])
+				end
+				if #order == 0 then note("Nothing loaded yet.") end
+				more(#order)
+			end
+			generic("moves", {Movesets = true, Dances = true})
+			local seen = #Util.Search.Entries
+			tickers[#tickers + 1] = function() -- modules that finish loading later appear by themselves
+				if #Util.Search.Entries ~= seen and not drag then seen = #Util.Search.Entries render() end
+			end
+		end
+
+		-- ---------- other pages ----------
+		function pages.general()
+			local srv = Shell.Host.server
+			if srv then
+				section("Server")
+				if srv.rejoin then buttonRow("Rejoin", "Rejoin this server.", "Rejoin", function() task.spawn(srv.rejoin) end, true) end
+				if srv.hop then buttonRow("Server hop", "Join a different server.", "Hop", function() task.spawn(srv.hop) end, true) end
+			end
+			generic("main")
+		end
+		function pages.tp()
+			generic("tp")
+			local found = {}
+			for _, it in scan("fling") do
+				if it.name:lower():find("teleport", 1, true) then found[#found + 1] = it end
+			end
+			entries(found)
+		end
+		function pages.keys()
+			local found = {}
+			for _, key in {"main", "moves"} do
+				for _, it in scan(key) do
+					if it.name:lower():find("keybind", 1, true) then found[#found + 1] = it end
+				end
+			end
+			entries(found)
+			if #found == 0 then note("Keybind controls are still loading.") end
+		end
+		function pages.tools()
+			section("Tool pages")
+			local n = 0
+			for _, t in {{"studio", "Animation Studio", "Create dances and movesets frame by frame."}, {"blocks", "Building Limb Blocks", "Use reanimated limbs as building blocks."},
+				{"bse", "Be Someone's Effect", "Open the effect tool."}, {"share", "Active User Registry", "Join the global active-user registry."},
+				{"log", "Live Player Log", "Roster of active script users."}, {"bugreport", "Report a bug", "Join the Discord server and report bugs."}} do
+				local can = pageOf(t[1]) ~= nil
+				if can and t[1] == "log" then
+					local ok, v = pcall(function() return Util.LivePlayerLog.CanView() end)
+					can = ok and v == true
+				end
+				if can then n += 1 buttonRow(t[2], t[3], "Open", function() showHost(t[2], t[1]) end) end
+			end
+			if n == 0 then note("Tool pages are still loading.") end
+		end
+		function pages.ui()
+			section("Interface")
+			buttonRow("Choose interface", "Switch now, or change your default.", "Choose", function() Util.Interface.OpenNotice() end)
+			section("Sound")
+			local _, body = row("Mute UI sounds", "Silences the interface click sound.")
+			toggle(body, function() return SaveData.MuteUISound == true end, function(v)
+				SaveData.MuteUISound = v
+				UISound.Click.Volume = v and 0 or 1
+			end)
+			section("Extras")
+			buttonRow("Preview intro", nil, "Run", function() pcall(Util.RunIntro, true) end)
+			buttonRow("Test notification", nil, "Run", function() say("This is a test notification") end)
+		end
+		local target
+		function pages.players()
+			local H = Shell.Host
+			if not (target and target.Parent == Plrs) then target = Player end
+			local t = target
+			section("Selected")
+			local _, body = row(t.DisplayName, "@" .. t.Name, 48)
+			mk("ImageLabel", body, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, 0), Size = UDim2.fromOffset(44, 44), BackgroundColor3 = C.sel, Image = "rbxthumb://type=AvatarHeadShot&id=" .. t.UserId .. "&w=150&h=150"}, 999)
+			if t == Player then
+				note("Select another player below to see actions.")
+			else
+				local items, seen, names = {}, {}, {}
+				local function add(name, fn, on)
+					if seen[name] or hostile(name) then return end
+					seen[name] = true
+					items[#items + 1] = {name, function()
+						local ok, e = pcall(fn, t)
+						if not ok then warnf(name, e) end
+						render()
+					end, on}
+				end
+				for name in H.playerActions or {} do names[#names + 1] = name end
+				table.sort(names)
+				for _, name in names do
+					local a = H.playerActions[name]
+					local ok, on = pcall(function() return a.state and a.state(t) end)
+					if a.run then add(name, a.run, ok and on == true) end
+				end
+				for _, a in H.plus and H.plus.actions or {} do add(tostring(a.name), a.run) end
+				grid(items, view.narrow and 2 or 3)
+			end
+			section("In this server")
+			local all = Plrs:GetPlayers()
+			table.sort(all, function(a, b) return a.DisplayName:lower() < b.DisplayName:lower() end)
+			for _, p in all do
+				local _, _, b = buttonRow(p.DisplayName .. (p == Player and " (you)" or ""), "@" .. p.Name, p == t and "Selected" or "Select", function() target = p render() end)
+				if p == t then b.BackgroundColor3, b.TextColor3 = C.text, C.ink end
+			end
+		end
+		local mTab, mQuery = "Up next", ""
+		function pages.music()
+			local m = Shell.Host.music
+			if m then
+				local function now()
+					local ok, v = pcall(m.now)
+					return ok and type(v) == "table" and v or {}
+				end
+				local function call(name, ...)
+					if m[name] then
+						local ok, e = pcall(m[name], ...)
+						if not ok then warnf("music " .. name, e) end
+					end
+				end
+				local function clock(s) return string.format("%d:%02d", math.floor(s / 60), math.floor(s % 60)) end
+				section("Now playing")
+				local _, _, nl, _, dl = row(plain(now().title or "Nothing playing"), plain(now().sub or "UI Music"), 8)
+				local pos = slider("Position", nil, function() local n = now() return (n.length or 0) > 0 and n.pos / n.length or 0 end, function(v) call("seek", v) end, 0, 1, 0, nil, function() return clock(now().pos or 0) end)
+				local vol = slider("Volume", nil, function() return now().volume or 0 end, function(v) call("setVolume", v) end, 0, 1, 0.05, nil, function(v) return math.floor(v * 100 + 0.5) .. "%" end)
+				grid({{"Previous", function() call("prev") end}, {"Play / Pause", function() call("toggle") end}, {"Next", function() call("next") end}, {"Shuffle", function() call("shuffle") end}}, view.narrow and 2 or 4)
+				tickers[#tickers + 1] = function()
+					local n = now()
+					nl.Text = plain(n.title or "Nothing playing")
+					if dl then dl.Text = plain(n.sub or "UI Music") end
+					pos()
+					vol()
+				end
+				section("Library")
+				local tabs = {}
+				for _, name in {"Up next", "All songs", "Playlists"} do
+					tabs[#tabs + 1] = {name, function() mTab = name render() end, mTab == name}
+				end
+				grid(tabs, 3)
+				local songs, fillSongs
+				local tb = input("Search songs", nil, mQuery, function() end, "Title or artist")
+				view.group = nil
+				songs = group()
+				view.group = nil
+				fillSongs = function()
+					clear(songs)
+					view.group, view.rows, view.count = songs, 0, 0
+					local ok, found = pcall(m.songs, mTab, mQuery)
+					found = ok and found or {}
+					for i, s in found do
+						if i > MD.limit then break end
+						local nameL, _, b = buttonRow(plain(s.title), plain(s.sub), "Play", function() call("play", s) end)
+					end
+					if #found == 0 then row("No songs found", nil, 8) end
+					view.group = nil
+				end
+				fillSongs()
+				local pending = 0
+				tb:GetPropertyChangedSignal("Text"):Connect(function()
+					mQuery = tb.Text
+					pending += 1
+					local mine = pending
+					task.delay(0.15, function() if mine == pending and songs.Parent then fillSongs() end end)
+				end)
+				local ok, found = pcall(m.songs, mTab, mQuery)
+				more(ok and #found or 0)
+			end
+			generic("music")
+		end
+		function pages.search()
+			local q, shown, seen = MD.query:lower(), 0, {}
+			for _, c in CATS do
+				if c[2]:lower():find(q, 1, true) then
+					if shown == 0 then section("Categories") end
+					shown += 1
+					buttonRow(c[2], c[3], "Open", function()
+						Dash.go(c[1])
+					end)
+				end
+			end
+			local head, total = false, 0
+			local fp = pageOf("fling")
+			for _, e in Util.Search.Entries do
+				if total >= MD.limit then break end
+				if e.Kind ~= "item" and live(e) then
+					local kind, name = kindOf(e)
+					if kind and (name:lower():find(q, 1, true) or plain(e.Section):lower():find(q, 1, true)) and not seen[kind .. name]
+						and not (fp and e.Obj:IsDescendantOf(fp) and not name:lower():find("teleport", 1, true)) then
+						seen[kind .. name] = true
+						local key, page, r
+						for _, k in KEYS do
+							local p = pageOf(k)
+							if p and e.Obj:IsDescendantOf(p) then key, page, r = k, p, rowOf(e.Obj, p) break end
+						end
+						local crumb = plain(e.Section)
+						for _, c in CATS do if c[1] == key then crumb = c[2] end end
+						if not head then head = true section("Settings") end
+						total += 1
+						local ok, err = pcall(entryRow, {e = e, kind = kind, name = name, key = key, page = page, row = r}, crumb)
+						if not ok then warnf(name, err) end
+					end
+				end
+			end
+			for _, k in {{"moveset", "Movesets"}, {"dance", "Dances"}} do
+				local order, by = packs(k[1], q)
+				if #order > 0 then
+					section(k[2])
+					for i, name in order do
+						if i > 15 then break end
+						packRow(k[1], name, by[name])
+						total += 1
+					end
+				end
+			end
+			if shown + total == 0 then note("No settings match your search.") end
+		end
+
+		-- ---------- sub pages: the original logic runs hidden, Madium draws the result ----------
+		function Mirror.snapshot()
+			local seen = {}
+			for _, c in WindowContent:GetChildren() do
+				if c:IsA("GuiObject") and c.Visible then seen[c] = true end
+			end
+			return seen
+		end
+		function Mirror.newPage(before)
+			local top = MD.stack[#MD.stack]
+			for _, c in WindowContent:GetChildren() do
+				if c:IsA("GuiObject") and c.Visible and not before[c] and c ~= pageOf("fling") and not (top and top.page == c) then return c end
+			end
+		end
+		function Mirror.leave(entry) -- press the original page's own Back so the hidden window stays in step
+			local pg = entry.opened and entry.page
+			if not (pg and pg.Parent) then return end
+			local b = Util.BackBtns and Util.BackBtns[pg]
+			if not b then
+				for _, d in pg:GetDescendants() do
+					if (d:IsA("TextLabel") or d:IsA("TextButton")) and (d.Text == "<" or d.Text:find("Hurry back", 1, true) or d.Text:find("; Back", 1, true)) then
+						b = d:IsA("GuiButton") and d or (d.Parent:IsA("GuiButton") and d.Parent or nil)
+						break
+					end
+				end
+			end
+			if b then fire(b.Activated) end
+		end
+		local function closeHost()
+			hostToken += 1
+			for i = #MD.stack, 1, -1 do pcall(Mirror.leave, MD.stack[i]) end
+			table.clear(MD.stack)
+			backBtn.Visible = false
+		end
+		function Mirror.back()
+			hostToken += 1
+			local top = table.remove(MD.stack)
+			if top then pcall(Mirror.leave, top) end
+			render(-1)
+		end
+		function Mirror.press(target, title)
+			local before, mine = Mirror.snapshot(), hostToken
+			if not fire(target.Activated) then say("Your executor can't press this button.") return end
+			task.spawn(function()
+				for _ = 1, 12 do
+					task.wait(0.1)
+					if mine ~= hostToken or not MD.attached then return end
+					local page = Mirror.newPage(before)
+					if page then
+						hostToken += 1
+						table.insert(MD.stack, {title = title, page = page, opened = true})
+						MD.limit = 40
+						render(1)
+						return
+					end
+				end
+			end)
+		end
+		showHost = function(title, key, after)
+			closeHost()
+			local mine = hostToken
+			local entry = {title = title, opened = after ~= nil}
+			MD.stack[1] = entry
+			MD.limit = 40
+			render(1)
+			task.spawn(function()
+				local FC = Util.FC
+				if key and FC and FC.Goto then
+					pcall(FC.Goto, key)
+					task.wait(0.4)
+				end
+				if mine ~= hostToken then return end
+				local page
+				if after then
+					local before = Mirror.snapshot()
+					local ok, e = pcall(after)
+					if not ok then warnf(title, e) end
+					for _ = 1, 20 do
+						task.wait(0.1)
+						if mine ~= hostToken then return end
+						page = Mirror.newPage(before)
+						if page then break end
+					end
+				else
+					page = pageOf(key)
+				end
+				if page then entry.page = page else closeHost() end
+				render(1)
+			end)
+		end
+
+		render = function(dir)
+			if not built or MD.deleted then return end
+			local top = MD.stack[#MD.stack]
+			if top and top.page and (not top.page.Parent or (top.opened and not top.page.Visible)) then
+				table.remove(MD.stack)
+				return render(dir)
+			end
+			if drag then drag.stop() drag = nil end
+			local keep = list.CanvasPosition
+			table.clear(tickers)
+			clear(list)
+			view.n, view.count, view.group, view.overflow = 0, 0, nil, false
+			view.narrow, view.wide, view.cascade = MD.mainW < 460, MD.mainW >= 560, dir ~= nil
+			local info, q = Dash.info(MD.cat), MD.query
+			local home = not top and q == "" and MD.cat == "home"
+			titleLbl.Text = top and top.title or home and "Nooby's UH" or q ~= "" and "Search" or info[2]
+			subLbl.Text = top and info[2] or q ~= "" and ("Results for \"" .. q .. "\".") or info[3]
+			titleLbl.TextSize = home and 24 or 18
+			backBtn.Visible = top ~= nil
+			Dash.links.Visible = home and view.wide
+			local ok, e
+			if top then
+				ok, e = pcall(function()
+					if not top.page then note("Loading...") return end
+					Mirror.page(top.page)
+					tickers[#tickers + 1] = function()
+						if not top.page.Parent or (top.opened and not top.page.Visible) then render(-1) end
+					end
+				end)
+			else
+				ok, e = pcall(q ~= "" and pages.search or pages[MD.cat] or function() generic(MD.cat) end)
+			end
+			if not ok then warnf(MD.cat, e) note("Some controls could not be built.") end
+			list.CanvasPosition = dir and Vector2.zero or keep
+			if dir then
+				spring(list, (Glass.on and 32 or 22) * dir, 0, 260, 0.7, function(y) list.Position = UDim2.fromOffset(0, Dash.top + y) end)
+				Glass.enter(dir)
+				Glass.sweep(window, 0.9, 0.55)
+			end
+		end
+
+		-- ---------- navigation and layout ----------
+		local function paintNav(instant)
+			for id, n in navs do
+				local on = id == MD.cat
+				n.label.TextColor3 = on and C.text or C.dim
+				n.tint(on and C.text or C.dim)
+				if on and MD.lastNav ~= id then
+					MD.lastNav = id
+					n.icon.Rotation = -30
+					Glass.anim(n.icon, 0.5, {Rotation = 0}, Enum.EasingStyle.Back)
+				end
+				tw(n.icon, 0.2, {Position = UDim2.fromOffset(20, on and 15 or 16)})
+				spring(n.scale, n.scale.Scale, on and 1.18 or 1, 500, 0.4, function(x) n.scale.Scale = x end)
+			end
+			local ty = navs[MD.cat] and navs[MD.cat].y
+			pill.Visible = ty ~= nil -- hidden while its group is folded
+			ty = ty or MD.pillY or 0
+			local function apply(y, v) -- the indicator stretches toward its target, then settles
+				local s = math.min(math.abs(v) * 0.022, 20)
+				MD.pillY = y
+				pill.Position = UDim2.fromOffset(8, v > 0 and y - s or y)
+				pill.Size = UDim2.new(1, -16, 0, 32 + s)
+			end
+			if instant then springs[pill] = nil apply(ty, 0) else spring(pill, MD.pillY or ty, ty, 300, 0.64, apply) end
+			local rid, ry = RAILOF[MD.cat] or "home", 16
+			for i, r in RAIL do
+				local on = r[1] == rid
+				local b = railBtns[r[1]]
+				b.button.BackgroundTransparency = on and (Glass.on and 0.88 or 0) or 1
+				b.tint(on and C.text or C.dim)
+				if on then ry = (r[1] == "ui" and (M.h - 34 - 44) or (8 + (i - 1) * 44)) + 8 end
+			end
+			local function applyR(y, v)
+				local s = math.min(math.abs(v) * 0.03, 26)
+				MD.railY = y
+				railMark.Position = UDim2.fromOffset(0, v > 0 and y - s or y)
+				railMark.Size = UDim2.fromOffset(3, 20 + s)
+			end
+			if instant then springs[railMark] = nil applyR(ry, 0) else spring(railMark, MD.railY or ry, ry, 280, 0.62, applyR) end
+		end
+		local function applySide(instant)
+			local x = MD.sideOpen and 0 or -M.sideW -- relative to the clip that starts at the rail edge
+			Glass.clip.Position = UDim2.fromOffset(M.railW, 34)
+			local srec = Glass.items[side]
+			if srec then
+				srec.role = M.docked and "side" or "sideFloat" -- an overlaying sidebar has to stay readable
+				if Glass.on then pcall(Glass.paint, side, srec) end
+			end
+			local mx = M.railW + ((M.docked and MD.sideOpen) and M.sideW or 0)
+			MD.mainW = M.w - mx
+			main.Position, main.Size = UDim2.fromOffset(mx, 34), UDim2.new(1, -mx, 1, -34)
+			scrim.Visible = MD.sideOpen and not M.docked
+			if scrim.Visible and not instant then scrim.BackgroundTransparency = 1 tw(scrim, 0.25, {BackgroundTransparency = 0.45}) end
+			if instant then
+				springs[side] = nil
+				side.Position, side.Visible = UDim2.fromOffset(x, 0), MD.sideOpen
+			else
+				side.Visible = true
+				spring(side, side.Position.X.Offset, x, 340, Glass.on and 0.68 or 0.74, function(p) side.Position = UDim2.fromOffset(p, 0) end)
+				if not MD.sideOpen then task.delay(0.3, function() if not MD.sideOpen and side.Parent then side.Visible = false end end) end
+			end
+		end
+		local function place(dy)
+			local lx, ly = math.max(M.vp.X / 2 - 60, 0), math.max(M.vp.Y / 2 - 30, 0)
+			M.ox, M.oy = math.clamp(M.ox, -lx, lx), math.clamp(M.oy, -ly, ly)
+			window.Position = UDim2.new(0.5, M.maxed and 0 or M.ox, 0.5, (M.maxed and 0 or M.oy) + (dy or 0))
+		end
+		local function relayout()
+			if not built then return end
+			local cam = workspace.CurrentCamera
+			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+			if vp.X < 1 then return end
+			local us = UIMainFrame:FindFirstChildOfClass("UIScale")
+			M.scale = us and us.Scale > 0 and us.Scale or 1
+			local area = (probe and probe.AbsoluteSize.X > 1 and probe.AbsoluteSize or vp) / M.scale
+			M.vp = vp / M.scale
+			local compact = M.vp.X < 720 or M.vp.Y < 460
+			M.w = math.floor(compact and area.X - 12 or math.min(M.maxed and area.X - 16 or 1000, area.X - 16))
+			M.h = math.floor(compact and area.Y - 12 or math.min(M.maxed and area.Y - 16 or 600, area.Y - (M.maxed and 16 or 80)))
+			Dash.applyHead()
+			M.railW = compact and 44 or 48
+			M.sideW = math.min(212, M.w - M.railW - 40)
+			local docked = M.w >= 620
+			if docked ~= M.docked then M.docked, MD.sideOpen = docked, docked end
+			canvas.Size = UDim2.fromOffset(M.vp.X, M.vp.Y)
+			window.Size = UDim2.fromOffset(M.w, M.h)
+			place()
+			applySide(true)
+			local pad = compact and 12 or 24
+			local p = list:FindFirstChildOfClass("UIPadding")
+			p.PaddingLeft, p.PaddingRight = UDim.new(0, pad), UDim.new(0, pad)
+			paintNav(true)
+			if MD.open and ((MD.mainW < 460) ~= view.narrow or (MD.cat == "home" and (MD.mainW >= 560) ~= view.wide)) then render() end
+		end
+		local function go(id)
+			local from, to = 1, 1
+			for i, c in CATS do
+				if c[1] == MD.cat then from = i end
+				if c[1] == id then to = i end
+			end
+			closeHost()
+			MD.cat, MD.limit = id, 40
+			if not M.docked and MD.sideOpen then MD.sideOpen = false applySide() end
+			Dash.visit(id)
+			paintNav()
+			if search.Text ~= "" then search.Text = "" else render(to >= from and 1 or -1) end
+		end
+		local function toggleSide()
+			MD.sideOpen = not MD.sideOpen
+			applySide()
+			if MD.sideOpen then Glass.sweep(side, 0.8, 0.55) end
+			if (MD.mainW < 460) ~= view.narrow or (MD.cat == "home" and (MD.mainW >= 560) ~= view.wide) then render() end
+		end
+
+		-- ---------- Glass Mode controller ----------
+		function Glass.blur()
+			local on = Glass.on and MD.attached and MD.open and not MD.covered and Util.FX.Settings.Blur ~= false
+			pcall(Util.FX.BlurBase, on and 14 or 0)
+		end
+		function Glass.sweep(target, dur, strength)
+			if Glass.on and target then pcall(Util.FX.GlassSweep, target, dur, strength) end
+		end
+		function Glass.track(p) -- ambient light and the lit border follow the pointer (runs on mouse movement only)
+			local at, size = window.AbsolutePosition, window.AbsoluteSize
+			if size.X < 1 or size.Y < 1 then return end
+			local nx = math.clamp((p.X - at.X) / size.X - 0.5, -0.5, 0.5)
+			local ny = math.clamp((p.Y - at.Y) / size.Y - 0.5, -0.5, 0.5)
+			local function pan() Glass.flow.Offset = Vector2.new(Glass.panX or 0, Glass.panY or 0) end
+			spring("panX", Glass.panX or 0, nx * 0.6, 90, 0.9, function(v) Glass.panX = v pan() end)
+			spring("panY", Glass.panY or 0, ny * 0.36, 90, 0.9, function(v) Glass.panY = v pan() end)
+			local g = Glass.rim and Glass.rim:FindFirstChildOfClass("UIGradient")
+			if g then
+				local cur = g.Rotation
+				local goal = cur + (math.deg(math.atan2(-ny, -nx)) - cur + 180) % 360 - 180
+				spring("rim", cur, goal, 110, 0.9, function(v) g.Rotation = v end)
+			end
+		end
+
+		-- ---------- premium finish: material, light and motion. Event driven; the only loops are engine tweens that stop with the window ----------
+		Glass.cool, Glass.warm, Glass.loops = H6("#8FA8FF"), H6("#FF7A5C"), {}
+		function Glass.seq(t)
+			local k = {}
+			for i = 1, #t, 2 do k[#k + 1] = NumberSequenceKeypoint.new(t[i], t[i + 1]) end
+			return NumberSequence.new(k)
+		end
+		function Glass.tri(a, b, c)
+			return ColorSequence.new({ColorSequenceKeypoint.new(0, a), ColorSequenceKeypoint.new(0.5, b), ColorSequenceKeypoint.new(1, c)})
+		end
+		Glass.fade = Glass.seq({0, 0.9, 0.5, 0, 1, 0.9})
+		Glass.sheen = Glass.seq({0, 0, 0.22, 0.42, 0.62, 0.62, 1, 0.22})
+
+		function Glass.rich() -- heavier dressing only where the user's own quality settings allow it
+			if not motion() or Util.FX.Cfg.GlassMotion == false then return false end
+			local ok, level = pcall(Util.FX.VQ)
+			return not ok or type(level) ~= "number" or level <= 2
+		end
+		function Glass.anim(o, t, props, style, dir, delay)
+			if not motion() then for k, v in props do o[k] = v end return end
+			local s = Glass.speed()
+			TS:Create(o, TweenInfo.new(t / s, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out, 0, false, (delay or 0) / s), props):Play()
+		end
+		function Glass.decor(parent, props, radius) -- non-interactive dressing that the material pass leaves alone
+			props.Glass, props.Active, props.Interactable = "none", false, false
+			return mk("Frame", parent, props, radius)
+		end
+		function Glass.part(host, name, make) -- one reusable piece per host
+			local p = host:FindFirstChild(name)
+			if not p then p = make() p.Name = name end
+			return p
+		end
+		function Glass.lit(o, rec) -- one light direction for every border: bright top-left, dim flank, soft bounce bottom-right
+			local g = rec.grad
+			if not g then
+				if not Glass.on then return end
+				local p = o.Parent
+				if not p or (p.Size.X.Scale == 0 and p.Size.X.Offset > 0 and p.Size.X.Offset < 24) then return end -- icon outlines stay flat
+				g = Util.Instance("UIGradient", o)
+				g.Rotation = 58
+				g.Transparency = Glass.seq({0, 0, 0.42, 0.78, 0.7, 0.84, 1, 0.3})
+				rec.grad = g
+			end
+			g.Enabled = Glass.on
+		end
+
+		function Glass.ping(b, force) -- one band of light across a pressed button / arriving row
+			if not (b.Parent and (force or b.BackgroundTransparency < 1) and Glass.rich()) then return end
+			local f = Glass.part(b, "MadiumPing", function()
+				local r = b:FindFirstChildOfClass("UICorner")
+				local n = Glass.decor(b, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Glass.white, ZIndex = 5}, r and r.CornerRadius.Offset or 8)
+				mk("UIGradient", n, {Rotation = 18, Transparency = Glass.seq({0, 1, 0.3, 1, 0.5, 0.3, 0.7, 1, 1, 1})})
+				return n
+			end)
+			local g = f:FindFirstChildOfClass("UIGradient")
+			g.Offset, f.BackgroundTransparency, f.Visible = Vector2.new(-0.8, 0), 0.62, true
+			Glass.anim(g, 0.6, {Offset = Vector2.new(0.8, 0)}, Enum.EasingStyle.Sine)
+			Glass.anim(f, 0.6, {BackgroundTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+			task.delay(0.65 / Glass.speed(), function() if f.Parent and f.BackgroundTransparency >= 0.99 then f.Visible = false end end)
+		end
+		function Glass.light(o, radius) -- one shared pool of light that follows the pointer across the hovered card
+			local function beam()
+				local s = Glass.spot
+				if s and s.Parent == o then return s end
+				if not (s and pcall(function() s.Parent = o end)) then -- first use, or the old page destroyed it
+					s = Glass.decor(o, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Glass.white, ZIndex = 0}, radius)
+					mk("UIGradient", s, {Rotation = 14})
+					Glass.spot = s
+				end
+				s.BackgroundTransparency = 1
+				s:SetAttribute("on", false)
+				s:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0, radius)
+				s:FindFirstChildOfClass("UIGradient").Transparency = Glass.seq({0, 1, 0.2, 1, 0.5, Glass.on and 0.9 or 0.965, 0.8, 1, 1, 1})
+				return s
+			end
+			o.MouseMoved:Connect(function(x)
+				if not motion() or o.AbsoluteSize.X < 1 or UIS:GetLastInputType() == Enum.UserInputType.Touch then return end
+				local s = beam()
+				s:FindFirstChildOfClass("UIGradient").Offset = Vector2.new(math.clamp((x - o.AbsolutePosition.X) / o.AbsoluteSize.X, 0, 1) - 0.5, 0)
+				if not s:GetAttribute("on") then
+					s:SetAttribute("on", true)
+					Glass.anim(s, 0.3, {BackgroundTransparency = 0})
+				end
+			end)
+			o.MouseLeave:Connect(function()
+				local s = Glass.spot
+				if s and s.Parent == o then
+					s:SetAttribute("on", false)
+					Glass.anim(s, 0.35, {BackgroundTransparency = 1})
+				end
+			end)
+		end
+
+		function Glass.focus(box, st, on, rest) -- ring snaps in and settles, accent line grows from the centre
+			local g = st:FindFirstChildOfClass("UIGradient")
+			if g then g.Enabled = Glass.on and not on end
+			Glass.anim(st, 0.22, {Color = on and (Glass.on and Glass.cool or C.dim) or (Glass.on and Glass.white or rest), Transparency = on and 0.15 or (Glass.on and 0.58 or 0)})
+			if on then st.Thickness = 3 end
+			Glass.anim(st, 0.45, {Thickness = on and 1.4 or 1}, Enum.EasingStyle.Back)
+			local bar = Glass.part(box, "MadiumFocus", function()
+				local f = Glass.decor(box, {AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 0), Size = UDim2.fromOffset(0, 2), BackgroundColor3 = Glass.white}, 999)
+				mk("UIGradient", f, {Color = ColorSequence.new(Glass.cool, Glass.warm)})
+				return f
+			end)
+			Glass.anim(bar, on and 0.45 or 0.2, {Size = on and UDim2.new(1, -12, 0, 2) or UDim2.fromOffset(0, 2)})
+		end
+		function Glass.halo(hit, on) -- a ring of light leaves the knob as a switch flips
+			if not Glass.rich() then return end
+			local f = Glass.part(hit, "MadiumHalo", function()
+				local n = Glass.decor(hit, {AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1}, 999)
+				mk("UIStroke", n, {Color = Glass.white, Thickness = 1.5})
+				return n
+			end)
+			local st = f:FindFirstChildOfClass("UIStroke")
+			f.Position, f.Size = UDim2.new(0.5, on and 8 or -8, 0.5, 0), UDim2.fromOffset(14, 14)
+			st.Transparency = on and 0.2 or 0.55
+			local r = on and 38 or 28
+			Glass.anim(f, 0.55, {Size = UDim2.fromOffset(r, r)})
+			Glass.anim(st, 0.55, {Transparency = 1}, Enum.EasingStyle.Sine)
+		end
+		function Glass.grip(knob, held) -- lens ring around a held slider knob
+			local st = Glass.part(knob, "MadiumGrip", function() return mk("UIStroke", knob, {Color = Glass.white, Thickness = 0, Transparency = 1}) end)
+			Glass.anim(st, held and 0.35 or 0.22, {Thickness = held and 6 or 0, Transparency = held and 0.8 or 1}, held and Enum.EasingStyle.Back or Enum.EasingStyle.Quint)
+		end
+		function Glass.bubble(track, a, str) -- value readout riding above the knob; call without str to dismiss
+			local f = track:FindFirstChild("MadiumBubble")
+			if not f then
+				if not str then return end
+				f = Glass.decor(track, {AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(46, 22), BackgroundColor3 = C.text, ZIndex = 6, Visible = false}, 7)
+				f.Name = "MadiumBubble"
+				text(f, "", 12, C.ink, {Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, ZIndex = 6})
+				mk("UIScale", f, {Scale = 0.4})
+			end
+			local sc, lbl = f:FindFirstChildOfClass("UIScale"), f:FindFirstChildOfClass("TextLabel")
+			if str then
+				lbl.Text, f.Position = str, UDim2.new(a, 0, 0.5, -13)
+				if not f.Visible or f:GetAttribute("out") then
+					f:SetAttribute("out", false)
+					f.Visible, f.BackgroundTransparency, lbl.TextTransparency = true, 0, 0
+					Glass.anim(sc, 0.35, {Scale = 1}, Enum.EasingStyle.Back)
+				end
+			elseif f.Visible then
+				f:SetAttribute("out", true)
+				Glass.anim(sc, 0.2, {Scale = 0.6})
+				Glass.anim(f, 0.2, {BackgroundTransparency = 1})
+				Glass.anim(lbl, 0.15, {TextTransparency = 1})
+				task.delay(0.22 / Glass.speed(), function() if f.Parent and f:GetAttribute("out") then f.Visible = false end end)
+			end
+		end
+		function Glass.dots(f)
+			for i = 1, 3 do
+				local d = Glass.decor(f, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -18 - (3 - i) * 10, 0.5, 0), Size = UDim2.fromOffset(5, 5), BackgroundColor3 = C.text, BackgroundTransparency = 0.75}, 999)
+				if motion() then TS:Create(d, TweenInfo.new(0.55, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true, i * 0.16), {BackgroundTransparency = 0}):Play() end
+			end
+		end
+		function Glass.pop(b, i)
+			local sc = motion() and b:FindFirstChildOfClass("UIScale")
+			if not sc then return end
+			sc.Scale, b.TextTransparency = 0.8, 1
+			task.delay(i * 0.03, function()
+				if not b.Parent then return end
+				spring(sc, 0.8, 1, 420, 0.55, function(x) sc.Scale = x end)
+				Glass.anim(b, 0.25, {TextTransparency = 0})
+			end)
+		end
+		function Glass.tabMark(b)
+			local m = Glass.decor(b, {AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 0), Size = UDim2.fromOffset(0, 2), BackgroundColor3 = C.text}, 999)
+			Glass.anim(m, 0.45, {Size = UDim2.new(1, -22, 0, 2)}, Enum.EasingStyle.Back)
+		end
+
+		function Glass.enter(dir) -- header drifts in from the travel direction while a seam of light opens under it
+			if not motion() then return end
+			local t = Dash.top - 67
+			for i, d in {{titleLbl, 14}, {subLbl, 39}} do
+				local lbl, y = d[1], t + d[2]
+				lbl.Position, lbl.TextTransparency = UDim2.fromOffset(24 + 18 * dir, y), 1
+				Glass.anim(lbl, 0.45, {Position = UDim2.fromOffset(24, y), TextTransparency = 0}, nil, nil, (i - 1) * 0.06)
+			end
+			local seam = Glass.seam
+			if not (seam and seam.Parent) then
+				seam = Glass.decor(main, {AnchorPoint = Vector2.new(0.5, 0), BackgroundColor3 = Glass.white, ZIndex = 12}, 1)
+				mk("UIGradient", seam, {Color = ColorSequence.new(Glass.cool, Glass.warm), Transparency = Glass.fade})
+				Glass.seam = seam
+			end
+			seam.Position, seam.Size, seam.BackgroundTransparency = UDim2.new(0.5, 0, 0, Dash.top - 1), UDim2.fromOffset(0, 1), 0
+			Glass.anim(seam, 0.55, {Size = UDim2.new(1, 0, 0, 1)})
+			Glass.anim(seam, 0.45, {BackgroundTransparency = 1}, Enum.EasingStyle.Sine, Enum.EasingDirection.In, 0.35)
+		end
+
+		function Glass.hero(holder) -- dashboard greeting card
+			local face = mk("Frame", holder, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.card}, 14)
+			stroke(face)
+			local wash = Glass.decor(face, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Glass.white, ZIndex = 0}, 14)
+			local g = mk("UIGradient", wash, {Rotation = 8, Color = Glass.tri(Glass.cool, H6("#B48CFF"), Glass.warm), Transparency = Glass.seq({0, 0.8, 0.5, 0.95, 1, 0.86})})
+			if Glass.rich() then TS:Create(g, TweenInfo.new(7, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), {Offset = Vector2.new(0.35, 0)}):Play() end
+			local pic = mk("ImageLabel", face, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 18, 0.5, 0), Size = UDim2.fromOffset(48, 48), BackgroundColor3 = C.sel, Image = "rbxthumb://type=AvatarHeadShot&id=" .. Player.UserId .. "&w=150&h=150"}, 999)
+			mk("UIStroke", pic, {Color = Glass.white, Thickness = 1.5, Transparency = 0.55})
+			local hour = os.date("*t").hour
+			local hello = hour < 12 and "Good morning" or hour < 18 and "Good afternoon" or "Good evening"
+			local first = text(face, hello .. ", " .. Player.DisplayName, 19, C.text, {Position = UDim2.fromOffset(80, 21), Size = UDim2.new(1, -96, 0, 22)}, true)
+			local second = text(face, os.date("%A, %B %d"), 12, C.dim, {Position = UDim2.fromOffset(80, 46), Size = UDim2.new(1, -96, 0, 16)})
+			if view.cascade and motion() then
+				for i, l in {first, second} do
+					local to = l.Position
+					l.Position, l.TextTransparency = to + UDim2.fromOffset(16, 0), 1
+					Glass.anim(l, 0.5, {Position = to, TextTransparency = 0}, nil, nil, i * 0.07)
+				end
+			end
+		end
+		function Glass.tile(b, art, zoom)
+			Glass.light(b, 12)
+			b.MouseEnter:Connect(function()
+				Glass.anim(zoom, 0.5, {Scale = 4.15}, Enum.EasingStyle.Back)
+				Glass.anim(art, 0.5, {Rotation = -10}, Enum.EasingStyle.Back)
+			end)
+			b.MouseLeave:Connect(function()
+				Glass.anim(zoom, 0.35, {Scale = 3.6})
+				Glass.anim(art, 0.35, {Rotation = 0})
+			end)
+		end
+		function Glass.navHover(b, id, lbl, box)
+			local function to(over)
+				if MD.cat ~= id then Glass.anim(lbl, 0.22, {TextColor3 = over and C.text or C.dim}) end
+				Glass.anim(lbl, 0.32, {Position = UDim2.fromOffset(over and 43 or 38, 0)}, Enum.EasingStyle.Back)
+				Glass.anim(box, 0.32, {Rotation = over and -10 or 0}, Enum.EasingStyle.Back)
+			end
+			b.MouseEnter:Connect(function() to(true) end)
+			b.MouseLeave:Connect(function() to(false) end)
+		end
+		function Glass.fold(g) -- sidebar group: chevron swings, children fade in one by one
+			local head, folded = Dash.heads[g[1]], Dash.folded[g[1]] == true
+			local chev = folded and head.right or head.down
+			chev.Rotation = folded and 90 or -90
+			Glass.anim(chev, 0.4, {Rotation = 0}, Enum.EasingStyle.Back)
+			if folded or not motion() then return end
+			for i, id in g[2] do
+				local l = navs[id].label
+				l.TextTransparency = 1
+				Glass.anim(l, 0.3, {TextTransparency = 0}, nil, nil, i * 0.035)
+			end
+		end
+
+		function Glass.live(v) -- slow ambient drift: engine-side tweens, alive only while the glass window is on screen
+			for _, a in Glass.loops do a:Cancel() end
+			table.clear(Glass.loops)
+			if not (v and Glass.on and Glass.auroraGrad and Glass.rich()) then return end
+			local function drift(o, secs, from, to)
+				for k, x in from do o[k] = x end
+				local a = TS:Create(o, TweenInfo.new(secs / Glass.speed(), Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), to)
+				Glass.loops[#Glass.loops + 1] = a
+				a:Play()
+			end
+			drift(Glass.auroraGrad, 11, {Offset = Vector2.new(-0.3, -0.12)}, {Offset = Vector2.new(0.3, 0.14)})
+			drift(Glass.auroraGrad, 17, {Rotation = -22}, {Rotation = -56})
+			drift(Glass.logo, 5, {Offset = Vector2.new(-0.5, 0)}, {Offset = Vector2.new(0.5, 0)})
+		end
+		function Glass.curtain(from, to, t) -- a single veil over the whole window for the open / close dissolve
+			local v = Glass.veil
+			Glass.veilTok = (Glass.veilTok or 0) + 1
+			local mine = Glass.veilTok
+			v.BackgroundColor3 = Glass.on and Glass.ink or C.win
+			v.BackgroundTransparency, v.Visible = from, true
+			Glass.anim(v, t, {BackgroundTransparency = to}, Enum.EasingStyle.Sine)
+			if to >= 1 then task.delay(t / Glass.speed() + 0.05, function() if mine == Glass.veilTok and v.Parent then v.Visible = false end end) end
+		end
+		function Glass.open() -- the window arrives in layers: shell, border light, rail, navigation
+			spring(winScale, Glass.rich() and 0.88 or 0.93, 1, 300, 0.64, function(x) winScale.Scale = x end)
+			spring("rise", 28, 0, 230, 0.7, place)
+			Glass.live(true)
+			if not motion() then Glass.veil.Visible = false return end
+			Glass.curtain(0, 1, 0.45)
+			local g = Glass.rim:FindFirstChildOfClass("UIGradient")
+			if g then g.Rotation = -130 Glass.anim(g, 1.2, {Rotation = 58}) end
+			for i, r in RAIL do
+				local sc = railBtns[r[1]].scale
+				sc.Scale = 0
+				task.delay(0.06 + i * 0.045, function() if sc.Parent then spring(sc, 0, 1, 380, 0.52, function(x) sc.Scale = x end) end end)
+			end
+			local n = 0
+			for _, c in CATS do
+				local nav = navs[c[1]]
+				if nav.button.Visible then
+					n += 1
+					nav.label.TextTransparency = 1
+					Glass.anim(nav.label, 0.35, {TextTransparency = 0}, nil, nil, 0.08 + math.min(n, 14) * 0.022)
+				end
+			end
+		end
+		function Glass.shut()
+			springs.rise = nil
+			Glass.live(false)
+			if not motion() then return end
+			Glass.curtain(1, 0.1, 0.15)
+			Glass.anim(window, 0.16, {Position = window.Position + UDim2.fromOffset(0, 22)}, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
+		end
+		function Glass.drop()
+			spring("launch", -36, 14, 300, 0.58, function(y) launcher.Position = UDim2.new(0.5, 0, 0, y) end)
+		end
+		function Glass.wash(v) -- material swap: a band of light crosses the window while surfaces cross-fade
+			if not motion() then return end
+			local f = Glass.part(window, "MadiumWash", function()
+				local n = Glass.decor(window, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Glass.white, ZIndex = 41}, 12)
+				mk("UIGradient", n, {Rotation = 24, Transparency = Glass.seq({0, 1, 0.36, 0.92, 0.5, 0.74, 0.64, 0.92, 1, 1})})
+				return n
+			end)
+			local g = f:FindFirstChildOfClass("UIGradient")
+			f.Visible, g.Offset = true, Vector2.new(v and -1 or 1, 0)
+			Glass.anim(g, 0.9, {Offset = Vector2.new(v and 1 or -1, 0)}, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+			task.delay(0.95 / Glass.speed(), function() if f.Parent then f.Visible = false end end)
+			if v then
+				Glass.ambient.BackgroundTransparency = 1
+				Glass.anim(Glass.ambient, 0.9, {BackgroundTransparency = 0})
+			end
+			spring(winScale, 0.975, 1, 320, 0.55, function(x) winScale.Scale = x end)
+		end
+		function Glass.set(v)
+			v = v == true
+			if Glass.on == v then return end
+			Glass.on = v
+			SaveData.MadiumGlass = v
+			pcall(Util.SaveFlush)
+			for o, rec in table.clone(Glass.items) do pcall(Glass.paint, o, rec, true) end
+			Glass.ambient.Visible, Glass.shadow.Enabled = v, v
+			Glass.aurora.Visible, Glass.logo.Enabled, Glass.mark.Enabled = v, v, v
+			applySide(true)
+			paintNav(true)
+			Glass.blur()
+			Glass.wash(v)
+			Glass.live(v)
+			task.delay(0.3, function() -- rebuild the page so its cards cascade in with the new material
+				if Glass.on == v and MD.attached and MD.open then
+					render(1)
+					paintNav(true)
+				end
+			end)
+		end
+
+		-- ---------- tab strip, grouped sidebar, Home dashboard ----------
+		Dash.go = go
+		function Dash.paintTabs()
+			if not Dash.tabBar then return end
+			clear(Dash.tabBar)
+			for i, id in Dash.tabs do
+				local c, on, fixed = Dash.info(id), id == MD.cat, id == "home"
+				local b = button(Dash.tabBar, "", {Size = UDim2.fromOffset(math.clamp(#c[2] * 7 + (fixed and 44 or 62), 80, 180), 28), LayoutOrder = i,
+					BackgroundColor3 = C.sel, BackgroundTransparency = on and 0 or 1}, function() go(id) end, 8)
+				if on then stroke(b, C.edge) Glass.tabMark(b) end
+				local box = icon(b, c[4], on and C.text or C.dim)
+				box.Position = UDim2.fromOffset(16, 14)
+				mk("UIScale", box, {Scale = 0.75})
+				text(b, c[2], 12, on and C.text or C.dim, {Position = UDim2.fromOffset(28, 0), Size = UDim2.new(1, fixed and -34 or -52, 1, 0), Font = Enum.Font.GothamMedium})
+				if not fixed then
+					button(b, "\u{00D7}", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -4, 0.5, 0), Size = UDim2.fromOffset(20, 20),
+						BackgroundTransparency = 1, TextColor3 = C.sub, TextSize = 16, ZIndex = 3}, function() Dash.closeTab(id) end, 6)
+				end
+			end
+			button(Dash.tabBar, "+", {Size = UDim2.fromOffset(28, 28), LayoutOrder = 100, BackgroundTransparency = 1, TextColor3 = C.dim, TextSize = 18}, function()
+				if not MD.sideOpen then toggleSide() end
+				search:CaptureFocus()
+			end)
+		end
+		function Dash.closeTab(id)
+			local i = table.find(Dash.tabs, id)
+			if not i then return end
+			table.remove(Dash.tabs, i)
+			if MD.cat == id then go(Dash.tabs[math.min(i, #Dash.tabs)]) else Dash.paintTabs() end
+		end
+		function Dash.layoutSide()
+			local y = 0
+			local function put(id)
+				local n = navs[id]
+				n.button.Visible, n.button.Position, n.y = true, UDim2.fromOffset(8, y), y
+				y += 36
+			end
+			put("home")
+			for _, g in Dash.groups do
+				local head, folded = Dash.heads[g[1]], Dash.folded[g[1]] == true
+				head.button.Position = UDim2.fromOffset(8, y)
+				head.right.Visible, head.down.Visible = folded, not folded
+				y += 30
+				for _, id in g[2] do
+					if folded then navs[id].button.Visible, navs[id].y = false, nil else put(id) end
+				end
+			end
+			sideList.CanvasSize = UDim2.fromOffset(0, y + 8)
+		end
+		function Dash.visit(id)
+			if not table.find(Dash.tabs, id) then
+				table.insert(Dash.tabs, id)
+				if #Dash.tabs > 5 then table.remove(Dash.tabs, 2) end
+			end
+			if id ~= "home" then Dash.remember(Dash.info(id)[2], id) end
+			for _, g in Dash.groups do
+				if table.find(g[2], id) then Dash.folded[g[1]] = nil end
+			end
+			Dash.layoutSide()
+			Dash.paintTabs()
+		end
+		function Dash.applyHead() -- the tab strip is dropped on very short windows
+			local t = M.h < 380 and 0 or 36
+			Dash.top = 67 + t
+			Dash.tabBar.Visible, Dash.tabLine.Visible = t > 0, t > 0
+			titleLbl.Position = UDim2.fromOffset(24, t + 14)
+			subLbl.Position = UDim2.fromOffset(24, t + 39)
+			backBtn.Position = UDim2.new(1, -16, 0, t + 18)
+			Dash.links.Position = UDim2.new(1, -16, 0, t + 18)
+			Dash.line.Position = UDim2.fromOffset(0, t + 66)
+			list.Position, list.Size = UDim2.fromOffset(0, Dash.top), UDim2.new(1, 0, 1, -Dash.top)
+			host.Position, host.Size = UDim2.fromOffset(0, Dash.top), UDim2.new(1, 0, 1, -Dash.top)
+		end
+		Dash.quick = {
+			{"Settings", function() go("ui") end},
+			{"Themes", function() go("visual") end},
+			{"Modules", function() go("modules") end},
+			{"Discord", function()
+				if pageOf("bugreport") then showHost("Report a bug", "bugreport") else say("The Discord page is still loading.") end
+			end},
+		}
+
+		function pages.home()
+			local narrow = view.narrow
+			local function block(h)
+				view.n += 1
+				return mk("Frame", list, {Size = UDim2.new(1, 0, 0, h or 0), AutomaticSize = h and Enum.AutomaticSize.None or Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = view.n})
+			end
+			local function cascade(holder, order)
+				if not motion() then return end
+				local from = Glass.on and 0.9 or 0.94
+				local sc = mk("UIScale", holder, {Scale = from})
+				local veil = mk("Frame", holder, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.win, ZIndex = 8, Glass = "none"}, 12)
+				if Glass.on then veil.BackgroundColor3, veil.BackgroundTransparency = Glass.ink, 0.25 end
+				task.delay(order * 0.04, function()
+					if not holder.Parent then return end
+					spring(sc, from, 1, 320, 0.6, function(x) sc.Scale = x end)
+					tw(veil, 0.24, {BackgroundTransparency = 1})
+					task.delay(0.26, veil.Destroy, veil)
+				end)
+			end
+			local function hover(b)
+				local v = 0
+				local function to(goal)
+					spring(b, v, goal, 500, 0.7, function(x)
+						v = x
+						b.Position = UDim2.fromOffset(0, -2 * x)
+						if Glass.on then
+							b.BackgroundTransparency = 0.915 - 0.045 * math.clamp(x, 0, 1)
+						else
+							b.BackgroundColor3 = C.card:Lerp(C.hover, math.clamp(x, 0, 1))
+						end
+					end)
+				end
+				b.MouseEnter:Connect(function() if UIS:GetLastInputType() == Enum.UserInputType.MouseMovement then to(1) end end)
+				b.MouseLeave:Connect(function() if v ~= 0 or springs[b] then to(0) end end)
+			end
+
+			Glass.hero(block(84))
+			local _, glassBody = row("Glass Mode", "Liquid-glass panels, live light and soft blur.", 52)
+			toggle(glassBody, function() return Glass.on end, Glass.set)
+			local _, streamBody = row("Turn off streaming-enabled", "Streams the map ahead and recovers from stuck spots.", 52)
+			local streamLever = Util.StreamingFix.Lever
+			toggle(streamBody, function() return streamLever.Value end, function(v) streamLever.Value = v end, streamLever.Changed)
+			view.group = nil
+
+			if not view.wide then grid(Dash.quick, narrow and 2 or 4) end
+
+			local cards = block()
+			mk("UIGridLayout", cards, {CellSize = UDim2.new(narrow and 1 or 0.5, narrow and 0 or -5, 0, 68), CellPadding = UDim2.fromOffset(10, 10), SortOrder = Enum.SortOrder.LayoutOrder})
+			for i, d in {
+				{"moves", "Movesets & Dances", "Pick a moveset or start a dance.", "play"},
+				{"reanim", "Reanimation", "Start and configure reanimation.", "person"},
+				{"market", "Browse the Marketplace", "Manage downloaded content.", "grid"},
+				{"players", "Players", "Everyone in this server.", "users"},
+			} do
+				local cell = mk("Frame", cards, {BackgroundTransparency = 1, LayoutOrder = i})
+				local b = button(cell, "", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.card, ClipsDescendants = true}, function() go(d[1]) end, 12)
+				stroke(b)
+				local art = icon(b, d[4], C.edge)
+				art.Position = UDim2.new(1, -34, 0.5, 8)
+				local zoom = mk("UIScale", art, {Scale = 3.6})
+				if Glass.on then
+					for _, part in art:GetDescendants() do
+						if part:IsA("UIStroke") then part.Color, part.Transparency = Glass.white, 0.9
+						elseif part:IsA("Frame") and part.BackgroundTransparency < 1 then part.BackgroundColor3, part.BackgroundTransparency = Glass.white, 0.92 end
+					end
+				end
+				text(b, d[2], 14, C.text, {Position = UDim2.fromOffset(16, 15), Size = UDim2.new(1, -82, 0, 18), ZIndex = 2}, true)
+				text(b, d[3], 12, C.sub, {Position = UDim2.fromOffset(16, 37), Size = UDim2.new(1, -72, 0, 16), ZIndex = 2})
+				hover(b)
+				cascade(cell, i)
+				Glass.tile(b, art, zoom)
+			end
+
+			local cols = block()
+			mk("UIListLayout", cols, {FillDirection = narrow and Enum.FillDirection.Vertical or Enum.FillDirection.Horizontal, Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder})
+			local function column(order)
+				local f = mk("Frame", cols, {Size = UDim2.new(narrow and 1 or 0.5, narrow and 0 or -5, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = order})
+				mk("UIListLayout", f, {Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder})
+				return f
+			end
+			local function panel(parent, title, count, order)
+				local p = mk("Frame", parent, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = C.card, LayoutOrder = order}, 12)
+				stroke(p)
+				mk("UIListLayout", p, {SortOrder = Enum.SortOrder.LayoutOrder})
+				mk("UIPadding", p, {PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8)})
+				local head = mk("Frame", p, {Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, LayoutOrder = 0})
+				text(head, title, 11, C.sub, {Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -48, 1, 0)}, true)
+				if count then
+					text(head, tostring(count), 11, C.sub, {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 0), Size = UDim2.new(0, 30, 1, 0), TextXAlignment = Enum.TextXAlignment.Right})
+				end
+				return p
+			end
+			local left, right = column(1), column(2)
+
+			local rec = panel(left, "RECENT", #Dash.recent, 1)
+			for i, r in Dash.recent do
+				local b = button(rec, "", {Size = UDim2.new(1, 0, 0, 32), LayoutOrder = i, BackgroundColor3 = C.card, Glass = "row"}, function()
+					if r.find then search.Text = r.name else go(r.cat) end
+				end, 8)
+				Glass.light(b, 8)
+				local box = icon(b, Dash.info(r.cat)[4], C.dim)
+				box.Position = UDim2.fromOffset(16, 16)
+				text(b, r.name, 13, C.text, {Position = UDim2.fromOffset(32, 0), Size = UDim2.new(1, -96, 1, 0)})
+				local when = text(b, Dash.ago(r.at), 12, C.sub, {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 0), Size = UDim2.new(0, 56, 1, 0), TextXAlignment = Enum.TextXAlignment.Right})
+				tickers[#tickers + 1] = function() when.Text = Dash.ago(r.at) end
+			end
+			if #Dash.recent == 0 then
+				text(rec, "Pages and settings you use show up here.", 12, C.sub, {Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 1, TextWrapped = true})
+			end
+
+			local status = panel(right, "STATUS", nil, 1)
+			local function stat(order, name, get)
+				local f = mk("Frame", status, {Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, LayoutOrder = order})
+				text(f, name, 13, C.sub, {Position = UDim2.fromOffset(8, 0), Size = UDim2.new(0.34, 0, 1, 0)})
+				local val = text(f, "", 13, C.text, {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 0), Size = UDim2.new(0.66, -28, 1, 0), TextXAlignment = Enum.TextXAlignment.Right})
+				local dot = mk("Frame", f, {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0.34, 8, 0.5, 0), Size = UDim2.fromOffset(6, 6)}, 999)
+				local ring
+				if Glass.rich() then
+					ring = mk("UIStroke", dot, {Color = Color3.fromHex("#6FD08C"), Thickness = 0, Transparency = 0.3})
+					TS:Create(ring, TweenInfo.new(1.6, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, -1, false, 0.5), {Thickness = 5, Transparency = 1}):Play()
+				end
+				local function paint()
+					local ok, str, good = pcall(get)
+					val.Text = ok and str or "-"
+					dot.BackgroundColor3 = ok and good and Color3.fromHex("#6FD08C") or C.edge
+					if ring then ring.Enabled = ok and good == true end
+				end
+				paint()
+				tickers[#tickers + 1] = paint
+			end
+			stat(1, "Server", function() return #Plrs:GetPlayers() .. " of " .. Plrs.MaxPlayers .. " players", true end)
+			stat(2, "Ping", function()
+				local ms = math.floor(Player:GetNetworkPing() * 1000 + 0.5)
+				return ms .. " ms", ms < 200
+			end)
+			stat(3, "Music", function()
+				local n = Shell.Host.music.now()
+				return n.playing and plain(n.title) or "Idle", n.playing == true
+			end)
+			stat(4, "UI sounds", function()
+				local muted = SaveData.MuteUISound == true
+				return muted and "Muted" or "On", not muted
+			end)
+
+			local help = panel(right, "HELP AND CHANGELOGS", nil, 2)
+			local open = button(help, "Credits, changelogs and init logs", {Size = UDim2.new(1, 0, 0, 34), LayoutOrder = 1}, function() go("info") end)
+			stroke(open, C.edge)
+		end
+
+		-- ---------- build (lazy) ----------
+		local function build()
+			if built then return end
+			layer = mk("Frame", UIMainFrame, {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 2, Visible = false})
+			canvas = mk("Frame", layer, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), BackgroundTransparency = 1})
+			pcall(function()
+				probe = Util.Instance("ScreenGui", Util.TopGui.Parent)
+				probe.ResetOnSpawn, probe.ScreenInsets = false, Enum.ScreenInsets.DeviceSafeInsets
+			end)
+			launcher = button(canvas, "Menu", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 14), Size = UDim2.fromOffset(96, 32), BackgroundColor3 = C.card, Visible = false}, function() MD.Toggle() end, 999)
+			stroke(launcher, C.edge)
+			window = mk("Frame", canvas, {AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = C.win, ClipsDescendants = true, Active = true, Visible = false, Glass = "window"}, 12)
+			Glass.rim = stroke(window, C.edge)
+			-- ambient light inside the pane and a soft drop edge under it (Glass Mode only)
+			Glass.ambient = mk("Frame", window, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Glass.white, ZIndex = 0, Visible = Glass.on}, 12)
+			Glass.flow = mk("UIGradient", Glass.ambient, {Rotation = 32,
+				Color = ColorSequence.new({ColorSequenceKeypoint.new(0, H6("#8FA8FF")), ColorSequenceKeypoint.new(0.45, Glass.white), ColorSequenceKeypoint.new(1, H6("#FF7A5C"))}),
+				Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.86), NumberSequenceKeypoint.new(0.45, 0.985), NumberSequenceKeypoint.new(1, 0.84)})})
+			Glass.shadow = mk("UIStroke", window, {Color = Color3.new(), Thickness = 13, Transparency = 0.66, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Enabled = Glass.on})
+			mk("UIGradient", Glass.shadow, {Rotation = 90, Transparency = NumberSequence.new(0.85, 0)})
+			Glass.aurora = Glass.decor(window, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Glass.white, ZIndex = 0, Visible = Glass.on}, 12)
+			Glass.auroraGrad = mk("UIGradient", Glass.aurora, {Rotation = -38, Color = Glass.tri(H6("#57E0C8"), Glass.cool, H6("#C58CFF")), Transparency = Glass.seq({0, 1, 0.3, 0.93, 0.55, 1, 0.8, 0.92, 1, 1})})
+			Glass.veil = Glass.decor(window, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.win, ZIndex = 40, Visible = false}, 12)
+			winScale = mk("UIScale", window)
+
+			local bar = mk("Frame", window, {Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.win, Active = true, ZIndex = 7}, 12)
+			mk("Frame", bar, {Position = UDim2.new(0, 0, 1, -1), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.line})
+			local mono = text(bar, "N", 17, C.text, {Position = UDim2.fromOffset(14, 0), Size = UDim2.fromOffset(20, 33), Font = Enum.Font.GothamBlack})
+			Glass.logo = mk("UIGradient", mono, {Rotation = 35, Color = Glass.tri(Glass.cool, Glass.white, Glass.warm), Enabled = Glass.on})
+			text(bar, "Nooby's UH Reanimation", 12, C.dim, {Position = UDim2.fromOffset(78, 0), Size = UDim2.new(1, -200, 0, 33)})
+			local function barButton(name, x, fn, right)
+				local b = button(bar, "", {AnchorPoint = Vector2.new(right and 1 or 0, 0), Position = UDim2.new(right and 1 or 0, x, 0, 2), Size = UDim2.fromOffset(34, 29), BackgroundColor3 = C.win}, fn, 6)
+				icon(b, name, C.dim)
+				local tint = name == "x" and Color3.fromHex("#C9434B") or Color3.fromHex("#2A2A30")
+				b.MouseEnter:Connect(function() Glass.anim(b, 0.18, {BackgroundColor3 = tint, BackgroundTransparency = 0.1}) end)
+				b.MouseLeave:Connect(function() Glass.anim(b, 0.3, {BackgroundColor3 = Glass.on and Glass.white or C.win, BackgroundTransparency = Glass.on and 1 or 0}) end)
+			end
+			barButton("menu", 40, toggleSide)
+			barButton("x", -4, function() MD.Close() end, true)
+			barButton("max", -40, function() M.maxed = not M.maxed relayout() render() end, true)
+			barButton("min", -76, function() MD.Close() end, true)
+			bar.InputBegan:Connect(function(i)
+				if not isPress(i) or M.maxed then return end
+				local from, ox, oy = i.Position, M.ox, M.oy
+				drag = {input = i, stop = function() end, move = function(p)
+					M.ox, M.oy = ox + (p.X - from.X) / M.scale, oy + (p.Y - from.Y) / M.scale
+					place()
+				end}
+			end)
+
+			rail = mk("Frame", window, {Position = UDim2.fromOffset(0, 34), Size = UDim2.new(0, 48, 1, -34), BackgroundColor3 = C.win, ZIndex = 6})
+			mk("Frame", rail, {Position = UDim2.new(1, -1, 0, 0), Size = UDim2.new(0, 1, 1, 0), BackgroundColor3 = C.line})
+			for i, r in RAIL do
+				local last = r[1] == "ui"
+				local b = button(rail, "", {AnchorPoint = Vector2.new(0.5, last and 1 or 0), Position = last and UDim2.new(0.5, 0, 1, -8) or UDim2.new(0.5, 0, 0, 8 + (i - 1) * 44), Size = UDim2.fromOffset(36, 36), BackgroundTransparency = 1}, function() go(r[1]) end)
+				local box, tint = icon(b, r[2], C.dim)
+				local sc = mk("UIScale", box)
+				railBtns[r[1]] = {button = b, tint = tint, scale = sc}
+				b.MouseEnter:Connect(function()
+					spring(sc, sc.Scale, 1.2, 420, 0.5, function(x) sc.Scale = x end)
+					Glass.anim(box, 0.45, {Rotation = r[2] == "gear" and 75 or -9}, Enum.EasingStyle.Back)
+				end)
+				b.MouseLeave:Connect(function()
+					spring(sc, sc.Scale, 1, 420, 0.7, function(x) sc.Scale = x end)
+					Glass.anim(box, 0.35, {Rotation = 0})
+				end)
+			end
+			railMark = mk("Frame", rail, {Size = UDim2.fromOffset(3, 20), BackgroundColor3 = C.text}, 2)
+			Glass.mark = mk("UIGradient", railMark, {Rotation = 90, Color = ColorSequence.new(Glass.cool, Glass.warm), Enabled = Glass.on})
+
+			main = mk("Frame", window, {BackgroundColor3 = C.win, ClipsDescendants = true})
+			Dash.tabBar = mk("ScrollingFrame", main, {Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, ScrollBarThickness = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.X, ScrollingDirection = Enum.ScrollingDirection.X})
+			mk("UIListLayout", Dash.tabBar, {FillDirection = Enum.FillDirection.Horizontal, VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder})
+			mk("UIPadding", Dash.tabBar, {PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8)})
+			Dash.tabLine = mk("Frame", main, {Position = UDim2.fromOffset(0, 36), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.line})
+			Dash.links = mk("Frame", main, {AnchorPoint = Vector2.new(1, 0), Size = UDim2.fromOffset(336, 32), BackgroundTransparency = 1, Visible = false})
+			mk("UIListLayout", Dash.links, {FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder})
+			for i, q in Dash.quick do
+				button(Dash.links, q[1], {Size = UDim2.fromOffset(80, 32), LayoutOrder = i, BackgroundTransparency = 1}, q[2])
+			end
+			titleLbl = text(main, "", 18, C.text, {Position = UDim2.fromOffset(24, 14), Size = UDim2.new(1, -130, 0, 22)}, true)
+			subLbl = text(main, "", 13, C.sub, {Position = UDim2.fromOffset(24, 39), Size = UDim2.new(1, -130, 0, 18)})
+			backBtn = button(main, "Back", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 18), Size = UDim2.fromOffset(72, 32), Visible = false}, function() Mirror.back() end)
+			stroke(backBtn, C.edge)
+			Dash.line = mk("Frame", main, {Position = UDim2.fromOffset(0, 66), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.line})
+			list = mk("ScrollingFrame", main, {Position = UDim2.fromOffset(0, 67), Size = UDim2.new(1, 0, 1, -67), BackgroundTransparency = 1, ScrollBarThickness = 4, ScrollBarImageColor3 = C.edge, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y})
+			mk("UIListLayout", list, {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder})
+			mk("UIPadding", list, {PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 24), PaddingLeft = UDim.new(0, 24), PaddingRight = UDim.new(0, 24)})
+			Glass.progress = Glass.decor(main, {BackgroundColor3 = Glass.white, BackgroundTransparency = 0.25, ZIndex = 11, Size = UDim2.fromOffset(0, 1)}, 1)
+			mk("UIGradient", Glass.progress, {Color = ColorSequence.new(Glass.cool, Glass.warm)})
+			list:GetPropertyChangedSignal("CanvasPosition"):Connect(function() -- scroll position as a line of light under the header
+				local span = list.AbsoluteCanvasSize.Y - list.AbsoluteWindowSize.Y
+				local at = span > 1 and math.clamp(list.CanvasPosition.Y / span, 0, 1) or 0
+				Glass.progress.Position, Glass.progress.Size = UDim2.fromOffset(0, Dash.top - 1), UDim2.new(at, 0, 0, 1)
+			end)
+			host = mk("Frame", main, {Position = UDim2.fromOffset(0, 67), Size = UDim2.new(1, 0, 1, -67), BackgroundTransparency = 1, Visible = false, ClipsDescendants = true})
+			hostHolder = mk("Frame", host, {Size = UDim2.fromOffset(360, 205), BackgroundTransparency = 1, ClipsDescendants = true})
+			scrim = mk("TextButton", main, {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(), BackgroundTransparency = 0.45, ZIndex = 30, Visible = false})
+			scrim.Activated:Connect(function() click() toggleSide() end)
+
+			-- clips the sliding sidebar at the rail edge, so it never shows through a translucent rail
+			Glass.clip = mk("Frame", window, {Position = UDim2.fromOffset(48, 34), Size = UDim2.new(0, 212, 1, -34), BackgroundTransparency = 1, ClipsDescendants = true, ZIndex = 5})
+			side = mk("Frame", Glass.clip, {Size = UDim2.new(0, 212, 1, 0), BackgroundColor3 = C.side, Active = true})
+			mk("Frame", side, {Position = UDim2.new(1, -1, 0, 0), Size = UDim2.new(0, 1, 1, 0), BackgroundColor3 = C.line})
+			search = mk("TextBox", side, {Position = UDim2.fromOffset(8, 10), Size = UDim2.new(1, -16, 0, 34), BackgroundColor3 = C.card, Text = "", PlaceholderText = "Search settings", PlaceholderColor3 = C.sub, TextColor3 = C.text, Font = Enum.Font.Gotham, TextSize = 13, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left, ClipsDescendants = true}, 8)
+			mk("UIPadding", search, {PaddingLeft = UDim.new(0, 34), PaddingRight = UDim.new(0, 8)})
+			local lens = icon(search, "search", C.dim)
+			lens.Position = UDim2.new(0, -18, 0.5, 0)
+			local st = stroke(search, C.line)
+			search.Focused:Connect(function() click() Glass.focus(search, st, true, C.line) Glass.anim(lens, 0.4, {Rotation = -18}, Enum.EasingStyle.Back) end)
+			search.FocusLost:Connect(function(enter)
+				Glass.focus(search, st, false, C.line)
+				Glass.anim(lens, 0.3, {Rotation = 0})
+				if enter and not M.docked and MD.sideOpen then toggleSide() end
+			end)
+			search:GetPropertyChangedSignal("Text"):Connect(function()
+				searchToken += 1
+				local mine = searchToken
+				task.delay(0.12, function()
+					if mine ~= searchToken or not MD.attached then return end
+					MD.query, MD.limit = search.Text, 40
+					closeHost()
+					paintNav()
+					render(1)
+				end)
+			end)
+			sideList = mk("ScrollingFrame", side, {Position = UDim2.fromOffset(0, 52), Size = UDim2.new(1, 0, 1, -100), BackgroundTransparency = 1, ScrollBarThickness = 2, ScrollBarImageColor3 = C.edge, CanvasSize = UDim2.fromOffset(0, #CATS * 36), ScrollingDirection = Enum.ScrollingDirection.Y})
+			pill = mk("Frame", sideList, {Size = UDim2.new(1, -16, 0, 32), BackgroundColor3 = C.sel}, 8)
+			stroke(pill, C.edge)
+			for i, c in CATS do
+				local b = button(sideList, "", {Position = UDim2.fromOffset(8, (i - 1) * 36), Size = UDim2.new(1, -16, 0, 32), BackgroundTransparency = 1, ZIndex = 2}, function() go(c[1]) end)
+				local box, tint = icon(b, c[4], C.dim)
+				box.Position = UDim2.fromOffset(20, 16)
+				local scale = mk("UIScale", box)
+				local lbl = text(b, c[2], 13, C.dim, {Position = UDim2.fromOffset(38, 0), Size = UDim2.new(1, -42, 1, 0), Font = Enum.Font.GothamMedium})
+				Glass.navHover(b, c[1], lbl, box)
+				
+				navs[c[1]] = {button = b, label = lbl, tint = tint, icon = box, scale = scale}
+			end
+			for _, g in Dash.groups do
+				local b = button(sideList, "", {Size = UDim2.new(1, -16, 0, 28), BackgroundTransparency = 1}, function()
+					Dash.folded[g[1]] = not Dash.folded[g[1]]
+					Dash.layoutSide()
+					paintNav()
+					Glass.fold(g)
+				end)
+				local rightBox = icon(b, "chevR", C.sub)
+				local downBox = icon(b, "chevD", C.sub)
+				rightBox.Position, downBox.Position = UDim2.fromOffset(14, 14), UDim2.fromOffset(14, 14)
+				text(b, g[1], 13, C.text, {Position = UDim2.fromOffset(30, 0), Size = UDim2.new(1, -62, 1, 0)}, true)
+				text(b, tostring(#g[2]), 11, C.sub, {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 0), Size = UDim2.new(0, 24, 1, 0), TextXAlignment = Enum.TextXAlignment.Right})
+				Dash.heads[g[1]] = {button = b, right = rightBox, down = downBox}
+			end
+			Dash.layoutSide()
+			Dash.paintTabs()
+			mk("Frame", side, {Position = UDim2.new(0, 0, 1, -48), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.line})
+			button(side, "Switch interface", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 8, 1, -8), Size = UDim2.new(1, -16, 0, 32), BackgroundColor3 = C.side, TextColor3 = C.dim}, function() Util.Interface.OpenNotice() end)
+
+			buildConns[#buildConns + 1] = UIS.InputChanged:Connect(function(i)
+				if Glass.on and MD.open and i.UserInputType == Enum.UserInputType.MouseMovement and motion() then Glass.track(i.Position) end
+				if not drag then return end
+				if i.UserInputType == Enum.UserInputType.MouseMovement or i == drag.input then drag.move(i.Position) end
+			end)
+			buildConns[#buildConns + 1] = UIS.InputEnded:Connect(function(i)
+				if drag and (i == drag.input or i.UserInputType == Enum.UserInputType.MouseButton1) then
+					drag.stop()
+					drag = nil
+				end
+			end)
+			built = true
+			buildConns[#buildConns + 1] = workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(relayout)
+			if probe then buildConns[#buildConns + 1] = probe:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout) end
+		end
+
+		-- ---------- open / close ----------
+		local openToken = 0
+		function MD.Show()
+			if not (built and MD.attached) then return end
+			openToken += 1
+			MD.open, window.Visible, launcher.Visible = true, true, false
+			relayout()
+			render(1)
+			springs.launch = nil
+			Glass.open()
+			if Glass.on then
+				window.BackgroundTransparency = 1
+				tw(window, 0.4, {BackgroundTransparency = Glass.look.window[2]})
+				Glass.sweep(window, 1.1, 1)
+			end
+			Glass.blur()
+		end
+		function MD.Close()
+			if not built then return end
+			openToken += 1
+			local mine = openToken
+			MD.open = false
+			Glass.blur()
+			if Glass.on then tw(window, 0.14, {BackgroundTransparency = 0.7}) end
+			if drag then drag.stop() drag = nil end
+			closeHost()
+			springs[winScale] = nil
+			Glass.shut()
+			tw(winScale, 0.16, {Scale = 0.93})
+			task.delay(motion() and 0.15 or 0, function()
+				if mine ~= openToken or not window.Parent then return end
+				window.Visible, launcher.Visible = false, true
+				Glass.drop()
+			end)
+		end
+		function MD.Toggle()
+			if MD.covered then return end
+			if MD.open then MD.Close() else MD.Show() end
+		end
+		function MD.Cover(on)
+			MD.covered = on or nil
+			if MD.attached and layer then layer.Visible = not on end
+			Glass.live(not on and MD.open)
+			Glass.blur()
+		end
+
+		-- ---------- attach / detach (only re-parents UI) ----------
+		local function fillChild(c) if c:IsA("ScrollingFrame") then c.Size = UDim2.fromScale(1, 1) end end
+		function MD.attach()
+			if MD.failed or MD.deleted or MD.attached then return end
+			local ok, e = pcall(function()
+				build()
+				MD.attached = true
+				token += 1
+				WindowContent.Parent = hostHolder
+				WindowContent.AnchorPoint, WindowContent.Position, WindowContent.Size = Vector2.zero, UDim2.new(), UDim2.fromScale(1, 1)
+				WindowContent.Visible, WindowContent.Interactable, WindowContent.Active = true, true, true
+				for _, c in WindowContent:GetChildren() do fillChild(c) end
+				conns[#conns + 1] = WindowContent.ChildAdded:Connect(function(c) task.defer(fillChild, c) end)
+				UIMainWindow.Visible = false
+				conns[#conns + 1] = UIMainWindow:GetPropertyChangedSignal("Visible"):Connect(function()
+					if UIMainWindow.Visible then UIMainWindow.Visible = false end
+				end)
+				local function roster()
+					task.defer(function() if MD.open and MD.cat == "players" and MD.query == "" then render() end end)
+				end
+				conns[#conns + 1] = Plrs.PlayerAdded:Connect(roster)
+				conns[#conns + 1] = Plrs.PlayerRemoving:Connect(roster)
+				if Util.UIPlus then
+					if Util.UIPlus.fontConn then
+						Util.UIPlus.fontConn:Disconnect()
+						Util.UIPlus.fontConn = nil
+					end
+					Util.UIPlus.root = WindowContent
+				end
+				Util.ToggleMainWindow = MD.Toggle
+				layer.Visible = not MD.covered
+				if Util.Interface then pcall(Util.Interface.InjectPerf) end
+				MD.Show()
+				local mine = token
+				task.spawn(function()
+					while MD.attached and mine == token do
+						if MD.open and not MD.covered then
+							for _, f in table.clone(tickers) do pcall(f) end
+						end
+						task.wait(0.4)
+					end
+				end)
+			end)
+			if not ok then
+				MD.failed = true
+				warnf("attach", e)
+				pcall(MD.detach)
+				if Shell.Deleted then
+					say("Madium-based UI could not start. Using the classic window.")
+					Shell.Mode = "classic"
+				else
+					say("Madium-based UI could not start. Using the Novoline UI.")
+					Util.Interface.Switch("original")
+				end
+			end
+		end
+		function MD.detach()
+			MD.attached, MD.open = false, false
+			Glass.live(false)
+			if built then Glass.blur() end
+			token += 1
+			openToken += 1
+			if built then pcall(closeHost) end
+			for _, c in conns do c:Disconnect() end
+			table.clear(conns)
+			table.clear(tickers)
+			if layer then layer.Visible = false end
+			local o = Shell.Orig
+			WindowContent.Parent = o.parent
+			WindowContent.AnchorPoint, WindowContent.Position, WindowContent.Size = o.anchor, o.pos, o.size
+			if Util.UIPlus then Util.UIPlus.root = nil end
+			Util.ToggleMainWindow = o.toggle
+			UIMainWindow.Visible = true
+		end
+		function MD.Delete()
+			if MD.deleted then return true end
+			if MD.attached then return false end
+			MD.deleted, built = true, false
+			for _, c in buildConns do c:Disconnect() end
+			table.clear(buildConns)
+			table.clear(springs)
+			table.clear(Glass.items)
+			if beat then beat:Disconnect() beat = nil end
+			if probe then probe:Destroy() probe = nil end
+			if layer then layer:Destroy() layer = nil end
+			Shell.Madium, Shell.MadiumDeleted = nil, true
+			return true
+		end
+	end)
+	if not okM then
+		warn("[MadiumUI] " .. tostring(errM))
+		if Util.Shell then Util.Shell.Madium = nil end
 	end
 end
 
@@ -70861,8 +73658,8 @@ pcall(function()
 	local fcCont = T.fcBtn and T.fcBtn.Parent
 	local b = UI.CreateButton(MainPage, "Tutorial &gt;", 20)
 	b.Activated:Connect(function(...)
-		if Shell.Mode == "legacy" then
-			pcall(Util.Notify, "The guided tour points at Novoline UI controls, so it is not available in the Original UI.")
+		if Shell.Mode == "legacy" or Shell.Mode == "madium" then
+			pcall(Util.Notify, "The guided tour points at Novoline UI controls, so it is only available in the Novoline UI.")
 			return
 		end
 		Tut.Menu(...)
@@ -70896,7 +73693,7 @@ end)
 task.spawn(function()
 	while not ts().intro do
 		task.wait(1)
-		if Shell.Mode == "legacy" then break end
+		if Shell.Mode == "legacy" or Shell.Mode == "madium" then break end
 		local intro = false
 		pcall(function() intro = (CracktroFrame.Visible or (Util.FX and Util.FX.IntroActive)) and true or false end)
 		local guiUp = Shell.attached or (UIMainWindow and UIMainWindow.Visible)
