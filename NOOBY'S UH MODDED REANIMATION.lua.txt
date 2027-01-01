@@ -52770,7 +52770,11 @@ __UH.Step(); function Util.FullContents.Refresh(log)
 	local idx, tree, count = {}, {}, 0
 	local function scan(dir, depth)
 		local ok, files = pcall(listfiles, dir)
-		if not ok or type(files) ~= "table" then return end
+		if not ok or type(files) ~= "table" then ok, files = pcall(listfiles, dir) end
+		if not ok or type(files) ~= "table" then
+			if log then log("\n[WARN] Full contents: could not list '" .. dir .. "'.") end
+			return
+		end
 		for _, f in files do
 			local nm = tostring(f):gsub("\\", "/"):gsub("/+$", ""):match("[^/]+$")
 			if not nm then continue end
@@ -52780,7 +52784,7 @@ __UH.Step(); function Util.FullContents.Refresh(log)
 				if depth < 8 and nm ~= "__MACOSX" then scan(path, depth + 1) end
 			elseif depth == 0 then
 				idx[nm:lower()] = path
-			elseif count < 5000 and nm:sub(1, 2) ~= "._" and nm:lower() ~= "_uhzip.txt" then
+			elseif (count < 5000 or nm:lower():match("%.lua$") or nm:lower():match("%.txt$")) and nm:sub(1, 2) ~= "._" and nm:lower() ~= "_uhzip.txt" then
 				count += 1
 				local key = nm:lower()
 				tree[key] = tree[key] or {}
@@ -52807,14 +52811,23 @@ end
 __UH.Step(); function Util.FullContents.LooksLikeModule(path)
 	local FC = Util.FullContents
 	FC.Sniff = FC.Sniff or {}
-	if FC.Sniff[path] ~= nil then return FC.Sniff[path] end
+	if FC.Sniff[path] then return true end -- only positives are cached: a failed or partial read is tried again next time
 	local okR, src = pcall(readfile, path)
-	local good = false
-	if okR and type(src) == "string" and src ~= "" then
-		src = src:gsub("^\239\187\191", "")
-		good = (src:find("ModuleType%s*=%s*[\"']MOVESET[\"']") or src:find("ModuleType%s*=%s*[\"']DANCE[\"']")) ~= nil and src:find("return", 1, true) ~= nil
+	if not okR or type(src) ~= "string" then okR, src = pcall(readfile, path) end
+	if not okR or type(src) ~= "string" then
+		warn("[Uh] Full contents: could not read " .. tostring(path))
+		return false
 	end
-	FC.Sniff[path] = good
+	src = src:gsub("^\239\187\191", "")
+	if not src:find("\n", 1, true) then src = src:gsub("\r", "\n") end
+	if not src:find("return", 1, true) or not src:find("ModuleType", 1, true) then return false end
+	local good = (src:find("ModuleType[\"'%]]*%s*=%s*[\"']MOVESET[\"']") or src:find("ModuleType[\"'%]]*%s*=%s*[\"']DANCE[\"']")) ~= nil
+	-- ModuleType set from a variable: accept it when the text is real Lua that names a type (notes do not compile)
+	if not good and (src:find("[\"']MOVESET[\"']") or src:find("[\"']DANCE[\"']")) then
+		local okC, fn = pcall(loadstring, src)
+		good = okC and type(fn) == "function"
+	end
+	if good then FC.Sniff[path] = true end
 	return good
 end
 -- creates the Full contents folder and a README.txt inside it; an existing README.txt is left untouched
@@ -56086,6 +56099,23 @@ local m = func()
 if m and type(m) == "table" then
 local scope = b_getfenv(func).__UHScope
 if scope then Util.FullContents.ScopeOf[m] = scope end
+if m.ModuleType == "MOVESET" or m.ModuleType == "DANCE" then
+local missing = {} -- missing fields get harmless defaults so the module is still added
+local function default(field, value)
+if not m[field] then
+m[field] = value
+table.insert(missing, field)
+end
+end
+default("Name", Util.ModuleFile and Util.ModuleFile[func] or "Unnamed Module")
+default("Description", "")
+default("Assets", {})
+for _, field in {"Config", "Init", "Update", "Destroy"} do
+default(field, function() end)
+end
+m.Name, m.Description = tostring(m.Name), tostring(m.Description)
+if #missing > 0 then warn("[Uh] " .. m.Name .. " added with defaults for: " .. table.concat(missing, ", ")) end
+end
 if m.ModuleType == "MOVESET" then
 return AddMoveset(m)
 elseif m.ModuleType == "DANCE" then
@@ -62966,6 +62996,7 @@ InitLogsText.Text = "Init Logs -- This is where you check what happened."
 for _, line in Util.AssetTrack.History do InitLogsText.Add(line) end
 ClearModules()
 table.clear(UserModulesListor)
+Util.ScanSeq = (Util.ScanSeq or 0) + 1
 Util.FullContents.EnsureReadme()
 Util.FullContents.Unzip(InitLogsText.Add)
 Util.FullContents.Refresh(InitLogsText.Add)
@@ -63387,15 +63418,24 @@ local x = Util.FullContents.Key(path)
 local data = nil
 xpcall(function()
 InitLogsText.Add("\n[LOG] Reading local USER " .. x .. "...")
-data = readfile(path)
+local okR, res = pcall(readfile, path)
+if not okR or type(res) ~= "string" or res == "" then
+task.wait()
+res = readfile(path)
+end
+data = res
 end, function(msg)
 InitLogsText.Add("\n[ERROR] Failed to read USER " .. x .. ": " .. tostring(msg))
 end)
 return data
 end, function(i, path, data)
-if type(data) ~= "string" or data == "" then return end
-data = data:gsub("^\239\187\191", "")
 local x = Util.FullContents.Key(path)
+if type(data) ~= "string" or data == "" then
+InitLogsText.Add("\n[WARN] USER " .. x .. " is empty or could not be read, skipped.")
+return
+end
+data = data:gsub("^\239\187\191", "")
+if not data:find("\n", 1, true) then data = data:gsub("\r", "\n") end
 xpcall(function()
 local blocked = Util.Security and Util.Security.GateModule(path, data)
 if blocked then
@@ -63409,6 +63449,24 @@ if func then
 Util.FullContents.ScopeChunk(func, path)
 if Util.ReanimGuard then pcall(Util.ReanimGuard.Wrap, func) end
 local list = func()
+if type(list) == "function" then
+list = {list}
+elseif type(list) == "table" and list.ModuleType ~= nil then -- a lone module table instead of a list of module functions
+local m = list
+local function wrap() return m end
+if type(setfenv) == "function" then setfenv(wrap, getfenv(func)) end -- keeps the folder scope
+list = {wrap}
+end
+if type(list) ~= "table" or next(list) == nil then
+InitLogsText.Add("\n[ERROR] USER " .. x .. " returned " .. (type(list) == "table" and "an empty list" or typeof(list)) .. ", no modules to register.")
+end
+if type(list) == "table" then -- the file name stands in for a module that declares no Name
+Util.ModuleFile = Util.ModuleFile or setmetatable({}, {__mode = "k"})
+local base = (x:match("[^/]+$") or x):gsub("%.%w+$", "")
+for k, f in list do
+if type(f) == "function" then Util.ModuleFile[f] = #list > 1 and base .. " #" .. tostring(k) or base end
+end
+end
 if modular then
 Sched.Submit(list, function(names) UserModulesListor[x] = names end)
 else
@@ -63700,15 +63758,17 @@ __UH.Step(); local ReloadBusy, ReloadRank = false, 0
 __UH.Step(); local function ForceModuleReload(force)
 Util.Gate.Wait()
 local rank = force == "ALL" and 3 or force == "SKIPHASH" and 2 or 1
--- every waiter re-checks after the running reload ends: only ONE of several uncovered waiters starts the next run, the rest are covered by it
+-- a waiter is covered only by a successful run whose folder scan started after this request (files added since are never missed)
+local asked = Util.ScanSeq or 0
 while ReloadBusy do
-local covered = ReloadRank >= rank
 repeat task.wait(0.1) until not ReloadBusy
-if covered then return end
+local done = Util.ReloadDone
+if done and done.Rank >= rank and done.Seq > asked then return end
 end
 ReloadBusy, ReloadRank = true, rank
 local okR, errR = pcall(DoModuleReload, force)
 ReloadBusy = false
+if okR then Util.ReloadDone = {Rank = rank, Seq = Util.ScanSeq or 0} end
 if not okR then
 local P = Util.ModuleProgress
 if P then P.Done = P.Total end
